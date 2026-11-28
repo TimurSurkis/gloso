@@ -4,10 +4,11 @@
 
 ## Текущий статус
 
-Проект находится на этапе **document-first проектирования (v0.2)** и переходит к реализации локального ядра backend с mock-адаптерами (Этапы 1–2 по [плану реализации](docs/trackers/plan-backend-implementation.md)):
+Проект находится на этапе **document-first проектирования (v0.2)**: закрывается этап 0 ([план реализации](docs/trackers/plan-backend-implementation.md)) — ревью спецификаций и проверка контрактов провайдеров. Локальное ядро с mock-адаптерами (этапы 1–2) начинается после завершения этапа 0; код пока не разрабатывается.
 
-* Продуктовые требования и ключевые развилки зафиксированы в решениях `D-001`–`D-075` ([реестр решений](docs/concepts/decision-backend.md)).
+* Продуктовые требования и ключевые развилки зафиксированы в решениях `D-001`–`D-080` ([реестр решений](docs/concepts/decision-backend.md)). AI-время проверяется через Twilio только для участка с подключённым AI, без ожидания и сообщений телефонии до AI; реальный способ выделения участка ещё проверяется.
 * Технические спецификации в [`docs/specifications/`](docs/specifications/) описывают целевой проект первого релиза.
+* Ревью от 28.11.2026 и первичная проверка публичных API завершены: [результаты](docs/trackers/track-backend-readiness.md). Из шести инженерных замечаний R-01–R-03 конкретизированы контрактами, SQL и ограниченной моделью; R-04–R-06 остаются открытыми. Этап 0 пока не закрыт; реальные интеграции не испытывались.
 * Живой пилот заблокирован до прохождения интеграционных и эксплуатационных проверок из [`docs/trackers/track-backend-validation.md`](docs/trackers/track-backend-validation.md) (маршрут `Twilio → ElevenLabs` с допуском до старта AI, польские номера/отправители SMS, гарантии удаления и бэкапов в Neon).
 * Юридические файлы [`regulamin.html`](regulamin.html) и [`polityka-prywatnosci.html`](polityka-prywatnosci.html) ещё содержат старые упоминания Zadarma/SMSAPI и будут обновлены после финализации технической модели.
 
@@ -37,14 +38,14 @@
 | [`landing_page_v2.html`](landing_page_v2.html) | Статический лендинг проекта (стили в [`src/input.css`](src/input.css)) |
 | [`regulamin.html`](regulamin.html) | Регламент оказания услуги и DPA (требует синхронизации перед пилотом) |
 | [`polityka-prywatnosci.html`](polityka-prywatnosci.html) | Политика приватности (требует синхронизации перед пилотом) |
-| [`audio/`](audio/), [`design/`](design/), [`img/`](img/) | Статические медиа- и дизайн-материалы |
+| [`audio/`](audio/), [`img/`](img/), [`src/`](src/) | Статические медиа- и исходные файлы лендинга |
 
 ## Документация
 
 Точка входа — [`docs/index-backend.md`](docs/index-backend.md). Рекомендуемый порядок чтения:
 
 1. [`docs/concepts/concept-backend-overview.md`](docs/concepts/concept-backend-overview.md) — обзор объёма и ограничений.
-2. [`docs/concepts/decision-backend.md`](docs/concepts/decision-backend.md) — реестр согласованных решений (`D-001`–`D-075`).
+2. [`docs/concepts/decision-backend.md`](docs/concepts/decision-backend.md) — реестр согласованных решений (`D-001`–`D-080`).
 3. [`docs/specifications/spec-backend-architecture.md`](docs/specifications/spec-backend-architecture.md) — модули, порты и конкурентность.
 4. [`docs/specifications/spec-scheduling-and-booking.md`](docs/specifications/spec-scheduling-and-booking.md) — расписание, слоты и протокол бронирования.
 5. [`docs/specifications/spec-data-and-retention.md`](docs/specifications/spec-data-and-retention.md) — схема данных, аудит и ретенция.
@@ -53,6 +54,8 @@
 8. [`docs/specifications/spec-booking-recovery.md`](docs/specifications/spec-booking-recovery.md) — ручная и автоматическая сверка бронирований.
 9. [`docs/specifications/spec-security-and-operations.md`](docs/specifications/spec-security-and-operations.md) — безопасность, секреты и эксплуатация.
 10. [`docs/trackers/plan-backend-implementation.md`](docs/trackers/plan-backend-implementation.md) и [`docs/trackers/track-backend-validation.md`](docs/trackers/track-backend-validation.md) — план этапов, матрица приёмки (`A-01`–`A-35`) и блокеры провайдеров.
+11. [`docs/trackers/track-backend-readiness.md`](docs/trackers/track-backend-readiness.md) — ревью готовности и оставшиеся задачи R-01–R-06; [`docs/specifications/spec-local-core-contracts.md`](docs/specifications/spec-local-core-contracts.md) — подготовленный инженерный базис.
+12. [`docs/specifications/spec-call-operation-state.md`](docs/specifications/spec-call-operation-state.md) — контракт состояний и ограничений R-01/R-02, с результатом отдельной проверки SQL в PostgreSQL 16.15.
 
 > **Важно:** файлы [`docs/spec-legacy-architecture.md`](docs/spec-legacy-architecture.md), [`docs/spec-legacy-architecture-scheme.md`](docs/spec-legacy-architecture-scheme.md), [`docs/spec-legacy-database.md`](docs/spec-legacy-database.md) и [`docs/spec-legacy-project.md`](docs/spec-legacy-project.md) являются историческими материалами и не отражают актуальную архитектуру.
 

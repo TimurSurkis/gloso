@@ -79,6 +79,8 @@ HTTP/controllers → application use cases → доменные правила �
 
 `tenants(id)` — пустой UUID-якорь, отдельная `tenant_config` — настройки/lifecycle. [R-04](spec-tenant-lifecycle.md) задаёт полноту допуска, сохранение исходных ресурсов, внутренний offboarding use case без нового публичного endpoint, стирание конфигурации/usage/gates и сохранение неистёкшего аудита. Read-only `ResourceAssignmentVerifier` отделяет проверку безопасного назначения ресурса от SQL uniqueness; пригодность live-реализации ещё блокируется провайдерскими проверками.
 
+[R-06](spec-audit-and-service-state.md) дополняет общий lock order и задаёт codec/ключи/связь аудита, минимальные admin/create-key/alert таблицы без содержания обращений и одноразовую отправку Telegram. Это не очередь восстановления SMS. [HolidayCalendar](spec-polish-holidays.md) использует проверенный версионируемый локальный набор, а не сетевой запрос в транзакции/расчёте слотов.
+
 ## 5. Точки расширения, не новые функции
 
 | Будущее | Что отделить сейчас | Чего не реализовывать сейчас |

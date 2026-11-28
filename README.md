@@ -8,7 +8,7 @@
 
 * Продуктовые требования и ключевые развилки зафиксированы в решениях `D-001`–`D-080` ([реестр решений](docs/concepts/decision-backend.md)). AI-время проверяется через Twilio только для участка с подключённым AI, без ожидания и сообщений телефонии до AI; реальный способ выделения участка ещё проверяется.
 * Технические спецификации в [`docs/specifications/`](docs/specifications/) описывают целевой проект первого релиза.
-* Ревью от 28.11.2026 и первичная проверка публичных API завершены: [результаты](docs/trackers/track-backend-readiness.md). Из шести инженерных замечаний R-01–R-05 конкретизированы контрактами, SQL/schema и ограниченными моделями; R-06 остаётся открытым. Этап 0 пока не закрыт; реальные интеграции не испытывались.
+* Ревью от 28.11.2026 и [сквозной проход 29.11.2026](docs/trackers/track-backend-cross-review.md) завершены: [результаты](docs/trackers/track-backend-readiness.md). Все R-01–R-06 конкретизированы; базис для локального каркаса с mock-портами готов. Весь этап 0 ещё не закрыт (toolchain/live-проверки), реальные интеграции не испытывались.
 * Живой пилот заблокирован до прохождения интеграционных и эксплуатационных проверок из [`docs/trackers/track-backend-validation.md`](docs/trackers/track-backend-validation.md) (маршрут `Twilio → ElevenLabs` с допуском до старта AI, польские номера/отправители SMS, гарантии удаления и бэкапов в Neon).
 * Юридические файлы [`regulamin.html`](regulamin.html) и [`polityka-prywatnosci.html`](polityka-prywatnosci.html) ещё содержат старые упоминания Zadarma/SMSAPI и будут обновлены после финализации технической модели.
 
@@ -58,6 +58,9 @@
 12. [`docs/specifications/spec-call-operation-state.md`](docs/specifications/spec-call-operation-state.md) — контракт состояний и ограничений R-01/R-02, с результатом отдельной проверки SQL в PostgreSQL 16.15.
 13. [`docs/specifications/spec-tenant-lifecycle.md`](docs/specifications/spec-tenant-lifecycle.md) — контракт R-04: конфигурация/UUID-якорь, конкурентные изменения и оффбординг; схема и ограниченная модель проверены отдельно.
 14. [`docs/specifications/spec-http-dto.schema.json`](docs/specifications/spec-http-dto.schema.json) — JSON Schema входов/выходов и привязка к 18 маршрутам R-05; не готовый сервер/OpenAPI, semantic refinements обязательны по HTTP-спецификации.
+15. [`docs/specifications/spec-audit-and-service-state.md`](docs/specifications/spec-audit-and-service-state.md) — R-06: шифрованный аудит/AAD/ротация, атомарные обновления, служебные admin/create/alert записи и сроки.
+16. [`docs/specifications/spec-polish-holidays.md`](docs/specifications/spec-polish-holidays.md) — R-06: первичный источник, версия/границы польских праздников и проверяемые правила расчёта.
+17. [`docs/trackers/track-backend-cross-review.md`](docs/trackers/track-backend-cross-review.md) — сквозное ревью R-01–R-06, исправленные стыки и граница готовности к локальной реализации.
 
 > **Важно:** файлы [`docs/spec-legacy-architecture.md`](docs/spec-legacy-architecture.md), [`docs/spec-legacy-architecture-scheme.md`](docs/spec-legacy-architecture-scheme.md), [`docs/spec-legacy-database.md`](docs/spec-legacy-database.md) и [`docs/spec-legacy-project.md`](docs/spec-legacy-project.md) являются историческими материалами и не отражают актуальную архитектуру.
 

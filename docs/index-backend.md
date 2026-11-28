@@ -23,12 +23,13 @@
 | [Расписание и бронирование](specifications/spec-scheduling-and-booking.md)      | Время, слоты, создание, конкурентность                                      |
 | [Данные и ретенция](specifications/spec-data-and-retention.md)                  | Категории данных, проект таблиц, удаление                                   |
 | [Звонки, пилот и уведомления](specifications/spec-calls-pilot-notifications.md) | Допуск, расход, SMS и Telegram                                              |
-| [HTTP API](specifications/spec-http-api.md)                                     | Проект собственных нормализованных контрактов                               |
+| [HTTP API](specifications/spec-http-api.md)                                     | Контракт R-05: все Admin/Tools DTO, ошибки, причины Relay, replay и пагинация; [JSON Schema](specifications/spec-http-dto.schema.json) |
 | [Безопасность и эксплуатация](specifications/spec-security-and-operations.md)   | Доступ, секреты, окружения, восстановление                                  |
 | [Инженерный базис локального ядра](specifications/spec-local-core-contracts.md) | Предложенные версии, контракты портов, валидация и тестовые гарантии; не закрывает оставшиеся проектные задачи |
 | [Состояния звонка и операции](specifications/spec-call-operation-state.md)    | Контракт R-01/R-02: допуск, однократный учёт, защита Calendar/Relay, ограничения PostgreSQL и очистка; SQL-фрагмент проверен отдельно |
 | [Ручная сверка](specifications/spec-booking-recovery.md)                        | Контракт R-03: booking gate, единственный dispatch, доказательства и защищённые check/resolve DTO; SQL/ограниченная модель проверены |
-| [Ревью готовности к разработке](trackers/track-backend-readiness.md)            | Результат ревью 28.11.2026: контракты R-01–R-03 подготовлены, R-04–R-06 открыты; публичные источники и границы проверок |
+| [Конфигурация и lifecycle](specifications/spec-tenant-lifecycle.md)            | Контракт R-04: UUID-якорь, настройки/каталог/расписание, конкурентные изменения, оффбординг и безопасные границы переиспользования |
+| [Ревью готовности к разработке](trackers/track-backend-readiness.md)            | Результат ревью 28.11.2026: контракты R-01–R-05 подготовлены, R-06 открыт; публичные источники и границы проверок |
 | [Проверки провайдеров](trackers/track-backend-validation.md)                    | Неизвестные контракты и блокеры живого пилота                               |
 | [План реализации и приёмка](trackers/plan-backend-implementation.md)            | Этапы и проверяемые сценарии                                                |
 

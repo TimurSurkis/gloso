@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "R-05 schema library, not a running API/OpenAPI. Select the named $defs from x-routes. Enforce formats and semantic refinements in spec-http-api.md; do not validate requests against the unconstrained library root.",
+  "x-path-parameters": { "id": "UUID" },
+  "x-routes": {
+    "createTenant": { "method": "POST", "path": "/admin/tenants", "auth": "admin", "required_headers": { "Idempotency-Key": "AdminCreateKey" }, "body": "CreateTenant", "query": "Empty", "success": { "201": "TenantCreated", "200": "TenantCreateReplay" } },
+    "getTenant": { "method": "GET", "path": "/admin/tenants/:id", "auth": "admin", "body": null, "query": "Empty", "success": { "200": "TenantView" } },
+    "patchTenant": { "method": "PATCH", "path": "/admin/tenants/:id", "auth": "admin", "body": "PatchTenant", "query": "Empty", "success": { "200": "TenantView" } },
+    "replaceServices": { "method": "PUT", "path": "/admin/tenants/:id/services", "auth": "admin", "body": "ReplaceServices", "query": "Empty", "success": { "200": "TenantView" } },
+    "replaceSchedule": { "method": "PUT", "path": "/admin/tenants/:id/schedule", "auth": "admin", "body": "ReplaceSchedule", "query": "Empty", "success": { "200": "TenantView" } },
+    "activatePilot": { "method": "POST", "path": "/admin/tenants/:id/pilot/activate", "auth": "admin", "body": "ExpectedVersion", "query": "Empty", "success": { "200": "PilotActivation" } },
+    "setAdmission": { "method": "PUT", "path": "/admin/tenants/:id/admission", "auth": "admin", "body": "SetAdmission", "query": "Empty", "success": { "200": "AdmissionUpdate" } },
+    "tenantStatus": { "method": "GET", "path": "/admin/tenants/:id/status", "auth": "admin", "body": null, "query": "Empty", "success": { "200": "TenantStatus" } },
+    "listOperations": { "method": "GET", "path": "/admin/tenants/:id/operations", "auth": "admin", "body": null, "query": "ListQuery", "success": { "200": "OperationPage" } },
+    "checkRecovery": { "method": "POST", "path": "/admin/tenants/:id/recovery/check", "auth": "admin", "body": "RecoveryCheck", "query": "Empty", "success": { "200": "RecoveryChecked" } },
+    "resolveRecovery": { "method": "POST", "path": "/admin/tenants/:id/recovery/resolve", "auth": "admin", "body": "RecoveryResolve", "query": "Empty", "success": { "200": "RecoveryResolved" } },
+    "listAudits": { "method": "GET", "path": "/admin/tenants/:id/audits", "auth": "admin", "body": null, "query": "ListQuery", "success": { "200": "AuditPage" } },
+    "toolContext": { "method": "POST", "path": "/tools/context", "auth": "trusted_call", "body": "Empty", "query": "Empty", "success": { "200": "ToolContext" } },
+    "toolAvailability": { "method": "POST", "path": "/tools/availability", "auth": "trusted_call", "body": "AvailabilityRequest", "query": "Empty", "success": { "200": "AvailabilityResult" } },
+    "toolBooking": { "method": "POST", "path": "/tools/bookings", "auth": "trusted_call", "body": "BookingRequest", "query": "Empty", "success": { "200": "BookingResult" } },
+    "toolRelay": { "method": "POST", "path": "/tools/relay", "auth": "trusted_call", "body": "RelayRequest", "query": "Empty", "success": { "200": "RelayResult" } },
+    "healthLive": { "method": "GET", "path": "/health/live", "auth": "none", "body": null, "query": "Empty", "success": { "200": "LiveHealth" } },
+    "healthReady": { "method": "GET", "path": "/health/ready", "auth": "none", "body": null, "query": "Empty", "success": { "200": "ReadyHealth" } }
+  },
+  "$defs": {
+    "Empty": { "type": "object", "additionalProperties": false, "properties": {} },
+    "UUID": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "AdminCreateKey": { "type": "string", "maxLength": 64, "pattern": "^[1-9][0-9]{0,11}:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "Decimal": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$", "maxLength": 19, "format": "int64-decimal" },
+    "Instant": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9](\\.[0-9]{1,3})?(Z|[+-][0-9]{2}:[0-9]{2})$", "not": { "pattern": "-00:00$" } },
+    "UtcInstant": { "allOf": [{ "$ref": "#/$defs/Instant" }, { "pattern": "Z$" }] },
+    "Hour": { "allOf": [{ "$ref": "#/$defs/UtcInstant" }, { "pattern": "T[0-9]{2}:00:00Z$" }] },
+    "Token": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^[a-z][a-z0-9_-]{0,63}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$" },
+    "SlotToken": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[a-z][a-z0-9_-]{0,63}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$" },
+    "EpochSecond": { "type": "integer", "minimum": 0, "maximum": 253402300799 },
+    "SlotPayload": {
+      "type": "object", "additionalProperties": false, "required": ["version", "tenant_id", "call_id", "service_id", "start_at", "end_at", "config_version", "issued_at", "expires_at"],
+      "properties": { "version": { "type": "integer", "const": 1 }, "tenant_id": { "$ref": "#/$defs/UUID" }, "call_id": { "$ref": "#/$defs/UUID" }, "service_id": { "$ref": "#/$defs/UUID" }, "start_at": { "$ref": "#/$defs/UtcInstant" }, "end_at": { "$ref": "#/$defs/UtcInstant" }, "config_version": { "$ref": "#/$defs/Decimal" }, "issued_at": { "$ref": "#/$defs/EpochSecond" }, "expires_at": { "$ref": "#/$defs/EpochSecond" } }
+    },
+    "RelayPayload": {
+      "type": "object", "additionalProperties": false, "required": ["version", "tenant_id", "call_id", "config_version", "reason", "issued_at", "expires_at"],
+      "properties": { "version": { "type": "integer", "const": 1 }, "tenant_id": { "$ref": "#/$defs/UUID" }, "call_id": { "$ref": "#/$defs/UUID" }, "config_version": { "$ref": "#/$defs/Decimal" }, "reason": { "enum": ["CALENDAR_UNAVAILABLE", "UNKNOWN_SERVICE", "NO_SLOTS"] }, "issued_at": { "$ref": "#/$defs/EpochSecond" }, "expires_at": { "$ref": "#/$defs/EpochSecond" } }
+    },
+    "CursorPayload": {
+      "type": "object", "additionalProperties": false, "required": ["version", "resource", "tenant_id", "last_id", "limit", "issued_at", "expires_at"],
+      "properties": { "version": { "type": "integer", "const": 1 }, "resource": { "enum": ["operations", "audits"] }, "tenant_id": { "$ref": "#/$defs/UUID" }, "last_id": { "$ref": "#/$defs/UUID" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "issued_at": { "$ref": "#/$defs/EpochSecond" }, "expires_at": { "$ref": "#/$defs/EpochSecond" } }
+    },
+    "PhoneInput": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "\\S" },
+    "E164": { "type": "string", "pattern": "^\\+[1-9][0-9]{1,14}$" },
+    "Profile": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+    "Name": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S" },
+    "Mode": { "enum": ["CALENDAR", "RELAY"] },
+    "Intent": { "enum": ["NEW_REQUEST", "RESCHEDULE_REQUEST", "CANCEL_REQUEST"] },
+    "RelayReason": { "enum": ["WORKSHOP_RELAY_MODE", "CALENDAR_UNAVAILABLE", "CALENDAR_RECOVERY_REQUIRED", "UNKNOWN_SERVICE", "NO_SLOTS", "RESCHEDULE_REQUEST", "CANCEL_REQUEST"] },
+    "Notification": { "enum": ["PENDING", "ACCEPTED_BY_PROVIDER", "FAILED", "UNKNOWN", "NOT_SENT"] },
+    "OperationStatus": { "enum": ["PENDING", "COMPLETED", "FAILED", "UNCERTAIN"] },
+    "ResultCode": { "enum": ["BOOKED", "SLOT_CONFLICT", "STALE_SLOT", "CALENDAR_UNAVAILABLE_BEFORE_CREATE", "ACCEPTED_BY_PROVIDER", "REJECTED_NO_EFFECT", "NOT_SENT", "PENDING_VERIFICATION", null] },
+    "Countries": { "type": ["array", "null"], "minItems": 1, "maxItems": 249, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z]{2}$" } },
+    "Interval": {
+      "type": "object", "additionalProperties": false, "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "end": { "type": "string", "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" }
+      }
+    },
+    "Intervals": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/Interval" } },
+    "Schedule": {
+      "type": "object", "additionalProperties": false, "required": ["schema_version", "weekly", "exceptions"],
+      "properties": {
+        "schema_version": { "type": "integer", "const": 1 },
+        "weekly": {
+          "type": "object", "additionalProperties": false, "required": ["1", "2", "3", "4", "5", "6", "7"],
+          "properties": { "1": { "$ref": "#/$defs/Intervals" }, "2": { "$ref": "#/$defs/Intervals" }, "3": { "$ref": "#/$defs/Intervals" }, "4": { "$ref": "#/$defs/Intervals" }, "5": { "$ref": "#/$defs/Intervals" }, "6": { "$ref": "#/$defs/Intervals" }, "7": { "$ref": "#/$defs/Intervals" } }
+        },
+        "exceptions": {
+          "type": "array", "maxItems": 1000,
+          "items": { "type": "object", "additionalProperties": false, "required": ["date", "intervals"], "properties": { "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }, "intervals": { "$ref": "#/$defs/Intervals" } } }
+        }
+      }
+    },
+    "ConfigChanges": {
+      "type": "object", "additionalProperties": false, "minProperties": 1,
+      "properties": {
+        "display_name": { "$ref": "#/$defs/Name" }, "mode": { "$ref": "#/$defs/Mode" },
+        "voice_phone": { "anyOf": [{ "$ref": "#/$defs/PhoneInput" }, { "type": "null" }] },
+        "voice_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "agent_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+        "agent_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "calendar_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 1024, "pattern": "\\S", "not": { "const": "primary" } },
+        "calendar_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "employee_phone": { "anyOf": [{ "$ref": "#/$defs/PhoneInput" }, { "type": "null" }] },
+        "sms_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "max_ai_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "allowed_contact_countries": { "$ref": "#/$defs/Countries" }
+      },
+      "dependentRequired": { "voice_phone": ["voice_profile_ref"], "voice_profile_ref": ["voice_phone"], "agent_ref": ["agent_profile_ref"], "agent_profile_ref": ["agent_ref"], "calendar_ref": ["calendar_profile_ref"], "calendar_profile_ref": ["calendar_ref"] }
+    },
+    "CreateTenant": { "allOf": [{ "$ref": "#/$defs/ConfigChanges" }, { "required": ["display_name", "mode"] }] },
+    "ExpectedVersion": { "type": "object", "additionalProperties": false, "required": ["expected_config_version"], "properties": { "expected_config_version": { "$ref": "#/$defs/Decimal" } } },
+    "PatchTenant": { "type": "object", "additionalProperties": false, "required": ["expected_config_version", "changes"], "properties": { "expected_config_version": { "$ref": "#/$defs/Decimal" }, "changes": { "$ref": "#/$defs/ConfigChanges" } } },
+    "ServiceWrite": { "type": "object", "additionalProperties": false, "required": ["id", "name", "duration_minutes", "enabled"], "properties": { "id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }, "name": { "$ref": "#/$defs/Name" }, "duration_minutes": { "type": "integer", "minimum": 1, "maximum": 1440 }, "enabled": { "type": "boolean" } } },
+    "Service": { "allOf": [{ "$ref": "#/$defs/ServiceWrite" }, { "properties": { "id": { "$ref": "#/$defs/UUID" } } }] },
+    "ReplaceServices": { "type": "object", "additionalProperties": false, "required": ["expected_config_version", "services"], "properties": { "expected_config_version": { "$ref": "#/$defs/Decimal" }, "services": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/ServiceWrite" } } } },
+    "ReplaceSchedule": {
+      "type": "object", "additionalProperties": false,
+      "required": ["expected_config_version", "schedule", "minimum_lead_minutes", "horizon_days", "slot_step_minutes", "buffer_minutes", "close_on_public_holidays"],
+      "properties": {
+        "expected_config_version": { "$ref": "#/$defs/Decimal" }, "schedule": { "$ref": "#/$defs/Schedule" },
+        "minimum_lead_minutes": { "type": "integer", "minimum": 0, "maximum": 10080 }, "horizon_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+        "slot_step_minutes": { "type": "integer", "minimum": 1, "maximum": 1440 }, "buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 1440 }, "close_on_public_holidays": { "type": "boolean" }
+      }
+    },
+    "SetAdmission": { "type": "object", "additionalProperties": false, "required": ["expected_config_version", "paused"], "properties": { "expected_config_version": { "$ref": "#/$defs/Decimal" }, "paused": { "type": "boolean" } } },
+    "ListQuery": { "type": "object", "additionalProperties": false, "properties": { "limit": { "type": "string", "pattern": "^([1-9]|[1-9][0-9]|100)$" }, "cursor": { "$ref": "#/$defs/Token" } } },
+    "RecoveryOutcome": { "enum": ["CONFIRMED_CREATED", "CONFIRMED_NOT_CREATED"] },
+    "RecoveryCheck": { "type": "object", "additionalProperties": false, "required": ["owner_version", "operation_id"], "properties": { "owner_version": { "$ref": "#/$defs/Decimal" }, "operation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] } } },
+    "RecoveryResolve": { "type": "object", "additionalProperties": false, "required": ["owner_version", "operation_id", "check_id", "outcome"], "properties": { "owner_version": { "$ref": "#/$defs/Decimal" }, "operation_id": { "$ref": "#/$defs/UUID" }, "check_id": { "$ref": "#/$defs/UUID" }, "outcome": { "$ref": "#/$defs/RecoveryOutcome" } } },
+    "Vehicle": { "type": "object", "additionalProperties": false, "required": ["make", "model"], "properties": { "make": { "type": "string", "minLength": 1, "maxLength": 60, "pattern": "\\S" }, "model": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" } } },
+    "PreferredTime": { "oneOf": [
+      { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "ANY" } } },
+      { "type": "object", "additionalProperties": false, "required": ["kind", "text"], "properties": { "kind": { "const": "REQUEST" }, "text": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" } } }
+    ] },
+    "BookingRequest": {
+      "type": "object", "additionalProperties": false, "required": ["client_name", "contact_phone", "vehicle", "problem_description", "slot_id"],
+      "properties": {
+        "client_name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }, "contact_phone": { "$ref": "#/$defs/PhoneInput" },
+        "vehicle": { "$ref": "#/$defs/Vehicle" }, "problem_description": { "type": "string", "minLength": 1, "maxLength": 800, "pattern": "\\S" }, "slot_id": { "$ref": "#/$defs/SlotToken" }
+      }
+    },
+    "RelayRequest": {
+      "type": "object", "additionalProperties": false, "required": ["client_name", "contact_phone", "vehicle", "problem_description", "preferred_time", "intent"],
+      "properties": {
+        "client_name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }, "contact_phone": { "$ref": "#/$defs/PhoneInput" },
+        "vehicle": { "$ref": "#/$defs/Vehicle" }, "problem_description": { "type": "string", "minLength": 1, "maxLength": 800, "pattern": "\\S" },
+        "preferred_time": { "$ref": "#/$defs/PreferredTime" }, "intent": { "$ref": "#/$defs/Intent" }, "relay_token": { "anyOf": [{ "$ref": "#/$defs/Token" }, { "type": "null" }] }
+      }
+    },
+    "AvailabilityRequest": { "type": "object", "additionalProperties": false, "required": ["service_id", "range_start", "range_end"], "properties": { "service_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }, "range_start": { "$ref": "#/$defs/Instant" }, "range_end": { "$ref": "#/$defs/Instant" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } } },
+    "TenantCreated": { "type": "object", "additionalProperties": false, "required": ["status", "tenant_id"], "properties": { "status": { "const": "CREATED" }, "tenant_id": { "$ref": "#/$defs/UUID" } } },
+    "TenantCreateReplay": { "type": "object", "additionalProperties": false, "required": ["status", "tenant_id"], "properties": { "status": { "const": "CREATE_REPLAY" }, "tenant_id": { "$ref": "#/$defs/UUID" } } },
+    "ConfigView": {
+      "type": "object", "additionalProperties": false,
+      "required": ["display_name", "mode", "admission_paused", "timezone", "voice_phone", "voice_profile_ref", "agent_ref", "agent_profile_ref", "calendar_ref", "calendar_profile_ref", "employee_phone", "sms_profile_ref", "max_ai_seconds", "allowed_contact_countries", "minimum_lead_minutes", "horizon_days", "slot_step_minutes", "buffer_minutes", "close_on_public_holidays", "schedule"],
+      "properties": {
+        "display_name": { "$ref": "#/$defs/Name" }, "mode": { "$ref": "#/$defs/Mode" }, "admission_paused": { "type": "boolean" }, "timezone": { "const": "Europe/Warsaw" },
+        "voice_phone": { "anyOf": [{ "$ref": "#/$defs/E164" }, { "type": "null" }] }, "voice_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "agent_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 }, "agent_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "calendar_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 1024 }, "calendar_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "employee_phone": { "anyOf": [{ "$ref": "#/$defs/E164" }, { "type": "null" }] }, "sms_profile_ref": { "anyOf": [{ "$ref": "#/$defs/Profile" }, { "type": "null" }] },
+        "max_ai_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 }, "allowed_contact_countries": { "$ref": "#/$defs/Countries" },
+        "minimum_lead_minutes": { "type": "integer", "minimum": 0, "maximum": 10080 }, "horizon_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+        "slot_step_minutes": { "type": "integer", "minimum": 1, "maximum": 1440 }, "buffer_minutes": { "type": "integer", "minimum": 0, "maximum": 1440 },
+        "close_on_public_holidays": { "type": "boolean" }, "schedule": { "$ref": "#/$defs/Schedule" }
+      }
+    },
+    "TenantView": {
+      "type": "object", "additionalProperties": false, "required": ["tenant_id", "config_version", "lifecycle", "config", "services", "created_at", "updated_at", "offboarded_at", "erase_after"],
+      "properties": {
+        "tenant_id": { "$ref": "#/$defs/UUID" }, "config_version": { "$ref": "#/$defs/Decimal" }, "lifecycle": { "enum": ["CONFIGURED", "OFFBOARDING"] },
+        "config": { "$ref": "#/$defs/ConfigView" }, "services": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/Service" } },
+        "created_at": { "$ref": "#/$defs/UtcInstant" }, "updated_at": { "$ref": "#/$defs/UtcInstant" }, "offboarded_at": { "anyOf": [{ "$ref": "#/$defs/UtcInstant" }, { "type": "null" }] }, "erase_after": { "anyOf": [{ "$ref": "#/$defs/UtcInstant" }, { "type": "null" }] }
+      }
+    },
+    "Pilot": {
+      "type": "object", "additionalProperties": false, "required": ["activated_at", "ends_at", "minutes_limit", "used_minutes", "usage_unresolved"],
+      "properties": { "activated_at": { "anyOf": [{ "$ref": "#/$defs/UtcInstant" }, { "type": "null" }] }, "ends_at": { "anyOf": [{ "$ref": "#/$defs/UtcInstant" }, { "type": "null" }] }, "minutes_limit": { "const": 40 }, "used_minutes": { "$ref": "#/$defs/Decimal" }, "usage_unresolved": { "type": "boolean" } }
+    },
+    "PilotActivation": { "type": "object", "additionalProperties": false, "required": ["status", "tenant_id", "config_version", "pilot"], "properties": { "status": { "enum": ["ACTIVATED", "ALREADY_ACTIVATED"] }, "tenant_id": { "$ref": "#/$defs/UUID" }, "config_version": { "$ref": "#/$defs/Decimal" }, "pilot": { "$ref": "#/$defs/Pilot" } } },
+    "AdmissionUpdate": { "type": "object", "additionalProperties": false, "required": ["tenant_id", "config_version", "paused"], "properties": { "tenant_id": { "$ref": "#/$defs/UUID" }, "config_version": { "$ref": "#/$defs/Decimal" }, "paused": { "type": "boolean" } } },
+    "BookingGate": { "type": "object", "additionalProperties": false, "required": ["state", "owner_version", "operation_id"], "properties": { "state": { "enum": ["IDLE", "BUSY", "RECOVERY_REQUIRED"] }, "owner_version": { "$ref": "#/$defs/Decimal" }, "operation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] } } },
+    "CallGate": { "type": "object", "additionalProperties": false, "required": ["state", "owner_version"], "properties": { "state": { "enum": ["IDLE", "BUSY", "RECOVERY_REQUIRED"] }, "owner_version": { "$ref": "#/$defs/Decimal" } } },
+    "AdmissionBlocker": { "enum": ["TENANT_OFFBOARDING", "CONFIGURATION_INCOMPLETE", "ADMIN_PAUSED", "PILOT_NOT_ACTIVATED", "PILOT_EXPIRED", "MINUTES_EXHAUSTED", "AI_BUSY", "CALL_RECOVERY_REQUIRED", "USAGE_UNRESOLVED"] },
+    "TenantStatus": {
+      "type": "object", "additionalProperties": false, "required": ["tenant_id", "lifecycle", "config_version", "configuration_complete", "pilot", "admission", "call_gate", "booking_gate"],
+      "properties": {
+        "tenant_id": { "$ref": "#/$defs/UUID" }, "lifecycle": { "enum": ["CONFIGURED", "OFFBOARDING"] }, "config_version": { "$ref": "#/$defs/Decimal" }, "configuration_complete": { "type": "boolean" }, "pilot": { "$ref": "#/$defs/Pilot" },
+        "admission": { "type": "object", "additionalProperties": false, "required": ["allowed", "blockers"], "properties": { "allowed": { "type": "boolean" }, "blockers": { "type": "array", "uniqueItems": true, "maxItems": 9, "items": { "$ref": "#/$defs/AdmissionBlocker" } } } },
+        "call_gate": { "$ref": "#/$defs/CallGate" }, "booking_gate": { "$ref": "#/$defs/BookingGate" }
+      }
+    },
+    "Operation": {
+      "type": "object", "additionalProperties": false, "required": ["operation_id", "kind", "status", "result_code", "parent_operation_id", "expires_at"],
+      "properties": { "operation_id": { "$ref": "#/$defs/UUID" }, "kind": { "enum": ["BOOKING", "RELAY_SMS", "BOOKING_SMS"] }, "status": { "$ref": "#/$defs/OperationStatus" }, "result_code": { "$ref": "#/$defs/ResultCode" }, "parent_operation_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] }, "expires_at": { "$ref": "#/$defs/UtcInstant" } }
+    },
+    "OperationPage": { "type": "object", "additionalProperties": false, "required": ["items", "next_cursor"], "properties": { "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/Operation" } }, "next_cursor": { "anyOf": [{ "$ref": "#/$defs/Token" }, { "type": "null" }] } } },
+    "Audit": { "type": "object", "additionalProperties": false, "required": ["audit_id", "hour_start", "charged_minutes", "outcome", "expires_at"], "properties": { "audit_id": { "$ref": "#/$defs/UUID" }, "hour_start": { "$ref": "#/$defs/Hour" }, "charged_minutes": { "type": ["integer", "null"], "minimum": 0, "maximum": 2147483647 }, "outcome": { "enum": ["BOOKING_CREATED", "RELAY_SENT", "ERROR", null] }, "expires_at": { "$ref": "#/$defs/Hour" } } },
+    "AuditPage": { "type": "object", "additionalProperties": false, "required": ["items", "next_cursor"], "properties": { "items": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/Audit" } }, "next_cursor": { "anyOf": [{ "$ref": "#/$defs/Token" }, { "type": "null" }] } } },
+    "RecoveryEvidenceView": {
+      "type": "object", "additionalProperties": false, "required": ["check_id", "observation", "eligible_outcome", "valid_until"],
+      "properties": { "check_id": { "$ref": "#/$defs/UUID" }, "observation": { "enum": ["MATCHED", "NEVER_AUTHORIZED", "TERMINAL_NO_CREATE", "NOT_FOUND", "MISMATCH", "UNAVAILABLE"] }, "eligible_outcome": { "anyOf": [{ "$ref": "#/$defs/RecoveryOutcome" }, { "type": "null" }] }, "valid_until": { "$ref": "#/$defs/UtcInstant" } }
+    },
+    "RecoveryChecked": { "oneOf": [
+      { "type": "object", "additionalProperties": false, "required": ["status", "gate", "check"], "properties": { "status": { "const": "NOT_REQUIRED" }, "gate": { "allOf": [{ "$ref": "#/$defs/BookingGate" }, { "properties": { "state": { "const": "IDLE" }, "operation_id": { "type": "null" } } }] }, "check": { "type": "null" } } },
+      { "type": "object", "additionalProperties": false, "required": ["status", "gate", "check"], "properties": { "status": { "const": "CHECKED" }, "gate": { "allOf": [{ "$ref": "#/$defs/BookingGate" }, { "properties": { "state": { "const": "RECOVERY_REQUIRED" }, "operation_id": { "$ref": "#/$defs/UUID" } } }] }, "check": { "$ref": "#/$defs/RecoveryEvidenceView" } } }
+    ] },
+    "RecoveryResolved": { "type": "object", "additionalProperties": false, "required": ["status", "operation_id", "outcome", "gate"], "properties": { "status": { "const": "RESOLVED" }, "operation_id": { "$ref": "#/$defs/UUID" }, "outcome": { "$ref": "#/$defs/RecoveryOutcome" }, "gate": { "allOf": [{ "$ref": "#/$defs/BookingGate" }, { "properties": { "state": { "const": "IDLE" }, "operation_id": { "type": "null" } } }] } } },
+    "ToolContext": {
+      "type": "object", "additionalProperties": false, "required": ["mode", "now", "timezone", "config_version", "services", "horizon_days", "minimum_lead_minutes", "handling_state", "new_booking_allowed", "relay_token"],
+      "properties": { "mode": { "$ref": "#/$defs/Mode" }, "now": { "$ref": "#/$defs/Instant" }, "timezone": { "const": "Europe/Warsaw" }, "config_version": { "$ref": "#/$defs/Decimal" }, "services": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/Service" } }, "horizon_days": { "type": "integer", "minimum": 1, "maximum": 365 }, "minimum_lead_minutes": { "type": "integer", "minimum": 0, "maximum": 10080 }, "handling_state": { "enum": ["OPEN", "IN_PROGRESS", "UNCERTAIN", "HANDLED"] }, "new_booking_allowed": { "type": "boolean" }, "relay_token": { "anyOf": [{ "$ref": "#/$defs/Token" }, { "type": "null" }] } }
+    },
+    "Slot": { "type": "object", "additionalProperties": false, "required": ["slot_id", "start_at", "end_at"], "properties": { "slot_id": { "$ref": "#/$defs/SlotToken" }, "start_at": { "$ref": "#/$defs/UtcInstant" }, "end_at": { "$ref": "#/$defs/UtcInstant" } } },
+    "RelayRequired": {
+      "type": "object", "additionalProperties": false, "required": ["status", "reason", "relay_token"],
+      "properties": { "status": { "const": "RELAY_REQUIRED" }, "reason": { "enum": ["WORKSHOP_RELAY_MODE", "CALENDAR_RECOVERY_REQUIRED", "CALENDAR_UNAVAILABLE", "UNKNOWN_SERVICE", "NO_SLOTS"] }, "relay_token": { "anyOf": [{ "$ref": "#/$defs/Token" }, { "type": "null" }] } },
+      "allOf": [{ "if": { "properties": { "reason": { "enum": ["CALENDAR_UNAVAILABLE", "UNKNOWN_SERVICE", "NO_SLOTS"] } } }, "then": { "properties": { "relay_token": { "$ref": "#/$defs/Token" } } }, "else": { "properties": { "relay_token": { "type": "null" } } } }]
+    },
+    "PendingResult": { "type": "object", "additionalProperties": false, "required": ["status"], "properties": { "status": { "const": "PENDING_VERIFICATION" } } },
+    "AlreadyHandled": { "type": "object", "additionalProperties": false, "required": ["status"], "properties": { "status": { "const": "CALL_ALREADY_HANDLED" } } },
+    "AvailabilityResult": { "oneOf": [
+      { "type": "object", "additionalProperties": false, "required": ["status", "slots", "truncated", "next_range_start"], "properties": { "status": { "const": "SLOTS_AVAILABLE" }, "slots": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/Slot" } }, "truncated": { "type": "boolean" }, "next_range_start": { "anyOf": [{ "$ref": "#/$defs/UtcInstant" }, { "type": "null" }] } } },
+      { "type": "object", "additionalProperties": false, "required": ["status", "relay_token"], "properties": { "status": { "const": "NO_SLOTS" }, "relay_token": { "$ref": "#/$defs/Token" } } },
+      { "$ref": "#/$defs/RelayRequired" }, { "$ref": "#/$defs/PendingResult" }, { "$ref": "#/$defs/AlreadyHandled" }
+    ] },
+    "OperationReplay": {
+      "type": "object", "additionalProperties": false, "required": ["status", "result_scope", "operation_kind", "operation_status", "result_code", "notification_status"],
+      "properties": { "status": { "const": "OPERATION_REPLAY" }, "result_scope": { "const": "ORIGINAL_OPERATION" }, "operation_kind": { "enum": ["BOOKING", "RELAY_SMS"] }, "operation_status": { "$ref": "#/$defs/OperationStatus" }, "result_code": { "$ref": "#/$defs/ResultCode" }, "notification_status": { "anyOf": [{ "$ref": "#/$defs/Notification" }, { "type": "null" }] } }
+    },
+    "BookingResult": { "oneOf": [
+      { "type": "object", "additionalProperties": false, "required": ["status", "notification_status"], "properties": { "status": { "const": "BOOKED" }, "notification_status": { "$ref": "#/$defs/Notification" } } },
+      { "type": "object", "additionalProperties": false, "required": ["status"], "properties": { "status": { "enum": ["SLOT_CONFLICT", "STALE_SLOT", "BOOKING_FAILED"] } } },
+      { "type": "object", "additionalProperties": false, "required": ["status", "relay_token"], "properties": { "status": { "const": "CALENDAR_UNAVAILABLE_BEFORE_CREATE" }, "relay_token": { "$ref": "#/$defs/Token" } } },
+      { "$ref": "#/$defs/PendingResult" }, { "$ref": "#/$defs/AlreadyHandled" }, { "$ref": "#/$defs/OperationReplay" }, { "$ref": "#/$defs/RelayRequired" }
+    ] },
+    "RelayResult": { "oneOf": [
+      { "type": "object", "additionalProperties": false, "required": ["status", "reason", "visit_confirmed"], "properties": { "status": { "const": "RELAY_ACCEPTED_BY_PROVIDER" }, "reason": { "$ref": "#/$defs/RelayReason" }, "visit_confirmed": { "const": false } } },
+      { "type": "object", "additionalProperties": false, "required": ["status"], "properties": { "status": { "const": "RELAY_FAILED" } } },
+      { "$ref": "#/$defs/PendingResult" }, { "$ref": "#/$defs/AlreadyHandled" }, { "$ref": "#/$defs/OperationReplay" }
+    ] },
+    "MissingField": { "enum": ["client_name", "contact_phone", "vehicle.make", "vehicle.model", "problem_description", "slot_id", "preferred_time", "preferred_time.text"] },
+    "InvalidField": { "type": "string", "pattern": "^(\\$|body|query|headers|id|client_name|contact_phone|vehicle|vehicle\\.(make|model)|problem_description|slot_id|preferred_time|preferred_time\\.(kind|text)|intent|relay_token|service_id|range_start|range_end|limit|cursor|expected_config_version|changes|changes\\.(display_name|mode|voice_phone|voice_profile_ref|agent_ref|agent_profile_ref|calendar_ref|calendar_profile_ref|employee_phone|sms_profile_ref|max_ai_seconds|allowed_contact_countries)|display_name|mode|voice_phone|voice_profile_ref|agent_ref|agent_profile_ref|calendar_ref|calendar_profile_ref|employee_phone|sms_profile_ref|max_ai_seconds|allowed_contact_countries|services|services\\[\\]\\.(id|name|duration_minutes|enabled)|schedule|schedule\\.(schema_version|weekly|exceptions)|schedule\\.weekly\\[\\]\\.(start|end)|schedule\\.exceptions\\[\\]\\.(date|intervals)|minimum_lead_minutes|horizon_days|slot_step_minutes|buffer_minutes|close_on_public_holidays|paused|owner_version|operation_id|check_id|outcome)$" },
+    "FieldError": { "type": "object", "additionalProperties": false, "required": ["field", "code"], "properties": { "field": { "$ref": "#/$defs/InvalidField" }, "code": { "enum": ["REQUIRED", "INVALID_TYPE", "INVALID_FORMAT", "TOO_LONG", "OUT_OF_RANGE", "UNKNOWN_FIELDS", "DUPLICATE", "OVERLAP", "COUNTRY_NOT_ALLOWED", "MESSAGE_TOO_LONG"] } } },
+    "IncompleteRequest": { "type": "object", "additionalProperties": false, "required": ["code", "missing_fields"], "properties": { "code": { "const": "INCOMPLETE_REQUEST" }, "missing_fields": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/MissingField" } } } },
+    "InvalidRequest": { "type": "object", "additionalProperties": false, "required": ["code", "invalid_fields"], "properties": { "code": { "const": "INVALID_REQUEST" }, "invalid_fields": { "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/FieldError" } } } },
+    "ErrorCode": { "enum": ["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND", "METHOD_NOT_ALLOWED", "TENANT_NOT_FOUND", "SERVICE_NOT_FOUND", "CALL_CONTEXT_EXPIRED", "CALL_NOT_ACTIVE", "TENANT_NOT_SERVICEABLE", "CONFIGURATION_INCOMPLETE", "RESOURCE_IN_USE", "RESOURCE_NOT_VERIFIED", "RESOURCE_CHANGE_BLOCKED", "RELAY_CONTEXT_REQUIRED", "IDEMPOTENCY_KEY_REQUIRED", "IDEMPOTENCY_KEY_CONSUMED", "IDEMPOTENCY_WINDOW_EXPIRED", "INVALID_CURSOR", "PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "RATE_LIMITED", "DEPENDENCY_UNAVAILABLE", "INTERNAL_ERROR"] },
+    "SimpleError": { "type": "object", "additionalProperties": false, "required": ["code"], "properties": { "code": { "$ref": "#/$defs/ErrorCode" } } },
+    "ConfigConflict": { "type": "object", "additionalProperties": false, "required": ["code", "config_version"], "properties": { "code": { "const": "CONFIG_VERSION_CONFLICT" }, "config_version": { "$ref": "#/$defs/Decimal" } } },
+    "RecoveryConflict": { "type": "object", "additionalProperties": false, "required": ["code", "gate"], "properties": { "code": { "enum": ["OPERATION_IN_PROGRESS", "RECOVERY_VERSION_CONFLICT", "RECOVERY_EVIDENCE_REQUIRED", "RECOVERY_CHECK_EXPIRED", "RECOVERY_REFERENCES_EXPIRED"] }, "gate": { "$ref": "#/$defs/BookingGate" } } },
+    "LiveHealth": { "type": "object", "additionalProperties": false, "required": ["live"], "properties": { "live": { "const": true } } },
+    "ReadyHealth": { "type": "object", "additionalProperties": false, "required": ["ready"], "properties": { "ready": { "const": true } } },
+    "NotReadyHealth": { "type": "object", "additionalProperties": false, "required": ["ready"], "properties": { "ready": { "const": false } } }
+  }
+}

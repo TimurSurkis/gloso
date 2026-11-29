@@ -4,7 +4,7 @@
 
 ## 1. Runtime и зависимости
 
-Целевой runtime остаётся Node.js 22 LTS согласно AGENTS.md. По [официальному индексу релизов](https://nodejs.org/dist/index.json) на дату ревью предложен **22.23.5**, npm **10.9.9**. TypeScript — `strict`, ESM. PostgreSQL — **16.15**: SQL-фрагмент R-01/R-02 проверен во временном локальном экземпляре этой версии. Container digest ещё фиксируется при подготовке контейнерной тестовой инфраструктуры до первой миграции.
+Целевой runtime остаётся Node.js 22 LTS согласно AGENTS.md. По [официальному индексу релизов](https://nodejs.org/dist/index.json) на дату ревью предложен **22.23.5**, npm **10.9.9**. TypeScript — `strict`, ESM. PostgreSQL — **16.15**: SQL-фрагмент R-01/R-02 проверен во временном локальном экземпляре этой версии. 29.11.2026 runtime установлен отдельно от системного Node 24 с проверкой официального SHA-256; Node/PostgreSQL OCI index digests зафиксированы в [toolchain.lock.json](../../backend/toolchain.lock.json). Проверены registry metadata, не запуск контейнеров.
 
 Проверены метаданные npm, но не совместная установка/сборка. Предлагаемые прямые зависимости фиксируются точно, без `^`/`~`; транзитивные — `package-lock.json`, воспроизведение через `npm ci`.
 
@@ -22,9 +22,13 @@
 | `tsx` | `4.23.15` | Локальный запуск TypeScript |
 | `@types/node` | `22.20.7` | Типы именно Node 22, не latest 26 |
 
-Источники: `https://registry.npmjs.org/<package>/<version>` (для scoped-пакетов URL-encoding). Типы Express/pg/luxon и инструменты lint подбираются при фиксации полного manifest, до объявления toolchain проверенным. Ни runtime, ни npm-пакеты этим ревью не устанавливались.
+Источники: `https://registry.npmjs.org/<package>/<version>` (для scoped-пакетов URL-encoding). В первоначальном документарном ревью runtime/npm-пакеты не устанавливались. Продолжение 29.11.2026: [manifest](../../backend/package.json)/lockfile фиксируют все прямые зависимости и типы Express **5.0.6**, pg **8.23.1**, Luxon **3.7.6**; совместная установка/сборка и committed тесты выполнены, не только metadata/engines проверка.
 
 Сборка, typecheck, unit-тесты и проверка зависимостей обязательны после установки. Совместимость `engines` не является security-аудитом. Обновления patch-версий выполняются с повторными тестами; этот список не означает бессрочную фиксацию уязвимой версии.
+
+Проверенный каркас: `npm ci --ignore-scripts`, `typecheck`, `build`, **65 unit/HTTP/architecture/toolchain tests + 2 isolated PostgreSQL/Drizzle tests**, полный `npm audit` и `--omit=dev` без известных vulnerabilities на 29.11.2026. `skipLibCheck=true` ограничен чужими declarations Drizzle; strict/exactOptionalPropertyTypes для нашего кода сохранены. Узкий override esbuild **0.25.12** в deprecated `@esbuild-kit/core-utils` закрывает обнаруженную dev-цепочку GHSA-67mh-4wv8-2f99, совместимость CLI/transforms проверена; downgrade/audit fix --force не применялись. Подробности/границы — [backend README](../../backend/README.md). Это не весь A-/V-план и не работающие business use cases.
+
+Продолжение миграций 29.11.2026: Drizzle schema **14 таблиц/144 колонки**, SQL/snapshot/journal и explicit local-only `db:migrate` добавлены. Defaults SQL `0` обходят невозможность Kit сериализовать bigint literal, без смены TS bigint-типа. Catalog parity с нормативными DDL, реальные ограничения данных, apply/reapply, два CLI-процесса под advisory lock, rollback и вся hash-history проверены; повторная offline генерация изменений не даёт. Итого **96 unit/HTTP + 18 integration tests**. Runner не импортируется HTTP startup; это не готовые runtime schema/key/retention checks, readiness всё ещё false. Не запускать raw snippets вместо явных миграций; production/remote миграции пока запрещены local config.
 
 ## 2. Composition и границы модулей
 

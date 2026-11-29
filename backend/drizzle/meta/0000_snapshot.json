@@ -1,0 +1,2245 @@
+{
+  "id": "6ca5a0fc-a479-4925-9386-a4cc82854017",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.admin_actions": {
+      "name": "admin_actions",
+      "schema": "",
+      "columns": {
+        "action_id": {
+          "name": "action_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor": {
+          "name": "actor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "admin_actions_expiry": {
+          "name": "admin_actions_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "admin_actions_tenant_id_tenants_id_fk": {
+          "name": "admin_actions_tenant_id_tenants_id_fk",
+          "tableFrom": "admin_actions",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "admin_actor": {
+          "name": "admin_actor",
+          "value": "\"admin_actions\".\"actor\" IN ('ADMIN', 'OPERATOR')"
+        },
+        "admin_action": {
+          "name": "admin_action",
+          "value": "\"admin_actions\".\"action\" IN ('TENANT_CREATED', 'CONFIG_CHANGED', 'SERVICES_REPLACED', 'SCHEDULE_REPLACED', 'PILOT_ACTIVATED', 'ADMISSION_PAUSED', 'ADMISSION_RESUMED', 'OFFBOARDING_STARTED', 'RECOVERY_RESOLVED')"
+        },
+        "admin_time": {
+          "name": "admin_time",
+          "value": "isfinite(\"admin_actions\".\"occurred_at\")"
+        },
+        "admin_retention": {
+          "name": "admin_retention",
+          "value": "\"admin_actions\".\"expires_at\" = \"admin_actions\".\"occurred_at\" + interval '168 hours'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.audit_key_budgets": {
+      "name": "audit_key_budgets",
+      "schema": "",
+      "columns": {
+        "key_id": {
+          "name": "key_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "reserved_encryptions": {
+          "name": "reserved_encryptions",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "audit_budget_key": {
+          "name": "audit_budget_key",
+          "value": "\"audit_key_budgets\".\"key_id\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "audit_budget_cap": {
+          "name": "audit_budget_cap",
+          "value": "\"audit_key_budgets\".\"reserved_encryptions\" BETWEEN 0 AND 16777216"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.audit_logs": {
+      "name": "audit_logs",
+      "schema": "",
+      "columns": {
+        "audit_id": {
+          "name": "audit_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hour_start": {
+          "name": "hour_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "format_version": {
+          "name": "format_version",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_id": {
+          "name": "key_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "nonce": {
+          "name": "nonce",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ciphertext": {
+          "name": "ciphertext",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "auth_tag": {
+          "name": "auth_tag",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "audit_logs_tenant_page": {
+          "name": "audit_logs_tenant_page",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "audit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "audit_logs_expiry": {
+          "name": "audit_logs_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "audit_logs_tenant_id_tenants_id_fk": {
+          "name": "audit_logs_tenant_id_tenants_id_fk",
+          "tableFrom": "audit_logs",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "audit_tenant_identity": {
+          "name": "audit_tenant_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "audit_id"
+          ]
+        },
+        "audit_key_nonce": {
+          "name": "audit_key_nonce",
+          "nullsNotDistinct": false,
+          "columns": [
+            "key_id",
+            "nonce"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "audit_hour_finite": {
+          "name": "audit_hour_finite",
+          "value": "isfinite(\"audit_logs\".\"hour_start\")"
+        },
+        "audit_expiry_finite": {
+          "name": "audit_expiry_finite",
+          "value": "isfinite(\"audit_logs\".\"expires_at\")"
+        },
+        "audit_format": {
+          "name": "audit_format",
+          "value": "\"audit_logs\".\"format_version\" = 1"
+        },
+        "audit_key_id": {
+          "name": "audit_key_id",
+          "value": "\"audit_logs\".\"key_id\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "audit_revision": {
+          "name": "audit_revision",
+          "value": "\"audit_logs\".\"revision\" >= 0"
+        },
+        "audit_nonce": {
+          "name": "audit_nonce",
+          "value": "octet_length(\"audit_logs\".\"nonce\") = 12"
+        },
+        "audit_ciphertext": {
+          "name": "audit_ciphertext",
+          "value": "octet_length(\"audit_logs\".\"ciphertext\") = 6"
+        },
+        "audit_tag": {
+          "name": "audit_tag",
+          "value": "octet_length(\"audit_logs\".\"auth_tag\") = 16"
+        },
+        "audit_hour_bucket": {
+          "name": "audit_hour_bucket",
+          "value": "\"audit_logs\".\"hour_start\" = (date_trunc('hour', \"audit_logs\".\"hour_start\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')"
+        },
+        "audit_retention": {
+          "name": "audit_retention",
+          "value": "\"audit_logs\".\"expires_at\" = \"audit_logs\".\"hour_start\" + interval '720 hours'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.booking_gates": {
+      "name": "booking_gates",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'IDLE'"
+        },
+        "owner_version": {
+          "name": "owner_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operation_kind": {
+          "name": "operation_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operation_expires_at": {
+          "name": "operation_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_token": {
+          "name": "owner_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recovery_alert_recorded": {
+          "name": "recovery_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "booking_gates_tenant_id_tenants_id_fk": {
+          "name": "booking_gates_tenant_id_tenants_id_fk",
+          "tableFrom": "booking_gates",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "booking_gate_operation_fk": {
+          "name": "booking_gate_operation_fk",
+          "tableFrom": "booking_gates",
+          "tableTo": "operations",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "operation_kind",
+            "operation_expires_at"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind",
+            "expires_at"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "booking_gate_state": {
+          "name": "booking_gate_state",
+          "value": "\"booking_gates\".\"state\" IN ('IDLE', 'BUSY', 'RECOVERY_REQUIRED')"
+        },
+        "booking_gate_version": {
+          "name": "booking_gate_version",
+          "value": "\"booking_gates\".\"owner_version\" >= 0"
+        },
+        "booking_gate_shape": {
+          "name": "booking_gate_shape",
+          "value": "(\"booking_gates\".\"state\" = 'IDLE' AND \"booking_gates\".\"call_id\" IS NULL AND \"booking_gates\".\"operation_id\" IS NULL AND \"booking_gates\".\"operation_kind\" IS NULL AND \"booking_gates\".\"operation_expires_at\" IS NULL AND \"booking_gates\".\"owner_token\" IS NULL AND \"booking_gates\".\"lease_until\" IS NULL)\n    OR (\"booking_gates\".\"state\" IN ('BUSY', 'RECOVERY_REQUIRED') AND \"booking_gates\".\"call_id\" IS NOT NULL AND \"booking_gates\".\"operation_id\" IS NOT NULL\n      AND \"booking_gates\".\"operation_kind\" IS NOT NULL AND \"booking_gates\".\"operation_kind\" = 'BOOKING' AND \"booking_gates\".\"operation_expires_at\" IS NOT NULL\n      AND ((\"booking_gates\".\"state\" = 'BUSY' AND \"booking_gates\".\"owner_token\" IS NOT NULL AND \"booking_gates\".\"lease_until\" IS NOT NULL AND \"booking_gates\".\"lease_until\" <= \"booking_gates\".\"operation_expires_at\")\n        OR (\"booking_gates\".\"state\" = 'RECOVERY_REQUIRED' AND \"booking_gates\".\"owner_token\" IS NULL AND \"booking_gates\".\"lease_until\" IS NULL)))\n    OR (\"booking_gates\".\"state\" = 'RECOVERY_REQUIRED' AND \"booking_gates\".\"call_id\" IS NULL AND \"booking_gates\".\"operation_id\" IS NULL AND \"booking_gates\".\"operation_kind\" IS NULL AND \"booking_gates\".\"operation_expires_at\" IS NULL AND \"booking_gates\".\"owner_token\" IS NULL AND \"booking_gates\".\"lease_until\" IS NULL)"
+        },
+        "idle_recovery_alert_clear": {
+          "name": "idle_recovery_alert_clear",
+          "value": "\"booking_gates\".\"state\" <> 'IDLE' OR NOT \"booking_gates\".\"recovery_alert_recorded\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.booking_recovery_checks": {
+      "name": "booking_recovery_checks",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "check_id": {
+          "name": "check_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "gate_version": {
+          "name": "gate_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_owner_version": {
+          "name": "operation_owner_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_kind": {
+          "name": "operation_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'BOOKING'"
+        },
+        "operation_expires_at": {
+          "name": "operation_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "observation": {
+          "name": "observation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence_source": {
+          "name": "evidence_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "checked_at": {
+          "name": "checked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "valid_until": {
+          "name": "valid_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "booking_recovery_checks_expiry": {
+          "name": "booking_recovery_checks_expiry",
+          "columns": [
+            {
+              "expression": "valid_until",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "booking_recovery_checks_tenant_id_tenants_id_fk": {
+          "name": "booking_recovery_checks_tenant_id_tenants_id_fk",
+          "tableFrom": "booking_recovery_checks",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "booking_check_operation_fk": {
+          "name": "booking_check_operation_fk",
+          "tableFrom": "booking_recovery_checks",
+          "tableTo": "operations",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "operation_kind",
+            "operation_expires_at"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind",
+            "expires_at"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "booking_check_identity": {
+          "name": "booking_check_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "check_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "booking_check_gate_version": {
+          "name": "booking_check_gate_version",
+          "value": "\"booking_recovery_checks\".\"gate_version\" >= 0"
+        },
+        "booking_check_owner_version": {
+          "name": "booking_check_owner_version",
+          "value": "\"booking_recovery_checks\".\"operation_owner_version\" >= 0"
+        },
+        "booking_check_kind": {
+          "name": "booking_check_kind",
+          "value": "\"booking_recovery_checks\".\"operation_kind\" = 'BOOKING'"
+        },
+        "booking_check_observation": {
+          "name": "booking_check_observation",
+          "value": "\"booking_recovery_checks\".\"observation\" IN ('MATCHED', 'NEVER_AUTHORIZED', 'TERMINAL_NO_CREATE', 'NOT_FOUND', 'MISMATCH', 'UNAVAILABLE')"
+        },
+        "booking_check_source": {
+          "name": "booking_check_source",
+          "value": "\"booking_recovery_checks\".\"evidence_source\" IN ('EVENT_READ', 'DISPATCH_REVOKED', 'DISPATCH_RESPONSE', 'MOCK_TERMINAL')"
+        },
+        "booking_check_ttl": {
+          "name": "booking_check_ttl",
+          "value": "\"booking_recovery_checks\".\"checked_at\" < \"booking_recovery_checks\".\"valid_until\" AND \"booking_recovery_checks\".\"valid_until\" <= \"booking_recovery_checks\".\"checked_at\" + interval '5 minutes' AND \"booking_recovery_checks\".\"valid_until\" <= \"booking_recovery_checks\".\"operation_expires_at\""
+        },
+        "booking_check_evidence": {
+          "name": "booking_check_evidence",
+          "value": "(\"booking_recovery_checks\".\"observation\" = 'MATCHED' AND \"booking_recovery_checks\".\"evidence_source\" IN ('EVENT_READ', 'DISPATCH_RESPONSE'))\n    OR (\"booking_recovery_checks\".\"observation\" IN ('NOT_FOUND', 'MISMATCH', 'UNAVAILABLE') AND \"booking_recovery_checks\".\"evidence_source\" = 'EVENT_READ')\n    OR (\"booking_recovery_checks\".\"observation\" = 'NEVER_AUTHORIZED' AND \"booking_recovery_checks\".\"evidence_source\" = 'DISPATCH_REVOKED')\n    OR (\"booking_recovery_checks\".\"observation\" = 'TERMINAL_NO_CREATE' AND \"booking_recovery_checks\".\"evidence_source\" IN ('DISPATCH_RESPONSE', 'MOCK_TERMINAL'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.call_gates": {
+      "name": "call_gates",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'IDLE'"
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_version": {
+          "name": "owner_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "call_gates_tenant_id_tenants_id_fk": {
+          "name": "call_gates_tenant_id_tenants_id_fk",
+          "tableFrom": "call_gates",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "call_gate_session_fk": {
+          "name": "call_gate_session_fk",
+          "tableFrom": "call_gates",
+          "tableTo": "call_sessions",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "call_gate_state": {
+          "name": "call_gate_state",
+          "value": "\"call_gates\".\"state\" IN ('IDLE', 'BUSY', 'RECOVERY_REQUIRED')"
+        },
+        "call_gate_version": {
+          "name": "call_gate_version",
+          "value": "\"call_gates\".\"owner_version\" >= 0"
+        },
+        "call_gate_shape": {
+          "name": "call_gate_shape",
+          "value": "(\"call_gates\".\"state\" = 'BUSY' AND \"call_gates\".\"call_id\" IS NOT NULL)\n    OR (\"call_gates\".\"state\" IN ('IDLE', 'RECOVERY_REQUIRED') AND \"call_gates\".\"call_id\" IS NULL AND \"call_gates\".\"lease_until\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.call_sessions": {
+      "name": "call_sessions",
+      "schema": "",
+      "columns": {
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_profile_ref": {
+          "name": "provider_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "admission_key": {
+          "name": "admission_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key_id": {
+          "name": "idempotency_key_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_call_ref": {
+          "name": "provider_call_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_ai_ref": {
+          "name": "provider_ai_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_state": {
+          "name": "ai_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ai_presence": {
+          "name": "ai_presence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UNKNOWN'"
+        },
+        "usage_state": {
+          "name": "usage_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "charged_minutes": {
+          "name": "charged_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "handling_state": {
+          "name": "handling_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'OPEN'"
+        },
+        "primary_operation_id": {
+          "name": "primary_operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "primary_operation_kind": {
+          "name": "primary_operation_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_start_hour": {
+          "name": "ai_start_hour",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_end_hour": {
+          "name": "ai_end_hour",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "audit_id": {
+          "name": "audit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ai_deadline_at": {
+          "name": "ai_deadline_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "start_owner_token": {
+          "name": "start_owner_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version": {
+          "name": "version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "audit_state": {
+          "name": "audit_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'NONE'"
+        },
+        "lifecycle_alert_recorded": {
+          "name": "lifecycle_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "usage_alert_recorded": {
+          "name": "usage_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {
+        "one_unfinished_ai_per_tenant": {
+          "name": "one_unfinished_ai_per_tenant",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"call_sessions\".\"ai_state\" IN ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "one_session_per_audit": {
+          "name": "one_session_per_audit",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "audit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"call_sessions\".\"audit_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "unsettled_usage_per_tenant": {
+          "name": "unsettled_usage_per_tenant",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"call_sessions\".\"ai_state\" = 'ENDED' AND \"call_sessions\".\"usage_state\" = 'PENDING'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "call_sessions_expiry": {
+          "name": "call_sessions_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "call_sessions_tenant_id_tenants_id_fk": {
+          "name": "call_sessions_tenant_id_tenants_id_fk",
+          "tableFrom": "call_sessions",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "call_audit_fk": {
+          "name": "call_audit_fk",
+          "tableFrom": "call_sessions",
+          "tableTo": "audit_logs",
+          "columnsFrom": [
+            "tenant_id",
+            "audit_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "audit_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "call_primary_operation_fk": {
+          "name": "call_primary_operation_fk",
+          "tableFrom": "call_sessions",
+          "tableTo": "operations",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id",
+            "primary_operation_id",
+            "primary_operation_kind"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "call_tenant_identity": {
+          "name": "call_tenant_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "call_id"
+          ]
+        },
+        "call_expiry_identity": {
+          "name": "call_expiry_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "call_id",
+            "expires_at"
+          ]
+        },
+        "call_admission_identity": {
+          "name": "call_admission_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "provider_profile_ref",
+            "admission_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "call_admission_key": {
+          "name": "call_admission_key",
+          "value": "octet_length(\"call_sessions\".\"admission_key\") = 32"
+        },
+        "call_ai_state": {
+          "name": "call_ai_state",
+          "value": "\"call_sessions\".\"ai_state\" IN ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED')"
+        },
+        "call_ai_presence": {
+          "name": "call_ai_presence",
+          "value": "\"call_sessions\".\"ai_presence\" IN ('UNKNOWN', 'CONNECTED', 'NOT_CONNECTED')"
+        },
+        "call_usage_state": {
+          "name": "call_usage_state",
+          "value": "\"call_sessions\".\"usage_state\" IN ('PENDING', 'SETTLED', 'NOT_APPLICABLE')"
+        },
+        "call_charged_minutes": {
+          "name": "call_charged_minutes",
+          "value": "\"call_sessions\".\"charged_minutes\" >= 0"
+        },
+        "call_handling_state": {
+          "name": "call_handling_state",
+          "value": "\"call_sessions\".\"handling_state\" IN ('OPEN', 'IN_PROGRESS', 'UNCERTAIN', 'HANDLED')"
+        },
+        "call_primary_kind": {
+          "name": "call_primary_kind",
+          "value": "\"call_sessions\".\"primary_operation_kind\" IN ('BOOKING', 'RELAY_SMS')"
+        },
+        "call_version": {
+          "name": "call_version",
+          "value": "\"call_sessions\".\"version\" >= 0"
+        },
+        "call_retention": {
+          "name": "call_retention",
+          "value": "\"call_sessions\".\"expires_at\" > \"call_sessions\".\"first_seen_at\" AND \"call_sessions\".\"expires_at\" <= \"call_sessions\".\"first_seen_at\" + interval '168 hours'"
+        },
+        "call_primary_shape": {
+          "name": "call_primary_shape",
+          "value": "(\"call_sessions\".\"handling_state\" = 'OPEN' AND \"call_sessions\".\"primary_operation_id\" IS NULL AND \"call_sessions\".\"primary_operation_kind\" IS NULL)\n    OR (\"call_sessions\".\"handling_state\" <> 'OPEN' AND \"call_sessions\".\"primary_operation_id\" IS NOT NULL AND \"call_sessions\".\"primary_operation_kind\" IS NOT NULL)"
+        },
+        "call_settlement_shape": {
+          "name": "call_settlement_shape",
+          "value": "(\"call_sessions\".\"usage_state\" = 'SETTLED' AND \"call_sessions\".\"charged_minutes\" IS NOT NULL AND \"call_sessions\".\"ai_state\" = 'ENDED'\n    AND \"call_sessions\".\"ai_presence\" IN ('CONNECTED', 'NOT_CONNECTED')) OR (\"call_sessions\".\"usage_state\" <> 'SETTLED' AND \"call_sessions\".\"charged_minutes\" IS NULL)"
+        },
+        "call_rejection_shape": {
+          "name": "call_rejection_shape",
+          "value": "(\"call_sessions\".\"ai_state\" = 'REJECTED') = (\"call_sessions\".\"usage_state\" = 'NOT_APPLICABLE')"
+        },
+        "call_no_ai_zero": {
+          "name": "call_no_ai_zero",
+          "value": "\"call_sessions\".\"ai_presence\" <> 'NOT_CONNECTED' OR \"call_sessions\".\"charged_minutes\" IS NULL OR \"call_sessions\".\"charged_minutes\" = 0"
+        },
+        "call_active_connected": {
+          "name": "call_active_connected",
+          "value": "\"call_sessions\".\"ai_state\" <> 'ACTIVE' OR \"call_sessions\".\"ai_presence\" = 'CONNECTED'"
+        },
+        "call_connected_start": {
+          "name": "call_connected_start",
+          "value": "\"call_sessions\".\"ai_presence\" <> 'CONNECTED' OR \"call_sessions\".\"ai_start_hour\" IS NOT NULL"
+        },
+        "call_end_state": {
+          "name": "call_end_state",
+          "value": "\"call_sessions\".\"ai_end_hour\" IS NULL OR \"call_sessions\".\"ai_state\" = 'ENDED'"
+        },
+        "call_start_bucket": {
+          "name": "call_start_bucket",
+          "value": "\"call_sessions\".\"ai_start_hour\" IS NULL OR \"call_sessions\".\"ai_start_hour\" = (date_trunc('hour', \"call_sessions\".\"ai_start_hour\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')"
+        },
+        "call_end_bucket": {
+          "name": "call_end_bucket",
+          "value": "\"call_sessions\".\"ai_end_hour\" IS NULL OR \"call_sessions\".\"ai_end_hour\" = (date_trunc('hour', \"call_sessions\".\"ai_end_hour\" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')"
+        },
+        "call_hour_order": {
+          "name": "call_hour_order",
+          "value": "\"call_sessions\".\"ai_start_hour\" IS NULL OR \"call_sessions\".\"ai_end_hour\" IS NULL OR \"call_sessions\".\"ai_end_hour\" >= \"call_sessions\".\"ai_start_hour\""
+        },
+        "call_audit_state": {
+          "name": "call_audit_state",
+          "value": "\"call_sessions\".\"audit_state\" IN ('NONE', 'LINKED', 'DETACHED')"
+        },
+        "call_audit_link_shape": {
+          "name": "call_audit_link_shape",
+          "value": "(\"call_sessions\".\"audit_state\" = 'LINKED' AND \"call_sessions\".\"audit_id\" IS NOT NULL) OR (\"call_sessions\".\"audit_state\" IN ('NONE', 'DETACHED') AND \"call_sessions\".\"audit_id\" IS NULL)"
+        },
+        "connected_audit_known": {
+          "name": "connected_audit_known",
+          "value": "\"call_sessions\".\"ai_presence\" <> 'CONNECTED' OR \"call_sessions\".\"audit_state\" IN ('LINKED', 'DETACHED')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.operations": {
+      "name": "operations",
+      "schema": "",
+      "columns": {
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation_key": {
+          "name": "operation_key",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parent_operation_id": {
+          "name": "parent_operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_kind": {
+          "name": "parent_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_profile_ref": {
+          "name": "provider_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "calendar_ref": {
+          "name": "calendar_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_ref": {
+          "name": "external_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "result_code": {
+          "name": "result_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_token": {
+          "name": "owner_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_version": {
+          "name": "owner_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "dispatch_state": {
+          "name": "dispatch_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PREPARED'"
+        },
+        "dispatch_attempt": {
+          "name": "dispatch_attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sms_alert_recorded": {
+          "name": "sms_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {
+        "one_primary_claim_per_call": {
+          "name": "one_primary_claim_per_call",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "call_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"operations\".\"kind\" IN ('BOOKING', 'RELAY_SMS') AND \"operations\".\"status\" IN ('PENDING', 'UNCERTAIN', 'COMPLETED')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "one_notification_per_booking": {
+          "name": "one_notification_per_booking",
+          "columns": [
+            {
+              "expression": "parent_operation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"operations\".\"kind\" = 'BOOKING_SMS'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "operations_expiry": {
+          "name": "operations_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "operation_session_fk": {
+          "name": "operation_session_fk",
+          "tableFrom": "operations",
+          "tableTo": "call_sessions",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id",
+            "expires_at"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id",
+            "expires_at"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "operation_parent_fk": {
+          "name": "operation_parent_fk",
+          "tableFrom": "operations",
+          "tableTo": "operations",
+          "columnsFrom": [
+            "tenant_id",
+            "call_id",
+            "parent_operation_id",
+            "parent_kind"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "operation_key_identity": {
+          "name": "operation_key_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "operation_key"
+          ]
+        },
+        "operation_call_identity": {
+          "name": "operation_call_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind"
+          ]
+        },
+        "operation_recovery_identity": {
+          "name": "operation_recovery_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "call_id",
+            "operation_id",
+            "kind",
+            "expires_at"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "operation_kind": {
+          "name": "operation_kind",
+          "value": "\"operations\".\"kind\" IN ('BOOKING', 'RELAY_SMS', 'BOOKING_SMS')"
+        },
+        "operation_key_length": {
+          "name": "operation_key_length",
+          "value": "octet_length(\"operations\".\"operation_key\") = 32"
+        },
+        "operation_status": {
+          "name": "operation_status",
+          "value": "\"operations\".\"status\" IN ('PENDING', 'COMPLETED', 'FAILED', 'UNCERTAIN')"
+        },
+        "operation_result_code": {
+          "name": "operation_result_code",
+          "value": "\"operations\".\"result_code\" IN ('BOOKED', 'SLOT_CONFLICT', 'STALE_SLOT', 'CALENDAR_UNAVAILABLE_BEFORE_CREATE', 'ACCEPTED_BY_PROVIDER', 'REJECTED_NO_EFFECT', 'NOT_SENT', 'PENDING_VERIFICATION')"
+        },
+        "operation_version": {
+          "name": "operation_version",
+          "value": "\"operations\".\"owner_version\" >= 0"
+        },
+        "operation_dispatch_state": {
+          "name": "operation_dispatch_state",
+          "value": "\"operations\".\"dispatch_state\" IN ('PREPARED', 'AUTHORIZED')"
+        },
+        "operation_attempt_limit": {
+          "name": "operation_attempt_limit",
+          "value": "\"operations\".\"dispatch_attempt\" BETWEEN 0 AND 3"
+        },
+        "operation_retention": {
+          "name": "operation_retention",
+          "value": "\"operations\".\"first_seen_at\" < \"operations\".\"expires_at\" AND \"operations\".\"expires_at\" <= \"operations\".\"first_seen_at\" + interval '168 hours'"
+        },
+        "operation_parent_shape": {
+          "name": "operation_parent_shape",
+          "value": "(\"operations\".\"kind\" = 'BOOKING_SMS' AND \"operations\".\"parent_operation_id\" IS NOT NULL AND \"operations\".\"parent_kind\" IS NOT NULL AND \"operations\".\"parent_kind\" = 'BOOKING')\n    OR (\"operations\".\"kind\" <> 'BOOKING_SMS' AND \"operations\".\"parent_operation_id\" IS NULL AND \"operations\".\"parent_kind\" IS NULL)"
+        },
+        "operation_calendar_required": {
+          "name": "operation_calendar_required",
+          "value": "\"operations\".\"kind\" <> 'BOOKING' OR (\"operations\".\"calendar_ref\" IS NOT NULL AND \"operations\".\"external_ref\" IS NOT NULL)"
+        },
+        "operation_event_id": {
+          "name": "operation_event_id",
+          "value": "\"operations\".\"kind\" <> 'BOOKING' OR (char_length(\"operations\".\"external_ref\") BETWEEN 5 AND 1024 AND \"operations\".\"external_ref\" ~ '^[0-9a-v]+$')"
+        },
+        "operation_calendar_scope": {
+          "name": "operation_calendar_scope",
+          "value": "\"operations\".\"kind\" = 'BOOKING' OR \"operations\".\"calendar_ref\" IS NULL"
+        },
+        "operation_pending_owner": {
+          "name": "operation_pending_owner",
+          "value": "\"operations\".\"status\" <> 'PENDING' OR \"operations\".\"owner_token\" IS NOT NULL"
+        },
+        "operation_completed_dispatch": {
+          "name": "operation_completed_dispatch",
+          "value": "\"operations\".\"status\" <> 'COMPLETED' OR \"operations\".\"dispatch_state\" = 'AUTHORIZED'"
+        },
+        "operation_completed_result": {
+          "name": "operation_completed_result",
+          "value": "\"operations\".\"status\" <> 'COMPLETED' OR (\"operations\".\"result_code\" IS NOT NULL\n    AND ((\"operations\".\"kind\" = 'BOOKING' AND \"operations\".\"result_code\" = 'BOOKED') OR (\"operations\".\"kind\" IN ('RELAY_SMS', 'BOOKING_SMS') AND \"operations\".\"result_code\" = 'ACCEPTED_BY_PROVIDER')))"
+        },
+        "operation_result_matrix": {
+          "name": "operation_result_matrix",
+          "value": "(\"operations\".\"status\" IN ('PENDING', 'UNCERTAIN') AND (\"operations\".\"result_code\" IS NULL OR \"operations\".\"result_code\" = 'PENDING_VERIFICATION'))\n    OR \"operations\".\"status\" = 'COMPLETED'\n    OR (\"operations\".\"status\" = 'FAILED' AND (\"operations\".\"result_code\" IS NULL\n      OR (\"operations\".\"kind\" = 'BOOKING' AND \"operations\".\"result_code\" IN ('SLOT_CONFLICT', 'STALE_SLOT', 'CALENDAR_UNAVAILABLE_BEFORE_CREATE', 'REJECTED_NO_EFFECT'))\n      OR (\"operations\".\"kind\" IN ('RELAY_SMS', 'BOOKING_SMS') AND \"operations\".\"result_code\" IN ('REJECTED_NO_EFFECT', 'NOT_SENT'))))"
+        },
+        "operation_dispatch_shape": {
+          "name": "operation_dispatch_shape",
+          "value": "(\"operations\".\"dispatch_state\" = 'PREPARED' AND \"operations\".\"dispatch_attempt\" = 0)\n    OR (\"operations\".\"dispatch_state\" = 'AUTHORIZED' AND \"operations\".\"dispatch_attempt\" >= 1)"
+        },
+        "operation_single_insert": {
+          "name": "operation_single_insert",
+          "value": "\"operations\".\"kind\" <> 'BOOKING' OR \"operations\".\"dispatch_attempt\" <= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.pilot_usage": {
+      "name": "pilot_usage",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "activated_at": {
+          "name": "activated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ends_at": {
+          "name": "ends_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "minutes_limit": {
+          "name": "minutes_limit",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 40
+        },
+        "used_minutes": {
+          "name": "used_minutes",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "usage_recovery_required": {
+          "name": "usage_recovery_required",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "expiry_alert_recorded": {
+          "name": "expiry_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "minutes_alert_recorded": {
+          "name": "minutes_alert_recorded",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "pilot_usage_tenant_id_tenants_id_fk": {
+          "name": "pilot_usage_tenant_id_tenants_id_fk",
+          "tableFrom": "pilot_usage",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "pilot_limit": {
+          "name": "pilot_limit",
+          "value": "\"pilot_usage\".\"minutes_limit\" > 0"
+        },
+        "pilot_usage_nonnegative": {
+          "name": "pilot_usage_nonnegative",
+          "value": "\"pilot_usage\".\"used_minutes\" >= 0"
+        },
+        "pilot_activation_pair": {
+          "name": "pilot_activation_pair",
+          "value": "(\"pilot_usage\".\"activated_at\" IS NULL) = (\"pilot_usage\".\"ends_at\" IS NULL)"
+        },
+        "pilot_period": {
+          "name": "pilot_period",
+          "value": "\"pilot_usage\".\"ends_at\" IS NULL OR \"pilot_usage\".\"ends_at\" > \"pilot_usage\".\"activated_at\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.services": {
+      "name": "services",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "duration_minutes": {
+          "name": "duration_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "services_tenant_id_tenant_config_tenant_id_fk": {
+          "name": "services_tenant_id_tenant_config_tenant_id_fk",
+          "tableFrom": "services",
+          "tableTo": "tenant_config",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "tenant_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "services_tenant_identity": {
+          "name": "services_tenant_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "service_name": {
+          "name": "service_name",
+          "value": "char_length(btrim(\"services\".\"name\")) BETWEEN 1 AND 160"
+        },
+        "service_duration": {
+          "name": "service_duration",
+          "value": "\"services\".\"duration_minutes\" BETWEEN 1 AND 1440"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.technical_alerts": {
+      "name": "technical_alerts",
+      "schema": "",
+      "columns": {
+        "alert_id": {
+          "name": "alert_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "requires_review": {
+          "name": "requires_review",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'READY'"
+        },
+        "owner_token": {
+          "name": "owner_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "technical_alerts_ready": {
+          "name": "technical_alerts_ready",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "alert_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"technical_alerts\".\"state\" = 'READY'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "technical_alerts_expiry": {
+          "name": "technical_alerts_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "technical_alerts_tenant_id_tenants_id_fk": {
+          "name": "technical_alerts_tenant_id_tenants_id_fk",
+          "tableFrom": "technical_alerts",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "alert_state": {
+          "name": "alert_state",
+          "value": "\"technical_alerts\".\"state\" IN ('READY', 'AUTHORIZED', 'ACCEPTED', 'REJECTED', 'UNKNOWN')"
+        },
+        "alert_time": {
+          "name": "alert_time",
+          "value": "isfinite(\"technical_alerts\".\"first_seen_at\")"
+        },
+        "alert_retention": {
+          "name": "alert_retention",
+          "value": "\"technical_alerts\".\"first_seen_at\" < \"technical_alerts\".\"expires_at\" AND \"technical_alerts\".\"expires_at\" <= \"technical_alerts\".\"first_seen_at\" + interval '168 hours'"
+        },
+        "alert_owner_shape": {
+          "name": "alert_owner_shape",
+          "value": "(\"technical_alerts\".\"state\" = 'READY' AND \"technical_alerts\".\"owner_token\" IS NULL) OR (\"technical_alerts\".\"state\" <> 'READY' AND \"technical_alerts\".\"owner_token\" IS NOT NULL)"
+        },
+        "alert_allowlist": {
+          "name": "alert_allowlist",
+          "value": "(\"technical_alerts\".\"category\" = 'PILOT_EXPIRED' AND \"technical_alerts\".\"code\" = 'PILOT_ENDED' AND NOT \"technical_alerts\".\"requires_review\")\n    OR (\"technical_alerts\".\"category\" = 'PILOT_MINUTES_EXHAUSTED' AND \"technical_alerts\".\"code\" = 'MINUTES_EXHAUSTED' AND NOT \"technical_alerts\".\"requires_review\")\n    OR (\"technical_alerts\".\"category\" = 'SMS_FAILURE' AND \"technical_alerts\".\"code\" IN ('SMS_REJECTED', 'SMS_OUTCOME_UNKNOWN', 'SMS_NOT_SENT') AND \"technical_alerts\".\"requires_review\")\n    OR (\"technical_alerts\".\"category\" = 'CALENDAR_RECOVERY_REQUIRED' AND \"technical_alerts\".\"code\" = 'CALENDAR_OUTCOME_UNKNOWN' AND \"technical_alerts\".\"requires_review\")\n    OR (\"technical_alerts\".\"category\" = 'AI_RECOVERY_REQUIRED' AND \"technical_alerts\".\"code\" = 'AI_END_UNCONFIRMED' AND \"technical_alerts\".\"requires_review\")\n    OR (\"technical_alerts\".\"category\" = 'USAGE_UNRESOLVED' AND \"technical_alerts\".\"code\" IN ('AI_DURATION_UNKNOWN', 'AI_FINAL_CONFLICT') AND \"technical_alerts\".\"requires_review\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tenant_config": {
+      "name": "tenant_config",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "lifecycle": {
+          "name": "lifecycle",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'CONFIGURED'"
+        },
+        "config_version": {
+          "name": "config_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "0"
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "admission_paused": {
+          "name": "admission_paused",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'Europe/Warsaw'"
+        },
+        "voice_phone": {
+          "name": "voice_phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "voice_profile_ref": {
+          "name": "voice_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "agent_ref": {
+          "name": "agent_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "agent_profile_ref": {
+          "name": "agent_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "calendar_ref": {
+          "name": "calendar_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "calendar_profile_ref": {
+          "name": "calendar_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "employee_phone": {
+          "name": "employee_phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sms_profile_ref": {
+          "name": "sms_profile_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "max_ai_seconds": {
+          "name": "max_ai_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 180
+        },
+        "minimum_lead_minutes": {
+          "name": "minimum_lead_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 60
+        },
+        "horizon_days": {
+          "name": "horizon_days",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 14
+        },
+        "slot_step_minutes": {
+          "name": "slot_step_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 30
+        },
+        "buffer_minutes": {
+          "name": "buffer_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "close_on_public_holidays": {
+          "name": "close_on_public_holidays",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "allowed_contact_countries": {
+          "name": "allowed_contact_countries",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "schedule": {
+          "name": "schedule",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "offboarded_at": {
+          "name": "offboarded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "erase_after": {
+          "name": "erase_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "tenant_voice_binding": {
+          "name": "tenant_voice_binding",
+          "columns": [
+            {
+              "expression": "voice_phone",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"tenant_config\".\"voice_phone\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tenant_agent_binding": {
+          "name": "tenant_agent_binding",
+          "columns": [
+            {
+              "expression": "agent_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"tenant_config\".\"agent_ref\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tenant_calendar_binding": {
+          "name": "tenant_calendar_binding",
+          "columns": [
+            {
+              "expression": "calendar_ref",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"tenant_config\".\"calendar_ref\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tenant_config_erasure": {
+          "name": "tenant_config_erasure",
+          "columns": [
+            {
+              "expression": "erase_after",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"tenant_config\".\"lifecycle\" = 'OFFBOARDING'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "tenant_config_tenant_id_tenants_id_fk": {
+          "name": "tenant_config_tenant_id_tenants_id_fk",
+          "tableFrom": "tenant_config",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "tenant_lifecycle": {
+          "name": "tenant_lifecycle",
+          "value": "\"tenant_config\".\"lifecycle\" IN ('CONFIGURED', 'OFFBOARDING')"
+        },
+        "tenant_config_version": {
+          "name": "tenant_config_version",
+          "value": "\"tenant_config\".\"config_version\" >= 0"
+        },
+        "tenant_display_name": {
+          "name": "tenant_display_name",
+          "value": "char_length(btrim(\"tenant_config\".\"display_name\")) BETWEEN 1 AND 160"
+        },
+        "tenant_mode": {
+          "name": "tenant_mode",
+          "value": "\"tenant_config\".\"mode\" IN ('CALENDAR', 'RELAY')"
+        },
+        "tenant_timezone": {
+          "name": "tenant_timezone",
+          "value": "\"tenant_config\".\"timezone\" = 'Europe/Warsaw'"
+        },
+        "tenant_voice_phone": {
+          "name": "tenant_voice_phone",
+          "value": "\"tenant_config\".\"voice_phone\" ~ '^[+][1-9][0-9]{1,14}$'"
+        },
+        "tenant_voice_profile": {
+          "name": "tenant_voice_profile",
+          "value": "\"tenant_config\".\"voice_profile_ref\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "tenant_agent_ref": {
+          "name": "tenant_agent_ref",
+          "value": "char_length(btrim(\"tenant_config\".\"agent_ref\")) BETWEEN 1 AND 200"
+        },
+        "tenant_agent_profile": {
+          "name": "tenant_agent_profile",
+          "value": "\"tenant_config\".\"agent_profile_ref\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "tenant_calendar_ref": {
+          "name": "tenant_calendar_ref",
+          "value": "char_length(btrim(\"tenant_config\".\"calendar_ref\")) BETWEEN 1 AND 1024 AND \"tenant_config\".\"calendar_ref\" <> 'primary'"
+        },
+        "tenant_calendar_profile": {
+          "name": "tenant_calendar_profile",
+          "value": "\"tenant_config\".\"calendar_profile_ref\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "tenant_employee_phone": {
+          "name": "tenant_employee_phone",
+          "value": "\"tenant_config\".\"employee_phone\" ~ '^[+][1-9][0-9]{1,14}$'"
+        },
+        "tenant_sms_profile": {
+          "name": "tenant_sms_profile",
+          "value": "\"tenant_config\".\"sms_profile_ref\" ~ '^[a-z][a-z0-9_-]{0,63}$'"
+        },
+        "tenant_ai_limit": {
+          "name": "tenant_ai_limit",
+          "value": "\"tenant_config\".\"max_ai_seconds\" BETWEEN 1 AND 3600"
+        },
+        "tenant_lead": {
+          "name": "tenant_lead",
+          "value": "\"tenant_config\".\"minimum_lead_minutes\" BETWEEN 0 AND 10080"
+        },
+        "tenant_horizon": {
+          "name": "tenant_horizon",
+          "value": "\"tenant_config\".\"horizon_days\" BETWEEN 1 AND 365"
+        },
+        "tenant_slot_step": {
+          "name": "tenant_slot_step",
+          "value": "\"tenant_config\".\"slot_step_minutes\" BETWEEN 1 AND 1440"
+        },
+        "tenant_buffer": {
+          "name": "tenant_buffer",
+          "value": "\"tenant_config\".\"buffer_minutes\" BETWEEN 0 AND 1440"
+        },
+        "tenant_countries": {
+          "name": "tenant_countries",
+          "value": "cardinality(\"tenant_config\".\"allowed_contact_countries\") BETWEEN 1 AND 249"
+        },
+        "tenant_voice_pair": {
+          "name": "tenant_voice_pair",
+          "value": "(\"tenant_config\".\"voice_phone\" IS NULL) = (\"tenant_config\".\"voice_profile_ref\" IS NULL)"
+        },
+        "tenant_agent_pair": {
+          "name": "tenant_agent_pair",
+          "value": "(\"tenant_config\".\"agent_ref\" IS NULL) = (\"tenant_config\".\"agent_profile_ref\" IS NULL)"
+        },
+        "tenant_calendar_pair": {
+          "name": "tenant_calendar_pair",
+          "value": "(\"tenant_config\".\"calendar_ref\" IS NULL) = (\"tenant_config\".\"calendar_profile_ref\" IS NULL)"
+        },
+        "tenant_erasure": {
+          "name": "tenant_erasure",
+          "value": "(\"tenant_config\".\"lifecycle\" = 'CONFIGURED' AND \"tenant_config\".\"offboarded_at\" IS NULL AND \"tenant_config\".\"erase_after\" IS NULL)\n    OR (\"tenant_config\".\"lifecycle\" = 'OFFBOARDING' AND \"tenant_config\".\"offboarded_at\" IS NOT NULL AND \"tenant_config\".\"erase_after\" IS NOT NULL\n      AND \"tenant_config\".\"erase_after\" = \"tenant_config\".\"offboarded_at\" + interval '336 hours')"
+        },
+        "tenant_schedule": {
+          "name": "tenant_schedule",
+          "value": "jsonb_typeof(\"tenant_config\".\"schedule\") = 'object'\n    AND \"tenant_config\".\"schedule\" ?& ARRAY['schema_version', 'weekly', 'exceptions']\n    AND \"tenant_config\".\"schedule\" - ARRAY['schema_version', 'weekly', 'exceptions'] = '{}'::jsonb\n    AND \"tenant_config\".\"schedule\"->'schema_version' = '1'::jsonb\n    AND jsonb_typeof(\"tenant_config\".\"schedule\"->'weekly') = 'object'\n    AND jsonb_typeof(\"tenant_config\".\"schedule\"->'exceptions') = 'array'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tenant_create_keys": {
+      "name": "tenant_create_keys",
+      "schema": "",
+      "columns": {
+        "key_digest": {
+          "name": "key_digest",
+          "type": "bytea",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "tenant_create_keys_expiry": {
+          "name": "tenant_create_keys_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "tenant_create_keys_tenant_id_tenants_id_fk": {
+          "name": "tenant_create_keys_tenant_id_tenants_id_fk",
+          "tableFrom": "tenant_create_keys",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "create_key_tenant_identity": {
+          "name": "create_key_tenant_identity",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "create_key_digest": {
+          "name": "create_key_digest",
+          "value": "octet_length(\"tenant_create_keys\".\"key_digest\") = 32"
+        },
+        "create_key_state": {
+          "name": "create_key_state",
+          "value": "\"tenant_create_keys\".\"state\" IN ('CREATED', 'RETIRED')"
+        },
+        "create_key_time": {
+          "name": "create_key_time",
+          "value": "isfinite(\"tenant_create_keys\".\"first_seen_at\")"
+        },
+        "create_key_retention": {
+          "name": "create_key_retention",
+          "value": "\"tenant_create_keys\".\"expires_at\" = \"tenant_create_keys\".\"first_seen_at\" + interval '168 hours'"
+        },
+        "create_key_shape": {
+          "name": "create_key_shape",
+          "value": "(\"tenant_create_keys\".\"state\" = 'CREATED' AND \"tenant_create_keys\".\"tenant_id\" IS NOT NULL) OR (\"tenant_create_keys\".\"state\" = 'RETIRED' AND \"tenant_create_keys\".\"tenant_id\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tenants": {
+      "name": "tenants",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

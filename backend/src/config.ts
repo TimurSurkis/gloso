@@ -1,0 +1,55 @@
+import { z } from 'zod';
+
+const token = z.string().regex(/^[0-9a-f]{64}$/);
+const environmentSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PROVIDER_MODE: z.literal('mock'),
+  HTTP_HOST: z.literal('127.0.0.1').default('127.0.0.1'),
+  HTTP_PORT: z.string().regex(/^(0|[1-9][0-9]{0,4})$/).default('3000')
+    .transform(Number).pipe(z.number().int().min(0).max(65_535)),
+  ADMIN_API_TOKEN: token,
+  ADMIN_API_PREVIOUS_TOKEN: token.optional(),
+});
+
+export class ConfigurationError extends Error {
+  constructor(readonly code: 'CONFIGURATION_INVALID' | 'PRODUCTION_NOT_SUPPORTED') {
+    super(code);
+    this.name = 'ConfigurationError';
+  }
+}
+
+export interface RuntimeConfig {
+  readonly environment: 'development' | 'test' | 'production';
+  readonly providerMode: 'mock';
+  readonly host: '127.0.0.1';
+  readonly port: number;
+  readonly adminTokens: readonly string[];
+}
+
+export function assertLocalRuntime(environment: string, providerMode: string): void {
+  if (environment === 'production') throw new ConfigurationError('PRODUCTION_NOT_SUPPORTED');
+  if (!['development', 'test'].includes(environment) || providerMode !== 'mock') {
+    throw new ConfigurationError('CONFIGURATION_INVALID');
+  }
+}
+
+export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
+  // Reject production before inspecting secrets or potentially malformed input.
+  if (env.NODE_ENV === 'production') throw new ConfigurationError('PRODUCTION_NOT_SUPPORTED');
+  const result = environmentSchema.safeParse(env);
+  if (!result.success) throw new ConfigurationError('CONFIGURATION_INVALID');
+  const value = result.data;
+  assertLocalRuntime(value.NODE_ENV, value.PROVIDER_MODE);
+  if (value.ADMIN_API_TOKEN === value.ADMIN_API_PREVIOUS_TOKEN) {
+    throw new ConfigurationError('CONFIGURATION_INVALID');
+  }
+  const adminTokens = [value.ADMIN_API_TOKEN];
+  if (value.ADMIN_API_PREVIOUS_TOKEN !== undefined) adminTokens.push(value.ADMIN_API_PREVIOUS_TOKEN);
+  return Object.freeze({
+    environment: value.NODE_ENV,
+    providerMode: value.PROVIDER_MODE,
+    host: value.HTTP_HOST,
+    port: value.HTTP_PORT,
+    adminTokens: Object.freeze(adminTokens),
+  });
+}

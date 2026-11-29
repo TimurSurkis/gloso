@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { ConfigurationError, assertLocalRuntime, readConfig } from '../../src/config.js';
+import { newToken } from '../helpers/config.js';
+
+describe('runtime configuration', () => {
+  const valid = () => ({ NODE_ENV: 'test', PROVIDER_MODE: 'mock', ADMIN_API_TOKEN: newToken() });
+
+  it('requires explicit mock mode, keeps secrets out of errors and binds loopback', () => {
+    const config = readConfig(valid());
+    expect(config.host).toBe('127.0.0.1');
+    expect(config.port).toBe(3000);
+    expect(config.providerMode).toBe('mock');
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(Object.isFrozen(config.adminTokens)).toBe(true);
+  });
+
+  it.each(['production', 'invalid'])('rejects unsupported environment %s', (environment) => {
+    expect(() => readConfig({ ...valid(), NODE_ENV: environment })).toThrow(ConfigurationError);
+  });
+
+  it.each([undefined, 'live', 'MOCK', ''])('rejects unconfigured/unsupported providers %s', (mode) => {
+    expect(() => readConfig({ ...valid(), PROVIDER_MODE: mode })).toThrow('CONFIGURATION_INVALID');
+  });
+
+  it.each(['0.0.0.0', 'localhost', '::', 'example.invalid'])('rejects non-loopback bind %s', (host) => {
+    expect(() => readConfig({ ...valid(), HTTP_HOST: host })).toThrow('CONFIGURATION_INVALID');
+  });
+
+  it.each(['01', '-1', '1.5', '65536', 'true', '1e3', ''])('rejects malformed port %s', (port) => {
+    expect(() => readConfig({ ...valid(), HTTP_PORT: port })).toThrow('CONFIGURATION_INVALID');
+  });
+
+  it.each(['0', '3000', '65535'])('accepts explicit port %s', (port) => {
+    expect(readConfig({ ...valid(), HTTP_PORT: port }).port).toBe(Number(port));
+  });
+
+  it('requires a 32-byte hex token and never echoes invalid content', () => {
+    try {
+      readConfig({ ...valid(), ADMIN_API_TOKEN: 'PII_SENTINEL contact payload' });
+      expect.unreachable();
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(ConfigurationError);
+      expect(String(error)).not.toContain('PII_SENTINEL');
+      expect(String(error)).toContain('CONFIGURATION_INVALID');
+    }
+  });
+
+  it('allows two different token generations and rejects duplicate rotation', () => {
+    const env = valid();
+    expect(readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: newToken() }).adminTokens).toHaveLength(2);
+    expect(() => readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: env.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
+  });
+
+  it('rejects production before any secret validation, even if the object is forged', () => {
+    expect(() => readConfig({ NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+    expect(() => assertLocalRuntime('production', 'mock')).toThrow('PRODUCTION_NOT_SUPPORTED');
+  });
+});

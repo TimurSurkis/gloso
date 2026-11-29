@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 
 const execute = promisify(execFile);
 
@@ -15,6 +15,7 @@ export interface TemporaryDatabase {
   readonly databaseName: string;
   readonly socketDirectory: string;
   connect(): Promise<Client>;
+  createPool(): Pool;
 }
 
 /** Always creates its own cluster/database. No connection URL can be supplied. */
@@ -32,6 +33,7 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
     ...(process.env.HOME === undefined ? {} : { HOME: process.env.HOME }),
   };
   const clients: Client[] = [];
+  const pools: Pool[] = [];
   let server: ChildProcess | undefined;
   try {
     await mkdir(socketDirectory, { mode: 0o700 });
@@ -51,11 +53,12 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
       }
     }
     if (!ready) throw new Error('TEST_DATABASE_START_FAILED');
-    const connection = (database: string) => new Client({
+    const config = (database: string) => ({
       host: socketDirectory, port, user: 'gloso_test', password: '', database,
       ssl: false, application_name: 'gloso_isolated_tests', connectionTimeoutMillis: 2_000,
       statement_timeout: 5_000,
     });
+    const connection = (database: string) => new Client(config(database));
     const admin = connection('postgres');
     clients.push(admin);
     await admin.connect();
@@ -66,6 +69,11 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
     return await run({
       databaseName,
       socketDirectory,
+      createPool() {
+        const pool = new Pool({ ...config(databaseName), max: 4 });
+        pools.push(pool);
+        return pool;
+      },
       async connect() {
         const client = connection(databaseName);
         clients.push(client);
@@ -74,6 +82,7 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
       },
     });
   } finally {
+    await Promise.allSettled(pools.map((pool) => pool.end()));
     await Promise.allSettled(clients.map((client) => client.end()));
     if (server !== undefined && server.exitCode === null && server.signalCode === null && server.pid !== undefined) {
       const exited = once(server, 'exit');

@@ -32,7 +32,45 @@
 
 Следующее продолжение: реальные startup DB/schema/expiry-cleanup checks реализованы и подключены opt-in через LOCAL_DATABASE_URL/LOCAL_CONFIRM_DATABASE (строго local-only, без fallback к DATABASE_URL/migration URL). Expected catalog fingerprint создаётся командой `db:fingerprint` только на новом временном PostgreSQL 16; runtime проверяет его read-only и не применяет SQL. DB preparation отделена от READY: обязательный финальный callback key/config verification ещё не реализован в composition, не заменён dummy success. Tenant cleanup использует R-06 locks/свежее время БД, сохраняет unknown recovery/usage, удаляет expired audit без decrypt и выполняет due offboarding. **105 unit/HTTP + 47 integration tests**; периодический worker/codec/physical retention/backup-restore не объявляются выполненными.
 
+Продолжение crypto 29.11.2026: key snapshot/AuditCodec/committed budget/deployment
+registration и startup key verification реализованы; periodic expiry cleanup
+работает без overlap после DB preparation, в том числе без ключей.
+**159 unit/HTTP + 57 integration tests**. При явных локальных DB/ключах, registered writer budget
+и успешной authentication живого аудита process readiness открывается; это не
+реализация business endpoints/AI admission/pilot. Атомарные audit/call/usage
+repositories, persisted rotation/CAS и реальные provider contracts ещё не готовы.
+
 ## 2. Composition и границы модулей
+
+### Локальная конфигурация ключей R-06
+
+Инженерная привязка для текущей реализации, без новых продуктовых функций:
+`LOCAL_KEYRING_JSON` — secret env JSON с ровно пятью полями `audit`, `idempotency`,
+`slot`, `relay`, `cursor`. Каждое — `{write_key_id,keys:[{id,secret_hex}]}`: 1–8
+поколений, profile ID по R-06, секрет — 32 bytes lowercase hex, writer обязан быть
+в наборе. Общий JSON ≤16 KiB, объекты strict; повтор ID/material и совпадение
+material между семействами либо с Admin tokens запрещены. Примеры с настоящими
+секретами не сохраняются. Формат не доказывает CSPRNG-происхождение/историю ключа;
+генерация, неизменность kid/material и rollout/сроки старых verification keys —
+обязанность deployment. Mock/provider credentials остаются отдельными.
+
+Snapshot загружается до SQL, хранит opaque KeyObjects без публичного JSON-секрета.
+AuditCodec принимает только фиксированную проекцию R-06/свежее DB-время, проверяет
+expiry до crypto и не выполняет SQL/secret-store network. Для encrypt требуется
+синхронный permit исходного write kid; permit выдаётся лишь после committed
+atomic reservation отдельным Pool, максимум 256 за раз, без tenant locks и без
+возврата неиспользованных reservations. Приложение не делает upsert бюджета.
+Отдельная local-only deployment-команда `audit:key-register --key-id <id>`
+идемпотентно регистрирует только несекретный configured audit kid; существующий
+счётчик не сбрасывает/не уменьшает. Цель — подтверждённый LOCAL_DATABASE_URL,
+не рабочий DATABASE_URL и не миграция при старте.
+
+Startup после schema/expiry cleanup проверяет регистрацию/доступность audit
+writer budget, наличие нужных сохранённым живым строкам поколений и authentication
+живого аудита ограниченными страницами, без отдачи plaintext/SQL ошибок. Старые
+slot/relay/cursor generations нельзя безопасно удалять по отсутствию SQL-ссылок:
+их rollout/сроки из R-06 сохраняются. Наличие codec не означает реализованных
+атомарных call/usage/audit repositories, HTTP audit page или production readiness.
 
 - Восьми модулям из архитектурной спецификации соответствуют отдельные `domain`/`application` части; composition root подключает HTTP, repositories и adapters.
 - Общие технические типы (`Instant`, `Clock`, безопасный код ошибки) не импортируют бизнес-модули. Межмодульные сценарии координируются application-слоем, не взаимными импортами domain.

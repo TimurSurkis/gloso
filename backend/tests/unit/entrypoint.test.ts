@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { keyringConfig } from '../helpers/keyring.js';
 
 describe('real process bootstrap fails closed', () => {
   it.each([
@@ -47,5 +48,20 @@ describe('explicit migration entrypoint', () => {
     expect(result.stdout).toBe('');
     expect(JSON.parse(result.stderr.trim())).toEqual({ module: 'database', code: 'MIGRATION_CONFIGURATION_INVALID' });
     expect(result.stderr).not.toContain('PII_SENTINEL');
+  });
+});
+
+describe('local audit key registration entrypoint', () => {
+  it.each(['production', 'unknown-kid', 'remote'])('refuses %s without raw secret/URL output', async (scenario) => {
+    const result = await new Promise<{ code: string | number | null | undefined; stdout: string; stderr: string }>((done) => {
+      execFile(process.execPath, ['--import', 'tsx', 'src/commands/audit-key-register.ts', '--key-id', scenario === 'unknown-kid' ? 'PII_SENTINEL' : 'current'], {
+        cwd: resolve(import.meta.dirname, '../..'), timeout: 5_000,
+        env: { PATH: process.env.PATH ?? '', NODE_ENV: scenario === 'production' ? 'production' : 'test', PROVIDER_MODE: 'mock',
+          LOCAL_DATABASE_URL: `postgresql://fixture:PII_SENTINEL@${scenario === 'remote' ? 'remote.invalid' : '127.0.0.1:1'}/gloso_local`,
+          LOCAL_CONFIRM_DATABASE: 'gloso_local', LOCAL_KEYRING_JSON: JSON.stringify(keyringConfig()) },
+      }, (error, stdout, stderr) => done({ code: error?.code, stdout, stderr }));
+    });
+    expect(result.code).toBe(1); expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr.trim())).toEqual({ module: 'audit', code: 'AUDIT_KEY_REGISTRATION_FAILED' });
   });
 });

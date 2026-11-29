@@ -1,8 +1,8 @@
 # Локальный каркас backend Gloso
 
 Статус на **29.11.2026**: toolchain, config/health, Drizzle-схема **14 таблиц**,
-первая явная миграция, реальные startup DB/schema/cleanup checks и изолированные
-тесты. **Не Calendar/Relay/пилот и не production.**
+первая явная миграция, startup DB/schema/key checks, AuditCodec/crypto budget,
+периодическая очистка и изолированные тесты. **Не Calendar/Relay/пилот и не production.**
 Контракты — [карта документации](../docs/index-backend.md), задачи —
 [план](../docs/trackers/plan-backend-implementation.md).
 
@@ -113,15 +113,17 @@ npm run dev
 | Маршрут | Сейчас |
 | --- | --- |
 | `GET /health/live` | 200 `{live:true}` |
-| `GET /health/ready` | **503 `{ready:false}`** |
+| `GET /health/ready` | 503 без DB/ключей; 200 только после реальных DB/schema/cleanup/key checks и запуска maintenance |
 | `/admin/*` | Отдельная Bearer auth boundary; после auth — 404, бизнес-маршрутов ещё нет |
 | Tools/provider callbacks | Не зарегистрированы, 404; нет фиктивных записей/SMS/допусков |
 
-Readiness намеренно false: проверка ключей/codec и бизнес-ядро ещё не готовы.
+Без явной DB/key configuration readiness остаётся false.
 `StartupCoordinator.prepareDatabase()` выполняет DB → schema → retention cleanup,
 после чего состояние **DATABASE_PREPARED**, не READY. Полный `initialize()` требует
-дополнительного проверяющего key/config callback; runtime не подставляет dummy
-success. DATABASE_URL по-прежнему не читается. SIGINT/SIGTERM снимают состояние
+реального key/config callback; он подключён только при LOCAL_KEYRING_JSON.
+200/READY — готовность локальных зависимостей процесса, **не реализация business
+endpoints/проверенный допуск AI/готовность пилота**. DATABASE_URL не читается.
+SIGINT/SIGTERM снимают состояние
 готовности, закрывают HTTP и dedicated DB Client с ограниченным ожиданием.
 Остановка процесса не является доказательством отмены внешнего эффекта.
 
@@ -136,7 +138,7 @@ success. DATABASE_URL по-прежнему не читается. SIGINT/SIGTER
 
 Настроенный процесс проверяет соединение, всю migration history и каталог БД,
 затем очищает просроченные данные. Успех даёт fixed log `DATABASE_PREPARED`,
-но `/health/ready` **всё ещё 503**, пока нет реальных key checks. Ошибка DB/схемы/
+но `/health/ready` остаётся 503 без LOCAL_KEYRING_JSON. Ошибка DB/схемы/
 cleanup приводит к безопасному `STARTUP_FAILED` и остановке, не к auto-migration
 или частичной readiness. Эти проверки не требуют полных/активированных tenant.
 
@@ -169,10 +171,75 @@ worker здесь обеспечивает очистку наступившег
 состояние (нет нужного recovery anchor/переполнена версия/осталась live session
 на due erasure) откатывает tenant-транзакцию и оставляет readiness закрытой.
 
-Периодический worker, key configuration/AuditCodec и backup-restore recovery ещё
-не реализованы. Логический DELETE при доступной БД не доказывает физическую
+После DB/key-подготовки worker запускает тот же cleanup через 60 секунд после
+предыдущего завершения, без overlap и внешних вызовов. Он работает и в режиме
+DATABASE_PREPARED без ключей (decrypt для очистки не нужен). Ошибка не теряется
+в фоне: fixed MAINTENANCE_FAILED, снятие readiness и остановка процесса. При
+SIGTERM новый tick не запускается; текущая SQL-ошибка после остановки не создаёт
+повторный сигнал. Два процесса сериализуют tenant cleanup через БД, не через timer.
+
+Backup-restore recovery ещё не реализовано. Логический DELETE при доступной БД не доказывает физическую
 ретенцию при простое/PITR. Очистка не отменяет внешний HTTP и не разрешает
 переиспользование освобождённых ресурсов.
+
+### Ключи, AuditCodec и бюджет AES-GCM
+
+`LOCAL_KEYRING_JSON` — отдельный секрет окружения, не конфигурация из SQL/HTTP.
+Он содержит ровно `audit`, `idempotency`, `slot`, `relay`, `cursor`. Каждое поле
+имеет форму `{write_key_id,keys:[{id,secret_hex}]}`: 1–8 поколений, writer входит
+в набор, ID соответствует `^[a-z][a-z0-9_-]{0,63}$`, secret — 64 lowercase hex
+символа (32 bytes), весь JSON ≤16 KiB, без дополнительных полей. Все secret
+material различны, включая поколения/семейства и Admin tokens. Генерируйте
+через CSPRNG (Node `randomBytes(32)`) локально, не сохраняйте/не присылайте реальные
+ключи в git/документы/чат/логи. Проверка формы не доказывает энтропию ключа.
+Snapshot хранит opaque KeyObjects, не JSON с secret_hex; key material не попадает
+в driver/SDK errors. Наличие key JSON без отдельной LOCAL_DATABASE_URL запрещено.
+
+Перед стартом явно зарегистрируйте **каждый audit kid из snapshot**. При уже
+экспортированном окружении: `npm run audit:key-register -- --key-id current`.
+Для `.env`:
+
+```bash
+node --env-file=.env --import tsx src/commands/audit-key-register.ts --key-id current
+```
+
+После сборки — `dist/commands/audit-key-register.js`. Команда принимает только
+configured audit kid, проверяет готовую схему и local-only target, записывает
+несекретный ID/counter=0 только при отсутствии строки. Повтор **не сбрасывает**
+расход; нет команды decrement/reset/refund и нет автоматического upsert при
+старте/шифровании. Самих AES/HMAC secrets в БД нет. Профиль `current` — пример
+идентификатора, не готовый ключ; генерация/хранение/rollout остаются у оператора.
+
+Startup проверяет наличие budgets, остаток writer cap и сохранённые живыми
+сессиями idempotency generations; по audit keyset pages ≤100 аутентифицирует
+только неистёкшую encrypted projection, не отдавая plaintext/полные rows в API.
+Неверный/отсутствующий key, tag/AAD или malformed 6-byte payload закрывает startup,
+не маскируется пустым аудитом. Проверка не шифрует и не расходует reservations.
+
+AuditCodec — строго AES-256-GCM, CSPRNG nonce 12 bytes, ciphertext ровно 6 bytes,
+tag 16 bytes. Payload: версия 1, signed int32 минут (`-1=null`, `0` не unknown),
+один из трёх outcome/null. Canonical AAD связывает UUIDs/UTC hour/720h expiry/
+format/kid/**decimal bigint revision**. Нет персональных полей/encrypted JSON.
+До crypto — shape/size/expiry, до выдачи plaintext — успешная GCM authentication;
+временные plaintext buffers очищаются. Ошибки только безопасные fixed codes,
+без вложенного Zod/crypto/SQL exception. Факт AI/правомерность outcome проверяет
+будущий координатор, не шифр сам по себе.
+
+`AuditBudgetStore` использует **отдельный Pool**, atomic autocommit UPDATE до
+tenant transaction, count 1–256 и cap 2^24 на audit key. Синхронный одноразовый
+permit расходуется до RNG/cipher; rollback, nonce collision, unused reservation
+или crash не возвращают квоту. Нет SQL/secret-store network из codec. Ошибка
+idle-client Pool безопасно отключает issuer, не отдаёт наружу raw SDK stack.
+
+Codec-level `rewrap` аутентифицирует старый key, меняет только writer/nonce/tag/
+ciphertext/revision; hour/expiry/payload не продлевает. Same-writer no-op не
+шифрует заново и не тратит quota; overflow/expired/wrong key — отказ. Это ещё
+**не persisted rotation**: запись требует будущих tenant-lock/revision-CAS и
+атомарных call/usage/audit repositories. Нет восстановления истёкшего аудита,
+внешнего dispatch или повторной SMS. Старые ключи не удаляют по одному переключению
+writer; срок verification slot/relay/cursor нельзя вывести по отсутствию SQL
+ссылок. Kid/material неизменяемость, остановка старых writers и backup restore
+с потерянным counter требуют deployment/DR доказательств, а не JSON validation.
 
 Ответы health/ошибок — no-store, без ETag/conditional 304/X-Powered-By/CORS.
 Неподдержанные методы/query/GET body отклоняются. Нет request/body/SDK/SQL logging;
@@ -185,12 +252,13 @@ DTO/parser/rate limits R-05 для будущих business endpoints **ещё н
 - `src/config.ts`: Zod env projection, explicit mock/loopback, запрет production.
 - `src/http/`: health transport и Admin-auth boundary.
 - `src/shared/domain/`: общие доменные порты (пока Clock), без env/HTTP/SQL.
-- `src/shared/application/`: двухстадийный startup barrier с внедряемыми checks.
-- `src/infrastructure/`: закрытый bootstrap log и `database/` (schema/migration runner/config).
+- `src/shared/application/`: startup barrier и non-overlapping maintenance loop.
+- `src/infrastructure/`: safe log, key snapshot, AES-GCM codec и `database/` adapters.
 - `src/commands/db-migrate.ts`: отдельная explicit migration command, не HTTP startup.
+- `src/commands/audit-key-register.ts`: local deployment registration без секретов в SQL.
 - `drizzle/`: SQL, snapshot, journal и ожидаемый catalog fingerprint.
-- `src/modules/{tenants,calls,access,scheduling,bookings,relay,notifications,audit}/`:
-  границы пока обозначены README, бизнес-use cases ещё не написаны.
+- `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
+- Остальные module boundaries обозначены README, бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
 
 Import cycles/domain dependencies проверяются тестом каркаса; это не проверка
@@ -216,7 +284,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-29.11.2026: **105 unit/HTTP/architecture/toolchain tests + 47 integration tests**,
+29.11.2026: **159 unit/HTTP/architecture/toolchain tests + 57 integration tests**,
 typecheck/build, чистый npm ci, полный npm audit и audit --omit=dev — 0 известных
 vulnerabilities на момент проверки. Это не A-01–A-35/V-приёмка целиком.
 
@@ -237,6 +305,12 @@ overflow, граница expiry после ожидания lock и batch >100. 
 при старте/рестарте реально готовят/чистят private DB и остаются not-ready без
 key checks. Все проверки — только на новых временных PostgreSQL clusters.
 
-Далее — key configuration/AuditCodec и периодическая очистка, затем Admin use cases.
+Проверены независимый AES decode/AAD wire format, все три outcome/null и minute
+boundaries, tamper/strict decode/expiry/rotation/overflow, registration/cap/race/
+rollback/SQL round-trip, live audit authentication после первой страницы,
+небезопасный env/CLI, readiness 200 только с реальными key checks и закрытие
+процесса при потере БД. Все секреты fixtures генерируются заново, не хранятся в git.
+
+Далее — repositories и атомарные call/usage/audit use cases, Admin API.
 Нет автомиграций при старте HTTP, live credentials, внешних Calendar/SMS/AI
 запросов или развёртывания. Не запускать документарные SQL snippets на рабочей БД.

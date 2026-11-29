@@ -6,8 +6,9 @@ import { readMigrationConfig } from './migration-config.js';
 export function readLocalDatabaseConfig(env: NodeJS.ProcessEnv): ClientConfig | undefined {
   if (env.LOCAL_DATABASE_URL === undefined && env.LOCAL_CONFIRM_DATABASE === undefined) return undefined;
   try {
-    return readMigrationConfig({ NODE_ENV: env.NODE_ENV ?? 'development', PROVIDER_MODE: env.PROVIDER_MODE,
-      MIGRATION_DATABASE_URL: env.LOCAL_DATABASE_URL, MIGRATION_CONFIRM_DATABASE: env.LOCAL_CONFIRM_DATABASE });
+    return { ...readMigrationConfig({ NODE_ENV: env.NODE_ENV ?? 'development', PROVIDER_MODE: env.PROVIDER_MODE,
+      MIGRATION_DATABASE_URL: env.LOCAL_DATABASE_URL, MIGRATION_CONFIRM_DATABASE: env.LOCAL_CONFIRM_DATABASE }),
+      application_name: 'gloso_local_backend' };
   } catch {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }

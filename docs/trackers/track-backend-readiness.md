@@ -1,6 +1,6 @@
 # Ревью готовности backend к разработке
 
-Первичное ревью: **28 ноября 2026 г.** Обновлено: **29 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, Drizzle-схема/миграция, стартовая DB-подготовка и тесты подготовлены (разделы 13–15). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
+Первичное ревью: **28 ноября 2026 г.** Обновлено: **29 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, схема/миграция, DB/key startup, AuditCodec/crypto budget и maintenance подготовлены (разделы 13–16). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
 
 ## 1. Вывод и границы проверки
 
@@ -23,7 +23,7 @@
 | R-05 | API перечисляет маршруты и статусы, но не полные DTO; Relay API не задаёт явную семантику причин D-070/D-064; отсутствуют ограничения объёма и правила повторного результата с изменёнными аргументами | Строгие входы/выходы каждого маршрута, allowlist причин Relay и уведомления сотруднику, пагинация, лимиты и ошибки по полям; повторы возвращают только прежний технический исход, не связывают его с новым временем/контактом | A-14–A-16, A-20, A-24–A-26; полный список недостающих полей; неизвестная/чужая услуга; изменённый запрос после успеха |
 | R-06 | Не определены до конца связь с аудитом и её удаление, позднее подтверждение, поля/сроки административных действий и дедупликации Telegram; не выбран проверенный набор праздников | Полная схема шифрования/AAD/ротации, транзакционное обновление учёта и аудита, окно поздних обновлений без воскрешения удалённых строк; явные схемы безопасных служебных записей; источник и версия польских праздников | A-02, A-11–A-13, A-27–A-31; пересечение UTC-часа; потеря/поздний end; очистка при нескольких процессах |
 
-Актуальный вывод после сквозного прохода 29.11.2026 — [протокол/граница готовности](track-backend-cross-review.md). Каркас/toolchain, первая схема/явная миграция и startup DB/schema/cleanup checks подготовлены; следующий шаг — key configuration/AuditCodec и периодическая очистка, затем бизнес-use cases. R-03/R-04 не заявляют внешнего fencing: локальный UNIQUE/CAS и удаление конфигурации не отменяют старый HTTP и не разрешают безопасное переиспользование ресурса.
+Актуальный вывод после сквозного прохода 29.11.2026 — [протокол/граница готовности](track-backend-cross-review.md). Каркас/toolchain, схема/миграция, startup DB/schema/key/cleanup, AuditCodec/budget и periodic maintenance подготовлены; следующий шаг — repositories/атомарные call/usage/audit use cases и Admin API. R-03/R-04 не заявляют внешнего fencing: локальный UNIQUE/CAS и удаление конфигурации не отменяют старый HTTP и не разрешают безопасное переиспользование ресурса.
 
 Если инженерная задача обнаружит необходимость изменить принятое требование, тогда задаётся один конкретный вопрос владельцу. До этого решения не подменяются реализационными догадками.
 
@@ -187,3 +187,69 @@ Expired audit сначала DETACHED у входящих session links, зат�
 Далее: key configuration/AuditCodec, периодический worker и безопасные repositories/use cases. Физическая ретенция при простое/PITR и disaster recovery/подавление восстановленных dispatch остаются V-блокерами. Рабочая БД/провайдеры не подключались, юридические HTML/промпты не менялись, новый коммит не создавался.
 
 Скомпилированный `dist/main.js` отдельно прошёл тот же smoke с private PostgreSQL: schema verification/cleanup без auto-migration, корректное чтение fingerprint из distribution, live=200/ready=503, fixed logs и SIGTERM exit=0. Typecheck/build/db:check, полный npm audit (0 известных vulnerabilities), Markdown/JSON/ссылки/нумерация и `git diff --check` проходят.
+
+## 16. Key configuration, AuditCodec, crypto budget и maintenance
+
+29.11.2026 реализованы чистые audit domain-типы/порты и инфраструктурные adapters.
+Bounded LOCAL_KEYRING_JSON содержит отдельные audit/idempotency/slot/relay/cursor
+семейства, 1–8 поколений/один writer, strict размер/форму, уникальность material
+между поколениями/семействами/Admin tokens. Секреты fixtures создаются CSPRNG в
+памяти, ни в git, ни в SQL их нет. Snapshot содержит opaque KeyObjects без JSON
+секретов. Validation не доказывает энтропию или историческую неизменность kid.
+
+AuditCodec реализует ровно R-06: 6-byte projection с unknown/null отдельно от
+known zero, 3 outcome/null, AES-256-GCM с 12-byte CSPRNG nonce/16-byte tag,
+канонический AAD UUID/hour/expiry/version/kid/decimal bigint revision. До crypto
+проверяет размер/формат/expiry, до decode — GCM final authentication, очищает
+временные plaintext buffers. Не выдаёт raw Zod/crypto errors/cause. Codec-level
+rewrap не меняет payload/hour/expiry, увеличивает revision без wraparound;
+same-writer no-op не расходует quota. Persisted revision-CAS/row locking и
+атомарность с call/usage ещё не реализованы.
+
+AuditBudgetStore резервирует 1–256 encryptions одним atomic autocommit UPDATE
+в отдельном Pool до tenant locks, cap 2^24. Каждый encrypt заранее потребляет
+локальный permit; abort/коллизия/потеря памяти не возвращает reservation. Нет
+upsert/reset/refund. Idle Pool error выключает issuer без raw SDK stack.
+`audit:key-register --key-id <id>` — отдельная local-only deployment-команда:
+проверяет готовую схему, регистрирует лишь configured audit kid, повтор не
+сбрасывает counter. Пишет только несекретный ID, не key material/крипто-отпечаток.
+
+Startup после schema/expiry cleanup проверяет регистрацию/cap writer, наличие
+сохранённых live sessions idempotency keys и authentication живого аудита
+страницами по 100. Неверный key/tag/AAD/payload даёт безопасный отказ, не «пустой
+аудит». Истёкший ciphertext не decrypt/recreate; key check ничего не шифрует,
+не резервирует и не rewrap. Сроки старых slot/relay/cursor поколений нельзя
+доказать одним отсутствием SQL-ссылок: rollout/old writers/backup restore остаются
+операционными обязательствами R-06, не автоматически закрытыми tests.
+
+Maintenance loop запускает настоящий expiry cleanup через 60 секунд после
+предыдущего завершения, без overlap/новых внешних вызовов, и в DATABASE_PREPARED
+без ключей. Ошибка закрывает процесс/readiness фиксированным MAINTENANCE_FAILED;
+shutdown не запускает новые tick/повторный failure callback. Ключи проверяются
+до первого schedule, чтобы операции не пересекались на dedicated Client.
+
+Локальная readiness теперь **200/true только после всех DB/schema/cleanup/key
+checks и запуска maintenance**. Без DB/keys — 503/false; malformed keys/нет бюджета/
+неаутентичный живой audit — отказ старта, потеря DB после READY закрывает процесс.
+Production по-прежнему запрещён, business endpoints отсутствуют, Tools дают 404,
+AI admission/pilot не выдаётся за готовый. Проверка dependencies не требует
+настроить/активировать каждый tenant.
+
+Пройдены **159 unit/HTTP/toolchain/crypto + 57 isolated integration tests**:
+independent AES/AAD wire decode, minutes/outcome boundaries, tamper/strict/expiry/
+wrong key/rotation/overflow, quota cap через независимые pools, durable reservation
+при rollback, Drizzle ciphertext round-trip/nonce unique, registration CLI и
+небезопасный env, authentication ошибки после первой audit page, non-overlap/
+failure/shutdown, настоящий local HTTP READY и отказ при потере DB. Это не
+security-аудит/вся U-/A-/V-приёмка; application lifecycle/atomic repositories,
+аутентифицированный Admin audit reader и persisted rotation ещё впереди.
+
+Следующее — repositories/use cases и Admin API. Рабочая БД/реальные провайдеры,
+юридические HTML и промпты не использовались/не менялись; новый коммит не создан.
+
+Финальная проверка после `npm ci --ignore-scripts`: build/typecheck, все 216 tests,
+db:check и полный npm audit (0 известных vulnerabilities). Скомпилированные
+registry/codec/budget/main отдельно прошли smoke на новой private PostgreSQL:
+реальное шифрование/SQL round-trip, authentication живого аудита при старте,
+ready=200 и SIGTERM exit=0, только fixed logs без secret material. Проверены
+30 Markdown-файлов/274 ссылки/якоря, JSON/нумерация и `git diff --check`.

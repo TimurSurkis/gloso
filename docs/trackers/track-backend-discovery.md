@@ -142,6 +142,14 @@
 
 Продолжение стартовой подготовки 29.11.2026: catalog fingerprint/verifier и expiry cleanup/due offboarding с tenant locks подключены opt-in к локальному HTTP startup. Отделены DATABASE_PREPARED и READY: key configuration/AuditCodec ещё не реализованы, readiness остаётся false. **105 unit/HTTP + 47 isolated integration tests**; рабочая БД, реальные провайдеры, юридические HTML/промпты не использовались/не менялись. Периодическая очистка/physical retention/DR остаются следующими задачами/барьерами; нового коммита/push нет.
 
+Продолжение crypto 29.11.2026: key snapshot, AuditCodec AES-GCM/AAD/строгие 6 bytes,
+durable budget reservation/cap и отдельная deployment registration реализованы.
+Startup аутентифицирует живой audit/проверяет key generations, periodic expiry
+worker не overlap и fail-closed при ошибке. При явных локальных DB/keys/registered
+budget process readiness=200; это не готовые business use cases или пилот.
+**159 unit/HTTP + 57 integration tests**; repositories/atomic call/usage/audit,
+Admin reader/rotation-CAS и реальные провайдеры ещё не готовы. Нового коммита нет.
+
 **Q-067 закрыт решением D-067:** визиты после окончания пилота разрешены при создании во время активного пилота и в пределах горизонта. D-068 фиксирует требование владельца о префиксах файлов. **D-069 заменяет Zadarma и SMSAPI на Twilio.** Следующий этап — ревью технических предложений и проверка провайдерских контрактов Twilio, не повторное интервью по уже принятым решениям.
 
 Дополнительные существенные вопросы задаются по одному. Старые незакрытые чекбоксы ниже — в том числе работа проектирования и проверки, а не обещание задать каждый из них владельцу.

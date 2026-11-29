@@ -1,0 +1,14 @@
+import type { ClientConfig } from 'pg';
+import { ConfigurationError } from '../../config.js';
+import { readMigrationConfig } from './migration-config.js';
+
+/** Opt-in local DB preparation. Never fall back to migration/working DB URLs. */
+export function readLocalDatabaseConfig(env: NodeJS.ProcessEnv): ClientConfig | undefined {
+  if (env.LOCAL_DATABASE_URL === undefined && env.LOCAL_CONFIRM_DATABASE === undefined) return undefined;
+  try {
+    return readMigrationConfig({ NODE_ENV: env.NODE_ENV ?? 'development', PROVIDER_MODE: env.PROVIDER_MODE,
+      MIGRATION_DATABASE_URL: env.LOCAL_DATABASE_URL, MIGRATION_CONFIRM_DATABASE: env.LOCAL_CONFIRM_DATABASE });
+  } catch {
+    throw new ConfigurationError('CONFIGURATION_INVALID');
+  }
+}

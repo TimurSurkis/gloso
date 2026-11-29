@@ -1,7 +1,8 @@
 # Локальный каркас backend Gloso
 
 Статус на **29.11.2026**: toolchain, config/health, Drizzle-схема **14 таблиц**,
-первая явная миграция и изолированные тесты. **Не Calendar/Relay/пилот и не production.**
+первая явная миграция, реальные startup DB/schema/cleanup checks и изолированные
+тесты. **Не Calendar/Relay/пилот и не production.**
 Контракты — [карта документации](../docs/index-backend.md), задачи —
 [план](../docs/trackers/plan-backend-implementation.md).
 
@@ -43,6 +44,9 @@ GLOSO_TEST_PG_BIN=/usr/lib/postgresql/16/bin npm run test:integration
 
 - `npm run db:generate` — offline SQL/snapshot по `schema.ts`, без credentials.
 - `npm run db:check` — согласованность Drizzle snapshots, **не runtime-проверка БД**.
+- `npm run db:fingerprint` — обновить ожидаемый catalog fingerprint на **новом
+  временном PostgreSQL 16**, без URL к рабочей БД; после изменения миграций нужен
+  review diff и повтор тестов. Не запускать как «ремонт» runtime schema drift.
 - `npm run db:migrate` — отдельный local-only runner, **не вызывается HTTP-сервером**.
 
 Исходники — `src/infrastructure/database/schema.ts`, SQL/snapshot/journal —
@@ -84,8 +88,8 @@ statement 30 с; после timeout можно повторить явную к�
 но не stock migrator: тот проверяет только последнюю timestamp и открывает
 session transaction вне нашего serialization/history протокола. Не смешивайте
 runner с параллельным `drizzle-kit migrate/push`. Hash-history **не обнаруживает
-произвольный ручной ALTER** уже применённой схемы и не заменяет startup catalog
-verification; runtime-проверка/retention cleanup — следующий шаг.
+произвольный ручной ALTER** уже применённой схемы; его обнаруживает отдельная
+startup catalog verification ниже. Миграции выполняются до старта приложения.
 
 CLI выводит только fixed module/code, без URL/пароля/SQL/driver error/cause.
 Успех повторного запуска означает проверенную историю, не business-readiness.
@@ -113,12 +117,62 @@ npm run dev
 | `/admin/*` | Отдельная Bearer auth boundary; после auth — 404, бизнес-маршрутов ещё нет |
 | Tools/provider callbacks | Не зарегистрированы, 404; нет фиктивных записей/SMS/допусков |
 
-Readiness намеренно false: схема/миграция готовы, но runtime catalog verification,
-repositories и настоящей стартовой очистки ещё нет.
-`StartupCoordinator` проверяет DB → schema → retention cleanup, ошибки и
-shutdown в тестах; runtime **не подключает dummy-success checks**. DATABASE_URL
-пока не читается сервером. SIGINT/SIGTERM закрывают HTTP с ограниченным ожиданием.
+Readiness намеренно false: проверка ключей/codec и бизнес-ядро ещё не готовы.
+`StartupCoordinator.prepareDatabase()` выполняет DB → schema → retention cleanup,
+после чего состояние **DATABASE_PREPARED**, не READY. Полный `initialize()` требует
+дополнительного проверяющего key/config callback; runtime не подставляет dummy
+success. DATABASE_URL по-прежнему не читается. SIGINT/SIGTERM снимают состояние
+готовности, закрывают HTTP и dedicated DB Client с ограниченным ожиданием.
 Остановка процесса не является доказательством отмены внешнего эффекта.
+
+### Реальная локальная DB-подготовка при старте
+
+По умолчанию сервер остаётся health-only, без соединения с БД. Для явного opt-in
+добавьте **оба** `LOCAL_DATABASE_URL` и `LOCAL_CONFIRM_DATABASE` в локальное
+окружение (`.env.example`). Правила local-only/подтверждения те же, что для
+миграций; migration URL не является fallback. Рабочие DATABASE_URL/PG* не выбирают
+цель. При opt-in PG* удаляются только из окружения собственного процесса перед
+созданием Client. Сначала примените миграции отдельной командой.
+
+Настроенный процесс проверяет соединение, всю migration history и каталог БД,
+затем очищает просроченные данные. Успех даёт fixed log `DATABASE_PREPARED`,
+но `/health/ready` **всё ещё 503**, пока нет реальных key checks. Ошибка DB/схемы/
+cleanup приводит к безопасному `STARTUP_FAILED` и остановке, не к auto-migration
+или частичной readiness. Эти проверки не требуют полных/активированных tenant.
+
+`drizzle/schema-fingerprint.json` связывает SQL hashes/journal с ожидаемым
+каталогом, полученным из миграций только в изолированной БД. При старте сравниваются
+таблицы/колонки/types/defaults/NULL/constraints/индексы, RLS и триггеры (включая
+enabled state внутренних FK-триггеров), без чтения обращений/ciphertext.
+Неприменённая/изменённая миграция, лишнее поле/таблица/trigger, снятый CHECK/FK,
+изменённый partial UNIQUE или отключённый FK-триггер дают отказ. Проверка read-only,
+не создаёт временных таблиц/схем, shared advisory lock исключает наш migrator.
+Fingerprint сейчас проверен на PostgreSQL **16.15** и fail-closed для другого
+major: расширение на 17+ требует проверки deparsing/отдельного baseline, не
+молчаливого игнорирования отличий. Это не защита от последующего ручного DDL,
+администратора БД или согласованного rollback схемы/данных.
+
+Очистка получает только tenant IDs по срокам, batch до 100; один tenant — одна
+короткая транзакция под advisory lock и фиксированным порядком row locks R-06.
+Время БД считывается **после ожидания всех locks**, не `now()` начала транзакции.
+Истёкшие ссылки/операции/сессии удаляются в FK-safe порядке; неизвестная активность/
+Calendar оставляет минимальный RECOVERY_REQUIRED, неизвестный расход — флаг без
+нулевого/оценочного списания. Lease сам по себе ничего не освобождает. Повтор не
+обнуляет минуты и не продлевает сроки, не создаёт новые алерты/dispatch.
+
+Истёкший audit удаляется без decrypt с предварительным DETACHED у входящих links;
+живой audit не читается и не перепаковывается. Due OFFBOARDING стирает config,
+services/usage/gates и tenant-linked service rows, retire живой create key без
+смены исходного TTL; живой audit сохраняет UUID-anchor. Пустой anchor удаляется
+только без всех зависимостей. Ранний offboarding entry point ещё не реализован;
+worker здесь обеспечивает очистку наступившего 14-дневного срока. Несогласованное
+состояние (нет нужного recovery anchor/переполнена версия/осталась live session
+на due erasure) откатывает tenant-транзакцию и оставляет readiness закрытой.
+
+Периодический worker, key configuration/AuditCodec и backup-restore recovery ещё
+не реализованы. Логический DELETE при доступной БД не доказывает физическую
+ретенцию при простое/PITR. Очистка не отменяет внешний HTTP и не разрешает
+переиспользование освобождённых ресурсов.
 
 Ответы health/ошибок — no-store, без ETag/conditional 304/X-Powered-By/CORS.
 Неподдержанные методы/query/GET body отклоняются. Нет request/body/SDK/SQL logging;
@@ -131,10 +185,10 @@ DTO/parser/rate limits R-05 для будущих business endpoints **ещё н
 - `src/config.ts`: Zod env projection, explicit mock/loopback, запрет production.
 - `src/http/`: health transport и Admin-auth boundary.
 - `src/shared/domain/`: общие доменные порты (пока Clock), без env/HTTP/SQL.
-- `src/shared/application/`: startup barrier с внедряемыми checks.
+- `src/shared/application/`: двухстадийный startup barrier с внедряемыми checks.
 - `src/infrastructure/`: закрытый bootstrap log и `database/` (schema/migration runner/config).
 - `src/commands/db-migrate.ts`: отдельная explicit migration command, не HTTP startup.
-- `drizzle/`: SQL, snapshot и journal первой миграции.
+- `drizzle/`: SQL, snapshot, journal и ожидаемый catalog fingerprint.
 - `src/modules/{tenants,calls,access,scheduling,bookings,relay,notifications,audit}/`:
   границы пока обозначены README, бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
@@ -162,7 +216,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-29.11.2026: **96 unit/HTTP/architecture/toolchain tests + 18 integration tests**,
+29.11.2026: **105 unit/HTTP/architecture/toolchain tests + 47 integration tests**,
 typecheck/build, чистый npm ci, полный npm audit и audit --omit=dev — 0 известных
 vulnerabilities на момент проверки. Это не A-01–A-35/V-приёмка целиком.
 
@@ -177,6 +231,12 @@ Generated names не сравниваются; эквивалентные `\+`/`
 Schema constraints не доказывают порядок бизнес-переходов, криптографию или
 подлинность provider evidence.
 
-Далее — настоящие startup DB/schema/retention checks, затем Admin use cases.
+Проверены startup schema drift/no-auto-migration, cleanup при неизвестных исходах,
+live/expired audit, detach, due offboarding/UUID/tombstones, rollback/конкурентность/
+overflow, граница expiry после ожидания lock и batch >100. Отдельные HTTP-процессы
+при старте/рестарте реально готовят/чистят private DB и остаются not-ready без
+key checks. Все проверки — только на новых временных PostgreSQL clusters.
+
+Далее — key configuration/AuditCodec и периодическая очистка, затем Admin use cases.
 Нет автомиграций при старте HTTP, live credentials, внешних Calendar/SMS/AI
 запросов или развёртывания. Не запускать документарные SQL snippets на рабочей БД.

@@ -4,11 +4,13 @@ export type BootstrapCode =
   | 'SERVER_STARTED'
   | 'SERVER_STOPPED'
   | 'STARTUP_FAILED'
+  | 'DATABASE_PREPARED'
+  | 'DATABASE_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 const allowed = new Set<BootstrapCode>([
   'CONFIGURATION_INVALID', 'PRODUCTION_NOT_SUPPORTED', 'SERVER_STARTED',
-  'SERVER_STOPPED', 'STARTUP_FAILED', 'INTERNAL_ERROR',
+  'SERVER_STOPPED', 'STARTUP_FAILED', 'INTERNAL_ERROR', 'DATABASE_PREPARED', 'DATABASE_UNAVAILABLE',
 ]);
 
 /** A closed event, not a generic logger accepting context, messages or errors. */

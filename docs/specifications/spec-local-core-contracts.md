@@ -30,6 +30,8 @@
 
 Продолжение миграций 29.11.2026: Drizzle schema **14 таблиц/144 колонки**, SQL/snapshot/journal и explicit local-only `db:migrate` добавлены. Defaults SQL `0` обходят невозможность Kit сериализовать bigint literal, без смены TS bigint-типа. Catalog parity с нормативными DDL, реальные ограничения данных, apply/reapply, два CLI-процесса под advisory lock, rollback и вся hash-history проверены; повторная offline генерация изменений не даёт. Итого **96 unit/HTTP + 18 integration tests**. Runner не импортируется HTTP startup; это не готовые runtime schema/key/retention checks, readiness всё ещё false. Не запускать raw snippets вместо явных миграций; production/remote миграции пока запрещены local config.
 
+Следующее продолжение: реальные startup DB/schema/expiry-cleanup checks реализованы и подключены opt-in через LOCAL_DATABASE_URL/LOCAL_CONFIRM_DATABASE (строго local-only, без fallback к DATABASE_URL/migration URL). Expected catalog fingerprint создаётся командой `db:fingerprint` только на новом временном PostgreSQL 16; runtime проверяет его read-only и не применяет SQL. DB preparation отделена от READY: обязательный финальный callback key/config verification ещё не реализован в composition, не заменён dummy success. Tenant cleanup использует R-06 locks/свежее время БД, сохраняет unknown recovery/usage, удаляет expired audit без decrypt и выполняет due offboarding. **105 unit/HTTP + 47 integration tests**; периодический worker/codec/physical retention/backup-restore не объявляются выполненными.
+
 ## 2. Composition и границы модулей
 
 - Восьми модулям из архитектурной спецификации соответствуют отдельные `domain`/`application` части; composition root подключает HTTP, repositories и adapters.

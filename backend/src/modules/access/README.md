@@ -4,5 +4,9 @@
 `domain/ai-minutes.ts` считает ceil только проверенных AI-seconds, отдельно от
 условий пилота/телефонии; unknown сюда не передаётся. HTTP/SQL/SDK не импортирует.
 Атомарное однократное списание реализовано в lifecycle database adapter;
-admission/активация/пауза пилота ещё не реализованы.
+`application/manage-pilot.ts` и Pg adapter реализуют внутренние первую активацию/
+идемпотентный повтор и version-CAS паузу/resume с atomic admin_actions. Локальный
+WarsawPilotCalendar применяет D-076 (spring gap вперёд, later fold), не время визита.
+Активация не меняет config_version; повтор не сбрасывает даты/минуты/recovery.
+Admission, status и HTTP/auth binding ещё не реализованы; живой AI-пилот не включён.
 Billing, продление/возврат минут не входят в первый релиз.

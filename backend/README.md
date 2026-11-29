@@ -1,9 +1,10 @@
 # Локальный каркас backend Gloso
 
-Статус на **29.11.2026**: toolchain, config/health, Drizzle-схема **14 таблиц**,
+Статус на **30.11.2026**: toolchain, config/health, Drizzle-схема **14 таблиц**,
 первая явная миграция, startup DB/schema/key checks, AuditCodec/crypto budget,
 периодическая очистка, внутренняя атомарная фиксация AI lifecycle/расхода/аудита
-и изолированные тесты. **Не Calendar/Relay/пилот и не production.**
+и внутренние создание tenant/активация/пауза пилота с изолированными тестами.
+**Не работающий AI-пилот/Calendar/Relay и не production.**
 Контракты — [карта документации](../docs/index-backend.md), задачи —
 [план](../docs/trackers/plan-backend-implementation.md).
 
@@ -283,6 +284,50 @@ Audit outcome берётся из разрешённой технической 
 fixtures: атомарное завершение Calendar/Relay, admission/reconciliation adapters,
 Admin reader и Telegram dispatch ещё не реализованы.
 
+### Внутреннее создание tenant и администрирование пилота
+
+`CreateTenant` принимает strict нормализованные настройки без schedule/pause/
+lifecycle/usage из JSON. Проверяются Unicode code points/scalars, полные phone
+metadata с PL для локальных 9 цифр, уникальные ISO country codes и server profile
+allowlist; resource/profile задаются парой. Сохранить неполную настройку разрешено.
+Новый UUID получает закрытую неделю из семи дней, пустой каталог, неактивный
+pilot_usage и IDLE gates; нет upsert конфигурации к старому пустому якорю.
+
+Create key — `issued_seconds:uuid_v4`; хранится только SHA-256 с точным domain
+separation, tenant UUID и исходное 168-hour окно. Schema проверяется до key lookup.
+Live replay возвращает только прежний UUID, не применяет изменённые настройки,
+не проверяет новые ресурсы и не блокирует старый tenant. RETIRED → CONSUMED,
+отсутствующий stale key → WINDOW_EXPIRED. Freshness проверяется временем БД
+до verifier и повторно в завершающей транзакции.
+
+Read-only `ResourceAssignmentVerifier` вызывается вне SQL locks; UNKNOWN,
+UNAVAILABLE, несовпавшие kind/ID/profile не разрешают привязку. В runtime **нет
+реального или автоматически успешного verifier**: тестовые реализации находятся
+только в fixtures/явно test-only worker. SQL unique не доказывает безопасное
+переиспользование ресурсов. Конкурентный create loser полностью откатывает draft/
+history и читает winner key; даже binding UNIQUE того же ключа даёт replay, не
+ложный RESOURCE_IN_USE. Иной ключ не перехватывает ресурс. COMMIT uncertainty
+не повторяется автоматически.
+
+`ManagePilot` / Pg pilot repository сериализуют первую ручную активацию и паузу
+с admin_actions. Первая активация требует CONFIGURED/полноту/expected version,
+но не увеличивает config_version. Повтор в CONFIGURED возвращает прежние даты и
+текущий расход даже со старой версией/неполной текущей настройкой. OFFBOARDING,
+due erasure и пустой якорь не реактивируются. Даты рассчитывает локальный
+`WarsawPilotCalendar`: 14 календарных дней, spring gap вперёд, осенью поздний
+повторяющийся момент D-076. Это не алгоритм исправления времени визита.
+
+Пауза/resume меняют только флаг и config_version при реальном изменении; stale
+version даёт конфликт, нормализованный актуальный no-op не пишет history.
+Баланс/срок/recorded flags/gates и текущий разговор не сбрасываются. SQL/history/
+calendar failure откатывают mutation целиком. Общий Pool transaction helper
+всегда освобождает checkout, включая BEGIN failure; неизвестный COMMIT не retry.
+
+Эти use cases **не подключены к HTTP/main и не выполняют auth вместо транспорта**.
+Нет полного TenantView/ConfigChanges PATCH, services/schedule mutation, offboarding
+entry point, status/admission, rate limits или полного error DTO R-05. Пилот
+активируется только в private test fixtures; живой маршрут по-прежнему запрещён.
+
 ## Структура
 
 - `src/main.ts`: composition/процесс без миграций и внешних вызовов.
@@ -297,6 +342,8 @@ Admin reader и Telegram dispatch ещё не реализованы.
 - `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
 - `src/modules/calls/{domain,application}/`: monotone lifecycle и внутренний ApplyAiFacts.
 - `src/modules/access/domain/`: округление проверенных AI-seconds, без биллинга/возврата.
+- `src/modules/tenants/{domain,application}/`: настройки/полнота и внутреннее создание.
+- `src/modules/access/application/`: внутренние activate/pause ports/use case.
 - Остальные module boundaries обозначены README; их бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
 
@@ -323,7 +370,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-29.11.2026: **179 unit/HTTP/architecture/toolchain tests + 79 integration tests**,
+30.11.2026: **231 unit/HTTP/architecture/toolchain tests + 98 integration tests**,
 typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
 не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
 Это не A-01–A-35/V-приёмка целиком.
@@ -363,5 +410,12 @@ tenant lock и получают APPLIED/REPLAY с одним списанием/
 
 Далее — оставшиеся tenant/access/operation repositories и use cases, Admin API,
 admission и полный Calendar/Relay workflow с управляемыми внешними mock-провайдерами.
+Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
+процесса создания/активации под реальными lock barriers, binding UNIQUE loser,
+rollback history/draft, tombstones/старый key, pause-CAS и lost create/activation
+COMMIT без нового tenant/пилота. Это не полный R-04/R-05 или A-/V-набор.
+Compiled `dist` create/pilot/Pg/calendar отдельно прошли private-DB smoke:
+создание → replay без новых настроек/verifier → pause → activate → повтор → resume,
+один tenant/пилот и четыре разрешённые admin actions, без внешних HTTP.
 Нет автомиграций при старте HTTP, live credentials, внешних Calendar/SMS/AI
 запросов или развёртывания. Не запускать документарные SQL snippets на рабочей БД.

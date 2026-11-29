@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
 import type { AuditCodec, EncryptionPermit } from '../../modules/audit/application/ports.js';
 import type { OperationOutcome } from '../../modules/audit/domain/outcome.js';
@@ -11,6 +10,7 @@ import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
 import type { TenantTransaction } from './tenant-locks.js';
+import { poolTransaction } from './pool-transaction.js';
 
 interface SessionRow extends Omit<CallState, 'startHour' | 'endHour'>, AuditLink, Record<string, unknown> {
   startHour: string | null; endHour: string | null; version: string; expiryText: string; lifecycleAlert: boolean; usageAlert: boolean;
@@ -45,7 +45,7 @@ export class PgCallLifecycleRepository implements CallFactsRepository {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         if (!this.#available) throw new Error();
-        return await this.transaction<CallFactResult>(async (tx) => {
+        return await poolTransaction<CallFactResult>(this.pool, async (tx) => {
           const { tenantId, callId } = identity;
           await lockTenantRows(tx, tenantId);
           const { now, cutoff } = await databaseTime(tx);
@@ -129,19 +129,6 @@ export class PgCallLifecycleRepository implements CallFactsRepository {
       }
     }
     throw new CallLifecycleError('CALL_LIFECYCLE_FAILED');
-  }
-
-  private async transaction<T>(run: (tx: TenantTransaction) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    let discard = false;
-    try { return await drizzle(client, { logger: false }).transaction(run); }
-    catch (error: unknown) { discard = true; throw error; }
-    finally {
-      // Own the checkout even when BEGIN itself fails (before Drizzle enters
-      // its rollback/finally block). Never return a questionable client to the
-      // pool after a connection/commit error or failed local attempt.
-      client.release(discard);
-    }
   }
 
   private async alert(tx: TenantTransaction, tenantId: string, category: string, code: string,

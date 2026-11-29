@@ -40,6 +40,17 @@ registration и startup key verification реализованы; periodic expiry
 реализация business endpoints/AI admission/pilot. Атомарные audit/call/usage
 repositories, persisted rotation/CAS и реальные provider contracts ещё не готовы.
 
+Продолжение 30.11.2026: внутренний atomic lifecycle/usage/audit проверен; добавлены
+CreateTenant с strict settings parser/create-key ledger и ManagePilot с первой
+активацией/идемпотентным повтором/паузой. ResourceAssignmentVerifier — только порт,
+runtime-реализации нет; verification/credentials HTTP не выполняются под locks.
+Свежесть create key проверяет DB time; replay/unique loser не применяют новый body,
+не продлевают окно и не создают конфигурацию к прежнему пустому якорю. PilotCalendar
+реализован локально на Luxon: D-076 с явным выбором позднего repeated instant.
+Общий Pool transaction helper владеет checkout до BEGIN и не retry неизвестный
+COMMIT. Это ещё не Admin HTTP/TenantView/Config PATCH, полный R-04/R-05, admission
+или реальный AI-пилот; подробные результаты/границы — [backend README](../../backend/README.md).
+
 ## 2. Composition и границы модулей
 
 ### Локальная конфигурация ключей R-06

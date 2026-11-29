@@ -1,6 +1,6 @@
 # Ревью готовности backend к разработке
 
-Первичное ревью: **28 ноября 2026 г.** Обновлено: **29 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, схема/миграция, DB/key startup, AuditCodec/crypto budget, maintenance и внутренний AI lifecycle/usage/audit подготовлены (разделы 13–17). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
+Первичное ревью: **28 ноября 2026 г.** Обновлено: **30 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, схема/миграция, DB/key startup, AuditCodec/crypto budget, maintenance, внутренние AI lifecycle/usage/audit и create tenant/activate/pause подготовлены (разделы 13–18). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
 
 ## 1. Вывод и границы проверки
 
@@ -297,3 +297,59 @@ vulnerabilities), проверка Markdown/относительных ссыл�
 и `git diff --check`. Compiled `dist` use case/repository/codec/keyring/budget
 прошли smoke на новой private PostgreSQL: CONNECTED → ENDED/PENDING → поздние
 61 секунды → 2 минуты → REPLAY, authenticated SQL audit и однократный баланс 41.
+
+## 18. Внутреннее создание tenant и управление пилотом
+
+30.11.2026 добавлены CreateTenant/ManagePilot и Pg adapters, без HTTP/main binding.
+Strict settings parser нормализует Unicode names/полные phone metadata/ISO countries,
+проверяет пары resource/profile и server allowlist. Частичная настройка разрешена,
+но не активирует пилот; defaults — закрытая семидневная неделя/пустой каталог/
+неактивный usage/IDLE gates. Repository создаёт только новый server UUID, не config
+upsert к прежнему якорю. Нет содержимого обращения, snapshot/body hash в ledger.
+
+Create key: точный domain-separated SHA-256 от issued seconds/UUIDv4, DB freshness
+до verifier и при commit, исходное 168-hour окно. Live replay возвращает прежний
+UUID без нового body/verifier/tenant locks/TTL; RETIRED запрещает повторное создание,
+после удаления старый неизменный key отвергается по свежести. Read-only verifier
+на resource candidate вызывается вне SQL locks; UNKNOWN/UNAVAILABLE/mismatch
+запрещают назначение. Runtime-реализации verifier нет, тестовые — только fixtures.
+SQL UNIQUE не является доказательством безопасного переиспользования ресурса.
+
+Полный create draft/config/default state/admin action/ledger — одна транзакция.
+Конкурентный UNIQUE loser откатывает всё, затем читает победивший живой key;
+binding UNIQUE с тем же ключом даёт CREATE_REPLAY, иной key — RESOURCE_IN_USE.
+Нет бесконечного retry или подтверждения успеха по неизвестному COMMIT. Общий
+Pool helper освобождает/discard checkout и при отказе BEGIN; lifecycle использует
+его же, прежние 79 integration scenarios повторно проходят.
+
+Pilot: первая ручная активация требует CONFIGURED/полноту/ожидаемую версию,
+не меняет config_version. Уже активированный CONFIGURED возвращает прежние даты/
+текущий баланс даже со старой версией/неполной текущей настройкой. OFFBOARDING,
+due erasure/пустой якорь не реактивируются. Локальная IANA арифметика Luxon явно
+реализует D-076: spring gap вперёд, later autumn fold, 14 календарных дней вместо
+фиксированных UTC-часов. Пауза/resume меняют только флаг/версию при реальной
+перемене; не обрывают текущий AI и не сбрасывают баланс/пилот/gates/recovery.
+Admin action и mutation фиксируются одним commit, no-op/replay историю не добавляют.
+
+Пройдены **231 unit/HTTP/architecture tests + 98 isolated integration tests**.
+Два отдельных процесса действительно ждут test barrier перед create ledger,
+после чего остаётся один UUID/default state/history и CREATED/CREATE_REPLAY;
+аналогично tenant lock даёт одну ACTIVATED/ALREADY_ACTIVATED пару. Binding race
+также принудительно проводится после двух missed key lookups. Проверены strict
+parsing, обе DST fixtures/календарные переходы, tombstone/TTL cleanup, stale version,
+independent tenants/shared employee, incomplete/offboarded/erased config,
+history/draft rollback/overflow и потерянные ответы реальных create/activate COMMIT.
+
+Это не полный R-04/R-05 и не A-/V-приёмка: нет Admin business routes/полных DTO/
+TenantView/PATCH/catalog/schedule/status/offboarding entry point, admission,
+реальных providers/verifier/credentials или живого AI-пилота. Схема/миграции/
+зависимости не менялись; новый коммит/push не создавались, юридические HTML/
+промпты не менялись. Следующий участок — оставшиеся configuration use cases,
+read projections и безопасное подключение Admin HTTP transport.
+
+Typecheck/build, db:check, полный npm audit (0 известных vulnerabilities),
+Markdown/JSON/276 относительных ссылок/якорей и D-/A-нумерация проходят.
+Compiled dist create/pilot/Pg/calendar отдельно прошли smoke на новой private
+PostgreSQL: create → changed-body replay без verifier → pause → activate →
+stale-version ALREADY_ACTIVATED → resume; один tenant/пилот, четыре разрешённые
+admin actions, расход 0. Логи smoke содержат только фиксированный success-код.

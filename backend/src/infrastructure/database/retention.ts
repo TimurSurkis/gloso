@@ -2,17 +2,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Client, QueryResult } from 'pg';
 import { DatabaseError } from './database-error.js';
-
-// Lock only identifiers, never contact/config/ciphertext contents. The order
-// must remain identical to R-06 and future application repositories.
-const lockOrder = [
-  ['tenants', 'id', 'id'], ['tenant_config', 'tenant_id', 'tenant_id'], ['services', 'tenant_id', 'id'],
-  ['pilot_usage', 'tenant_id', 'tenant_id'], ['call_gates', 'tenant_id', 'tenant_id'], ['call_sessions', 'tenant_id', 'call_id'],
-  ['booking_gates', 'tenant_id', 'tenant_id'], ['operations', 'tenant_id', 'operation_id'],
-  ['booking_recovery_checks', 'tenant_id', 'tenant_id'], ['audit_logs', 'tenant_id', 'audit_id'],
-  ['admin_actions', 'tenant_id', 'action_id'], ['technical_alerts', 'tenant_id', 'alert_id'],
-  ['tenant_create_keys', 'tenant_id', 'key_digest'],
-] as const;
+import { databaseTime, lockTenantRows } from './tenant-locks.js';
 
 /** One tenant/short transaction. No provider calls, decrypt, audit outcome
  * recalculation, duration estimate, new alert or recovery reset is permitted.
@@ -20,18 +10,10 @@ const lockOrder = [
 export async function cleanupTenant(client: Client, tenantId: string): Promise<void> {
   try {
     await drizzle(client, { logger: false }).transaction(async (tx) => {
-      await tx.execute(sql`SET LOCAL search_path = pg_catalog, public`);
-      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
-      await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId}::text))`);
-      for (const [table, tenantColumn, idColumn] of lockOrder) {
-        await tx.execute(sql`SELECT ${sql.identifier(idColumn)} FROM public.${sql.identifier(table)}
-          WHERE ${sql.identifier(tenantColumn)}=${tenantId}::uuid ORDER BY ${sql.identifier(idColumn)} FOR UPDATE`);
-      }
+      await lockTenantRows(tx, tenantId);
       // Preserve PG microseconds: Date conversion would round a boundary. This
       // time is obtained only after all waits, never transaction-start now().
-      const time = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
-      const cutoff = time.rows[0]!.cutoff;
+      const { cutoff } = await databaseTime(tx);
       const facts = await tx.execute<{ call_recovery: boolean; booking_recovery: boolean; usage_recovery: boolean }>(sql`SELECT
         (EXISTS(SELECT 1 FROM public.call_sessions WHERE tenant_id=${tenantId} AND expires_at<=${cutoff}::timestamptz
           AND ai_state IN ('ADMITTED','ACTIVE','END_UNCONFIRMED'))

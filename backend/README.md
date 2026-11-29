@@ -2,7 +2,8 @@
 
 Статус на **29.11.2026**: toolchain, config/health, Drizzle-схема **14 таблиц**,
 первая явная миграция, startup DB/schema/key checks, AuditCodec/crypto budget,
-периодическая очистка и изолированные тесты. **Не Calendar/Relay/пилот и не production.**
+периодическая очистка, внутренняя атомарная фиксация AI lifecycle/расхода/аудита
+и изолированные тесты. **Не Calendar/Relay/пилот и не production.**
 Контракты — [карта документации](../docs/index-backend.md), задачи —
 [план](../docs/trackers/plan-backend-implementation.md).
 
@@ -223,7 +224,8 @@ format/kid/**decimal bigint revision**. Нет персональных поле
 До crypto — shape/size/expiry, до выдачи plaintext — успешная GCM authentication;
 временные plaintext buffers очищаются. Ошибки только безопасные fixed codes,
 без вложенного Zod/crypto/SQL exception. Факт AI/правомерность outcome проверяет
-будущий координатор, не шифр сам по себе.
+внутренний lifecycle-координатор, не шифр сам по себе; подлинность свидетельства
+обязан обеспечить будущий provider adapter.
 
 `AuditBudgetStore` использует **отдельный Pool**, atomic autocommit UPDATE до
 tenant transaction, count 1–256 и cap 2^24 на audit key. Синхронный одноразовый
@@ -234,8 +236,9 @@ idle-client Pool безопасно отключает issuer, не отдаёт
 Codec-level `rewrap` аутентифицирует старый key, меняет только writer/nonce/tag/
 ciphertext/revision; hour/expiry/payload не продлевает. Same-writer no-op не
 шифрует заново и не тратит quota; overflow/expired/wrong key — отказ. Это ещё
-**не persisted rotation**: запись требует будущих tenant-lock/revision-CAS и
-атомарных call/usage/audit repositories. Нет восстановления истёкшего аудита,
+**не самостоятельная persisted rotation**: lifecycle repository уже применяет
+tenant-lock/revision-CAS при изменении проекции, но отдельного rotation worker нет.
+Нет восстановления истёкшего аудита,
 внешнего dispatch или повторной SMS. Старые ключи не удаляют по одному переключению
 writer; срок verification slot/relay/cursor нельзя вывести по отсутствию SQL
 ссылок. Kid/material неизменяемость, остановка старых writers и backup restore
@@ -245,6 +248,40 @@ writer; срок verification slot/relay/cursor нельзя вывести по
 Неподдержанные методы/query/GET body отклоняются. Нет request/body/SDK/SQL logging;
 bootstrap log принимает только фиксированные module/code, не Error/context.
 DTO/parser/rate limits R-05 для будущих business endpoints **ещё не реализованы**.
+
+### Внутренний AI lifecycle и однократное списание
+
+`ApplyAiFacts` принимает отдельно доверенную identity и strict technical evidence:
+CONNECTED, END_UNCONFIRMED или финальный ENDED с известным/неизвестным присутствием
+AI и nullable AI-seconds. Точные времена/секунды остаются в памяти, Date inputs
+копируются до ожиданий; сохраняются только UTC-часы и целые списанные минуты.
+Проверка формы **не доказывает подлинность** AI-участка Twilio. Use case не
+подключён к `main.ts`, HTTP, LLM tools или provider callbacks, не создаёт допуск.
+
+`PgCallLifecycleRepository` получает заранее committed EncryptionPermit, затем
+общий tenant advisory/row-lock order и свежее DB time. Session/usage/свой call gate,
+живой authenticated audit с revision-CAS и recorded flags/technical alerts
+обновляются одним commit. Нет SQL reservation, provider/secret-store HTTP под
+tenant locks. Повтор не списывает и не шифрует заново; окончание пилота/пауза/
+offboarding не отменяют учёт уже допущенного разговора и не сбрасывают recovery.
+
+Неизвестный конец удерживает gate; доказанный конец с неизвестной длительностью
+оставляет ENDED/PENDING и технический сигнал, освобождая только свой call gate.
+Это **не разрешение нового допуска**: будущий admission обязан проверить PENDING
+учёт/постоянный usage recovery. NOT_CONNECTED/0 отличается от CONNECTED/0:
+только второй создаёт аудит. Конфликт сохранённых часов/минут не исправляет
+баланс автоматически; один usage signal ограничен исходным окном сессии.
+
+Expired audit detach/delete выполняется без decrypt, DETACHED не relink/upsert;
+ошибка authentication живого аудита откатывает весь settlement. Missing/expired/
+erased/rejected session не воскрешается. Nonce UNIQUE — единственная retry-причина,
+максимум три локальные транзакции без refund. BEGIN/SQL/COMMIT failures безопасно
+скрыты, checkout освобождается с discard; неизвестный COMMIT не повторяется вслепую.
+
+Audit outcome берётся из разрешённой технической проекции операций; BOOKING_CREATED
+не превращается в ERROR при отказе дочерней SMS. Эти тестовые операции внесены
+fixtures: атомарное завершение Calendar/Relay, admission/reconciliation adapters,
+Admin reader и Telegram dispatch ещё не реализованы.
 
 ## Структура
 
@@ -258,7 +295,9 @@ DTO/parser/rate limits R-05 для будущих business endpoints **ещё н
 - `src/commands/audit-key-register.ts`: local deployment registration без секретов в SQL.
 - `drizzle/`: SQL, snapshot, journal и ожидаемый catalog fingerprint.
 - `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
-- Остальные module boundaries обозначены README, бизнес-use cases ещё не написаны.
+- `src/modules/calls/{domain,application}/`: monotone lifecycle и внутренний ApplyAiFacts.
+- `src/modules/access/domain/`: округление проверенных AI-seconds, без биллинга/возврата.
+- Остальные module boundaries обозначены README; их бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
 
 Import cycles/domain dependencies проверяются тестом каркаса; это не проверка
@@ -284,9 +323,10 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-29.11.2026: **159 unit/HTTP/architecture/toolchain tests + 57 integration tests**,
-typecheck/build, чистый npm ci, полный npm audit и audit --omit=dev — 0 известных
-vulnerabilities на момент проверки. Это не A-01–A-35/V-приёмка целиком.
+29.11.2026: **179 unit/HTTP/architecture/toolchain tests + 79 integration tests**,
+typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
+не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
+Это не A-01–A-35/V-приёмка целиком.
 
 Проверены apply/reapply, два действительно ожидающих lock CLI-процесса, rollback
 начальной/upgrade миграции, полный hash-history и отказ небезопасному env.
@@ -311,6 +351,17 @@ rollback/SQL round-trip, live audit authentication после первой ст�
 небезопасный env/CLI, readiness 200 только с реальными key checks и закрытие
 процесса при потере БД. Все секреты fixtures генерируются заново, не хранятся в git.
 
-Далее — repositories и атомарные call/usage/audit use cases, Admin API.
+Проверены lifecycle replay/out-of-order/known zero/unknown duration/conflicts,
+атомарный rollback SQL/crypto, expiry/detach, nonce retry/exhaustion и смена writer
+только при реальном изменении. Два отдельных worker-процесса действительно ждут
+tenant lock и получают APPLIED/REPLAY с одним списанием/аудитом. Потерянный ответ
+после реального COMMIT не повторяет транзакцию; следующий replay видит 42, не 45.
+Это не два полноценных HTTP backend с внешним surviving mock Calendar/SMS.
+Собранные `dist` lifecycle/repository/codec/keyring/budget отдельно прошли smoke
+на новой private PostgreSQL: CONNECTED → unknown duration → verified 61 seconds
+→ 2 минуты → REPLAY, authenticated audit и итоговый баланс 41.
+
+Далее — оставшиеся tenant/access/operation repositories и use cases, Admin API,
+admission и полный Calendar/Relay workflow с управляемыми внешними mock-провайдерами.
 Нет автомиграций при старте HTTP, live credentials, внешних Calendar/SMS/AI
 запросов или развёртывания. Не запускать документарные SQL snippets на рабочей БД.

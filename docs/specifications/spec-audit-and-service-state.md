@@ -5,9 +5,11 @@
 Документ задаёт разрешённые поля и локальные алгоритмы. Он не доказывает физическое удаление из Neon/PITR, exactly-once Telegram, подлинность события Twilio или независимую доказательную силу аудита. Backend-код, миграции, юридические HTML и промпты здесь не создаются.
 
 Реализация 29.11.2026 вынесена в [backend](../../backend/README.md): проверены узкие
-AuditCodec/key snapshot/budget/startup/expiry primitives. Это **не весь контракт**:
-атомарные call/usage/audit repositories, аутентифицированный Admin reader,
-persisted rewrap/revision-CAS, lifecycle evidence и Telegram ещё не реализованы.
+AuditCodec/key snapshot/budget/startup/expiry primitives и внутренние атомарные
+call/usage/audit repositories с revision-CAS. Это **не весь контракт**:
+provider evidence verification/admission, атомарные operation workflows,
+аутентифицированный Admin reader, самостоятельный persisted rewrap и Telegram
+ещё не реализованы; lifecycle entry point не зарегистрирован в HTTP.
 
 ## 1. Запись аудита и однонаправленная связь
 

@@ -1,6 +1,6 @@
 # Ревью готовности backend к разработке
 
-Первичное ревью: **28 ноября 2026 г.** Обновлено: **29 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, схема/миграция, DB/key startup, AuditCodec/crypto budget и maintenance подготовлены (разделы 13–16). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
+Первичное ревью: **28 ноября 2026 г.** Обновлено: **29 ноября 2026 г.** Статус: R-01–R-06 и [сквозное ревью](track-backend-cross-review.md) завершены на проектном уровне; [локальный backend](../../backend/README.md)/toolchain, схема/миграция, DB/key startup, AuditCodec/crypto budget, maintenance и внутренний AI lifecycle/usage/audit подготовлены (разделы 13–17). Общий этап 0 **не закрыт** из-за live-проверок. Источник продуктовых требований — [D-001–D-080](../concepts/decision-backend.md). D-080 выбирает Twilio для времени только AI-участка; это не подтверждение способности реального маршрута выделить такой участок и не готовность пилота.
 
 ## 1. Вывод и границы проверки
 
@@ -23,7 +23,7 @@
 | R-05 | API перечисляет маршруты и статусы, но не полные DTO; Relay API не задаёт явную семантику причин D-070/D-064; отсутствуют ограничения объёма и правила повторного результата с изменёнными аргументами | Строгие входы/выходы каждого маршрута, allowlist причин Relay и уведомления сотруднику, пагинация, лимиты и ошибки по полям; повторы возвращают только прежний технический исход, не связывают его с новым временем/контактом | A-14–A-16, A-20, A-24–A-26; полный список недостающих полей; неизвестная/чужая услуга; изменённый запрос после успеха |
 | R-06 | Не определены до конца связь с аудитом и её удаление, позднее подтверждение, поля/сроки административных действий и дедупликации Telegram; не выбран проверенный набор праздников | Полная схема шифрования/AAD/ротации, транзакционное обновление учёта и аудита, окно поздних обновлений без воскрешения удалённых строк; явные схемы безопасных служебных записей; источник и версия польских праздников | A-02, A-11–A-13, A-27–A-31; пересечение UTC-часа; потеря/поздний end; очистка при нескольких процессах |
 
-Актуальный вывод после сквозного прохода 29.11.2026 — [протокол/граница готовности](track-backend-cross-review.md). Каркас/toolchain, схема/миграция, startup DB/schema/key/cleanup, AuditCodec/budget и periodic maintenance подготовлены; следующий шаг — repositories/атомарные call/usage/audit use cases и Admin API. R-03/R-04 не заявляют внешнего fencing: локальный UNIQUE/CAS и удаление конфигурации не отменяют старый HTTP и не разрешают безопасное переиспользование ресурса.
+Актуальный вывод после сквозного прохода 29.11.2026 — [протокол/граница готовности](track-backend-cross-review.md). Каркас/toolchain, схема/миграция, startup DB/schema/key/cleanup, AuditCodec/budget, periodic maintenance и внутренний атомарный AI lifecycle/usage/audit подготовлены (раздел 17); следующий шаг — оставшиеся repositories/use cases, Admin API и admission. R-03/R-04 не заявляют внешнего fencing: локальный UNIQUE/CAS и удаление конфигурации не отменяют старый HTTP и не разрешают безопасное переиспользование ресурса.
 
 Если инженерная задача обнаружит необходимость изменить принятое требование, тогда задаётся один конкретный вопрос владельцу. До этого решения не подменяются реализационными догадками.
 
@@ -253,3 +253,47 @@ registry/codec/budget/main отдельно прошли smoke на новой p
 реальное шифрование/SQL round-trip, authentication живого аудита при старте,
 ready=200 и SIGTERM exit=0, только fixed logs без secret material. Проверены
 30 Markdown-файлов/274 ссылки/якоря, JSON/нумерация и `git diff --check`.
+
+## 17. Внутренний AI lifecycle, usage и audit settlement
+
+29.11.2026 добавлен `ApplyAiFacts`: отдельная trusted identity, strict technical
+evidence CONNECTED/END_UNCONFIRMED/ENDED, Date snapshots, нормализация проверенных
+AI-seconds в целые минуты через `access`. Exact seconds/start/end не сохраняются.
+Структурная проверка не доказывает provider authenticity: entry point внутренний,
+не зарегистрирован в HTTP/main, не заменяет resolver/admission/metadata-only adapter.
+
+Pg lifecycle repository после общего tenant advisory/row-lock order и свежего DB
+time одним commit фиксирует session, однократный usage, свой call gate, live audit
+и recorded flags/alerts. Committed crypto permit передаётся до locks; нет HTTP/
+budget SQL внутри транзакции. Pg audit repository аутентифицирует только живую
+encrypted projection, применяет revision-CAS/новый nonce при изменении; no-op не
+rewrap. Expired detach/delete не decrypt, DETACHED не возвращается в LINKED.
+Auth/SQL/crypto failure откатывает весь settlement, не подменяется unknown/expiry.
+
+Unknown end удерживает capacity. Known end/unknown seconds оставляет ENDED/PENDING
+и один безопасный usage signal в исходном TTL, освобождает только свой gate:
+будущий admission всё равно обязан запретить новый AI при незавершённом учёте.
+Финальный coarse conflict не корректирует установленные минуты/часы. Отсутствующие/
+expired/erased/rejected session не upsert; нет сброса booking recovery/usage recovery,
+паузы/пилотных дат и продления source TTL.
+
+Пройдены **179 unit/HTTP/architecture tests + 79 isolated PostgreSQL tests** вместе
+с регрессией startup/retention. Два отдельных worker-процесса действительно ждут
+tenant lock, получают APPLIED/REPLAY, создают один audit и одно списание 39+3=42.
+Проверены out-of-order/zero/unknown/conflicts, live tamper/expiry/detach, смена writer
+при mutation, rollback, nonce collision с максимумом трёх attempts, BEGIN failure
+с discard checkout и потерянный ответ после реального COMMIT. Последний не вызывает
+автоповтор; следующий replay видит 42, а не 45. Raw driver/crypto cause не выдаётся.
+
+Технические operation states для проверки audit outcome вносятся fixtures;
+это не реализация атомарного Calendar/Relay completion и не A-/V-приёмка целиком.
+Нет admission, Admin business endpoints/reader, standalone persisted rotation,
+полного operation workflow, Telegram dispatch или surviving external mock provider.
+Схема/миграция/зависимости не менялись; production и реальные провайдеры запрещены.
+Изменения остаются без нового коммита; push не выполнялся.
+
+Дополнительно пройдены typecheck/build, db:check, полный npm audit (0 известных
+vulnerabilities), проверка Markdown/относительных ссылок/якорей/JSON/D-/A-нумерации
+и `git diff --check`. Compiled `dist` use case/repository/codec/keyring/budget
+прошли smoke на новой private PostgreSQL: CONNECTED → ENDED/PENDING → поздние
+61 секунды → 2 минуты → REPLAY, authenticated SQL audit и однократный баланс 41.

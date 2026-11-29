@@ -80,6 +80,35 @@ slot/relay/cursor generations нельзя безопасно удалять п�
 
 ## 3. Контракты внешних портов
 
+Локальная привязка lifecycle-транзакции (продолжение R-01/R-06): внутренний
+`ApplyAiFacts` принимает **отдельную доверенную identity** и strict technical
+evidence `CONNECTED(startedAt)`, `END_UNCONFIRMED` после metadata-only сверки либо
+`ENDED(presence,startedAt?,endedAt?,aiSeconds?)`. Для CONNECTED presence начало
+обязательно, UNKNOWN/NOT_CONNECTED не принимают произвольные секунды. Это не
+новый Provider/Tools endpoint и не разрешение доверять JSON модели/подписи без
+проверки AI-участка. Числа AI-seconds и точные границы остаются только в памяти;
+достоверность/согласованность/финальность даёт будущий adapter V-02/V-03. Разница
+границ не подставляется вместо неизвестной длительности.
+
+Координатор получает уже committed EncryptionPermit (достаточный для максимум
+трёх локальных crypto attempts), до tenant locks; после всех R-06 locks использует
+свежее DB time. Missing/expired/erased/rejected session не upsert/не активируется.
+Финал обновляет SETTLED/агрегат/свой call gate/живой audit/revision-CAS и нужные
+recorded flags/technical alerts **одним commit**, без Calendar/SMS/Telegram HTTP.
+Конфликт сравнимой coarse projection не корректирует баланс/часы, а записывает
+один безопасный usage signal в исходном окне. Реальный replay не encrypt заново.
+Unknown конец держит вместимость; known end/unknown seconds освобождает только
+свой gate, но оставляет ENDED/PENDING и запрет нового допуска R-01.
+
+Expired audit требует detach до DELETE без decrypt, DETACHED не возвращается к
+LINKED, новая строка разрешена только при первом CONNECTED/NONE и живом expiry.
+Исчезнувший LINKED audit — ошибка, не upsert. Nonce UNIQUE collision откатывает
+всю транзакцию и повторяет только локальную фиксацию, максимум 3 attempts с
+новым nonce/без refund; другие SQL/commit ошибки не повторяются вслепую. Gate
+Calendar/операции, конфигурация, paused/пилотные даты и source TTL не сбрасываются.
+Два worker-процесса должны подтвердить однократное списание; это ещё не admission,
+верификация webhook, полный booking/Relay workflow или A-/V-приёмка.
+
 Все результаты ниже — tagged unions с фиксированными кодами, не provider payload. Ошибка разбора, обрыв соединения или необъяснимый ответ после возможного внешнего изменения консервативно означает неизвестный исход.
 
 | Порт/операция | Вход | Разрешённый результат |

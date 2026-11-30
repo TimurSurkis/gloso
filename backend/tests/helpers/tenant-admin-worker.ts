@@ -5,6 +5,9 @@ import { PgPilotAdministrationRepository } from '../../src/infrastructure/databa
 import { WarsawPilotCalendar } from '../../src/infrastructure/warsaw-pilot.js';
 import { CreateTenant } from '../../src/modules/tenants/application/create-tenant.js';
 import { ManagePilot } from '../../src/modules/access/application/manage-pilot.js';
+import { MutateTenant } from '../../src/modules/tenants/application/mutate-tenant.js';
+import { PgTenantMutationRepository } from '../../src/infrastructure/database/tenant-mutation-repository.js';
+import { TenantAdminError } from '../../src/modules/tenants/domain/tenant.js';
 
 let pool: Pool | undefined;
 try {
@@ -23,8 +26,13 @@ try {
     result = await useCase.execute(input.key, input.body);
   } else if (input.command === 'ACTIVATE') {
     result = await new ManagePilot(new PgPilotAdministrationRepository(pool, new WarsawPilotCalendar())).activate(input.tenantId, input.body);
+  } else if (input.command === 'PATCH') {
+    result = await new MutateTenant(new PgTenantMutationRepository(pool), {
+      verify: async (resource) => ({ status: 'VERIFIED_FOR_ASSIGNMENT', resource }),
+    }, { voice: ['local'], agent: ['local'], calendar: ['local'], sms: ['local'] }).patch(input.tenantId, input.body);
   } else throw new Error();
   process.stdout.write(`${JSON.stringify(result)}\n`);
-} catch {
-  process.stderr.write('TENANT_ADMIN_TEST_WORKER_FAILED\n'); process.exitCode = 1;
+} catch (error: unknown) {
+  if (error instanceof TenantAdminError) process.stdout.write(`${JSON.stringify({ status: 'ERROR', code: error.code, config_version: error.configVersion })}\n`);
+  else { process.stderr.write('TENANT_ADMIN_TEST_WORKER_FAILED\n'); process.exitCode = 1; }
 } finally { await pool?.end(); }

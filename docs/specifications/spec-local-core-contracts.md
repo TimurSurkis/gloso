@@ -53,6 +53,38 @@ COMMIT. Это ещё не Admin HTTP/TenantView/Config PATCH, полный R-04
 
 ## 2. Composition и границы модулей
 
+Configuration продолжение 30.11.2026: добавлены MutateTenant/Pg repository и
+PATCH/services/schedule HTTP. Body/schema нормализуются до SQL; PATCH preflight
+заканчивает короткую транзакцию до verifier, commit повторно проверяет version/
+lifecycle/resource gates и точное совпадение проверенного кандидата. Profile ref
+рассматривается как principal identity; rotation того же профиля не является
+сменой ресурса. Минимальный recovery/истечение lease/TTL не разрешает подмену.
+Смена mode/прочих нересурсных параметров не сбрасывает gates/usage/операции.
+
+Каталог заменяется атомарно: неизвестный/чужой ID не становится новой записью,
+omitted IDs отключаются, cap 200 проверяется на все stored rows, в том числе
+disabled. Расписание строго versioned/семь дней, exception даты реальны/уникальны;
+daily intervals сортируются и объединяются только без разрыва, overnight не
+добавляется. Updated config/version/admin action/TenantView projection имеют один
+commit, no-op не пишет history, unknown COMMIT не replay вслепую. Никаких новых
+provider endpoints/очередей/платных функций эти операции не добавляют.
+
+Дальнейшее продолжение 30.11.2026: create/read/activate/pause подключены к четырём
+защищённым local Admin routes. Явный `LOCAL_ADMIN_API=enabled` требует LOCAL DB/
+keys и readiness; без него health-only поведение сохранено. Строгий bounded
+`LOCAL_ADMIN_FIXTURES_JSON` содержит server profile allowlist и verdicts только
+synthetic ресурсов, не live credentials. Необъявленное получает UNKNOWN; реального
+assignment/reuse proof нет. В composition нет provider dispatch, статический
+verifier должен быть заменён stateful mock перед его появлением. [Инструкция
+ручного теста](spec-local-admin-testing.md) задаёт private PostgreSQL и curl/Postman.
+
+Transport: общий Bearer boundary, единый Admin/verified-IP limiter с bounded TTL
+map, strict UTF-8 JSON scanner (decoded duplicate keys/depth/scalars/root), route
+body budgets и output schemas. Неожиданные GET body/query, compression/MIME,
+unsupported methods/implicit HEAD не допускаются. DB read возвращает только
+проверенную TenantView после locks и до erasure, без raw ORM/crypto/call linkage.
+Это не остальные Admin/Tools routes, AI admission, полный R-04/R-05 или пилот.
+
 ### Локальная конфигурация ключей R-06
 
 Инженерная привязка для текущей реализации, без новых продуктовых функций:

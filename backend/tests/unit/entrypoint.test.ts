@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { keyringConfig } from '../helpers/keyring.js';
+import { newToken } from '../helpers/config.js';
 
 describe('real process bootstrap fails closed', () => {
   it.each([
@@ -26,6 +27,22 @@ describe('real process bootstrap fails closed', () => {
     expect(JSON.parse(result.stderr.trim())).toEqual({ module: 'bootstrap', code: expected });
     expect(result.stderr).not.toContain('PII_SENTINEL');
     expect(result.stderr).not.toContain('SERVER_STARTED');
+  });
+});
+
+describe('Admin opt-in startup guards', () => {
+  it.each([
+    { LOCAL_ADMIN_API: 'enabled' },
+    { LOCAL_ADMIN_FIXTURES_JSON: 'PII_SENTINEL' },
+  ])('rejects incomplete opt-in before listen without config echo %#', async (extra) => {
+    const result = await new Promise<{ code: string | number | null | undefined; stdout: string; stderr: string }>((done) => {
+      execFile(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
+        cwd: resolve(import.meta.dirname, '../..'), timeout: 5_000,
+        env: { PATH: process.env.PATH ?? '', NODE_ENV: 'test', PROVIDER_MODE: 'mock', ADMIN_API_TOKEN: newToken(), ...extra },
+      }, (error, stdout, stderr) => done({ code: error?.code, stdout, stderr }));
+    });
+    expect(result.code).toBe(1); expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr.trim())).toEqual({ module: 'bootstrap', code: 'CONFIGURATION_INVALID' });
   });
 });
 

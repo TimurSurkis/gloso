@@ -5,6 +5,8 @@
 периодическая очистка, внутренняя атомарная фиксация AI lifecycle/расхода/аудита
 и внутренние создание tenant/активация/пауза пилота с изолированными тестами.
 **Не работающий AI-пилот/Calendar/Relay и не production.**
+Для ручной проверки доступны семь opt-in Admin операций: create/read/PATCH,
+services/schedule replacement, activate/pause. [Запуск и curl/Postman](../docs/specifications/spec-local-admin-testing.md).
 Контракты — [карта документации](../docs/index-backend.md), задачи —
 [план](../docs/trackers/plan-backend-implementation.md).
 
@@ -116,15 +118,15 @@ npm run dev
 | --- | --- |
 | `GET /health/live` | 200 `{live:true}` |
 | `GET /health/ready` | 503 без DB/ключей; 200 только после реальных DB/schema/cleanup/key checks и запуска maintenance |
-| `/admin/*` | Отдельная Bearer auth boundary; после auth — 404, бизнес-маршрутов ещё нет |
+| `/admin/*` | Bearer auth; без opt-in 404 после auth. С LOCAL_ADMIN_API=enabled — create/read/PATCH/services/schedule/activate/pause после readiness |
 | Tools/provider callbacks | Не зарегистрированы, 404; нет фиктивных записей/SMS/допусков |
 
 Без явной DB/key configuration readiness остаётся false.
 `StartupCoordinator.prepareDatabase()` выполняет DB → schema → retention cleanup,
 после чего состояние **DATABASE_PREPARED**, не READY. Полный `initialize()` требует
 реального key/config callback; он подключён только при LOCAL_KEYRING_JSON.
-200/READY — готовность локальных зависимостей процесса, **не реализация business
-endpoints/проверенный допуск AI/готовность пилота**. DATABASE_URL не читается.
+200/READY — готовность локальных зависимостей процесса, **не полнота business
+workflows/проверенный допуск AI/готовность пилота**. DATABASE_URL не читается.
 SIGINT/SIGTERM снимают состояние
 готовности, закрывают HTTP и dedicated DB Client с ограниченным ожиданием.
 Остановка процесса не является доказательством отмены внешнего эффекта.
@@ -248,7 +250,8 @@ writer; срок verification slot/relay/cursor нельзя вывести по
 Ответы health/ошибок — no-store, без ETag/conditional 304/X-Powered-By/CORS.
 Неподдержанные методы/query/GET body отклоняются. Нет request/body/SDK/SQL logging;
 bootstrap log принимает только фиксированные module/code, не Error/context.
-DTO/parser/rate limits R-05 для будущих business endpoints **ещё не реализованы**.
+Для семи Admin операций реализованы strict JSON/DTO/выходные allowlists и
+локальные rate limits; остальные business endpoints R-05 ещё не реализованы.
 
 ### Внутренний AI lifecycle и однократное списание
 
@@ -301,9 +304,10 @@ Live replay возвращает только прежний UUID, не прим
 до verifier и повторно в завершающей транзакции.
 
 Read-only `ResourceAssignmentVerifier` вызывается вне SQL locks; UNKNOWN,
-UNAVAILABLE, несовпавшие kind/ID/profile не разрешают привязку. В runtime **нет
-реального или автоматически успешного verifier**: тестовые реализации находятся
-только в fixtures/явно test-only worker. SQL unique не доказывает безопасное
+UNAVAILABLE, несовпавшие kind/ID/profile не разрешают привязку. Реального или
+автоматически успешного verifier нет. При явном Admin opt-in можно настроить
+статические synthetic fixture verdicts, без доступа к провайдерам; необъявленное
+возвращает UNKNOWN. SQL unique не доказывает безопасное
 переиспользование ресурсов. Конкурентный create loser полностью откатывает draft/
 history и читает winner key; даже binding UNIQUE того же ключа даёт replay, не
 ложный RESOURCE_IN_USE. Иной ключ не перехватывает ресурс. COMMIT uncertainty
@@ -323,16 +327,66 @@ version даёт конфликт, нормализованный актуаль
 calendar failure откатывают mutation целиком. Общий Pool transaction helper
 всегда освобождает checkout, включая BEGIN failure; неизвестный COMMIT не retry.
 
-Эти use cases **не подключены к HTTP/main и не выполняют auth вместо транспорта**.
-Нет полного TenantView/ConfigChanges PATCH, services/schedule mutation, offboarding
-entry point, status/admission, rate limits или полного error DTO R-05. Пилот
-активируется только в private test fixtures; живой маршрут по-прежнему запрещён.
+Эти use cases подключены к HTTP/main **только при LOCAL_ADMIN_API=enabled**, явных
+локальных DB/ключах и успешной readiness. Добавлены ReadTenant/PgTenantViewRepository:
+согласованная allowlisted конфигурация/каталог, strict output schema, OFFBOARDING
+только до erase_after; stale/erased/malformed config не сериализуется как успех.
+ConfigChanges PATCH и services/schedule replacement также подключены; offboarding
+entry point, status и AI admission ещё не реализованы. Живой маршрут запрещён.
+
+`MutateTenant` валидирует strict частичный patch/полную замену каталога/расписания.
+Изменённые non-null resource candidates проходят verifier вне транзакции, после
+чего version/lifecycle/gates проверяются заново под общим lock order. Неизменённая
+привязка/no-op не требует новой verification. Смена profile ref считается сменой
+principal; ротация credentials того же профиля сюда не относится. Calendar ID/
+principal не меняется при не-IDLE booking gate/незавершённой BOOKING, voice/agent
+при call gate/незавершённом AI. Даже истёкшее окно само по себе не доказывает
+прекращения: минимальный recovery не сбрасывается. Основной режим/получатель/
+параметры/каталог/расписание могут меняться без отмены исходных внешних прав.
+
+Реальное изменение увеличивает config_version один раз с admin_action в том же
+commit; актуальный нормализованный no-op не пишет историю/updated_at. Возвращаемая
+TenantView проверяется **внутри** этой транзакции, не отдельным read после commit.
+Устаревший version/SQL/output error откатывает всё; неизвестный COMMIT не retry.
+Другие tenant/пилот/расход/gates/исходные операции/create ledger не переписываются.
+
+Каталог — максимум 200 **всех сохранённых** строк, включая disabled. id=null
+просит новый UUID; свой ID обновляется, неизвестный/чужой — одинаковый 404.
+Пропущенное отключается без DELETE, limit проверяется под tenant-lock. После
+потери ответа с id=null нужен GET и server IDs, не слепая повторная вставка с
+новой версией. Расписание требует семь дней/strict Gregorian exceptions,
+сортирует интервалы/даты, объединяет только соседние интервалы, сохраняет перерывы,
+отвергает overlap/duplicates/ночные интервалы; конец 24:00 разрешён. Это ещё не
+UTC/DST расчёт свободных слотов и не HolidayCalendar.
+
+### Ручной opt-in Admin HTTP
+
+В [.env.example](.env.example) — новые LOCAL_ADMIN_API/LOCAL_ADMIN_FIXTURES_JSON;
+[отдельная инструкция](../docs/specifications/spec-local-admin-testing.md) создаёт
+private cluster/socket, секреты в памяти/private файле вне git, явно применяет
+миграции/регистрирует audit key и показывает curl/Postman. Имеющийся `.env` и
+рабочая БД не меняются. Режим без opt-in остаётся health-only.
+
+JSON читается только для authenticated implemented route, лимиты 512 KiB/2 KiB,
+UTF-8/MIME без compression, запрет дубликатов decoded keys/непарных surrogate/
+nesting >12/non-object root, GET body/query и duplicate create headers. Ошибки —
+только фиксированные пути/коды без Zod/parser payload. Header/body/controller
+budgets 10/5/30 секунд; read timeout не отменяет уже совершённый commit. Admin
+60/min/process на единую identity обоих tokens, unauth 30/min/socket IP, bounded
+TTL map; X-Forwarded-For не доверяется. No-store/нет ETag/304/CORS/технологических
+заголовков, 405/Allow без автоматического HEAD для GET tenant.
+
+Synthetic verifier принимает лишь явно перечисленные mock profiles/тестовый номер/
+mock-agent-*/mock-calendar-*@example.invalid и fixture verdict. В composition нет
+dispatch-capable provider adapters, поэтому это не реальное assignment/reuse proof
+и не stateful mock с surviving effects; перед появлением dispatch его нужно заменить.
+Production, произвольные реальные ресурсы и скрытые тестовые полномочия запрещены.
 
 ## Структура
 
 - `src/main.ts`: composition/процесс без миграций и внешних вызовов.
 - `src/config.ts`: Zod env projection, explicit mock/loopback, запрет production.
-- `src/http/`: health transport и Admin-auth boundary.
+- `src/http/`: health, Admin auth/rate/strict transport и семь opt-in операций.
 - `src/shared/domain/`: общие доменные порты (пока Clock), без env/HTTP/SQL.
 - `src/shared/application/`: startup barrier и non-overlapping maintenance loop.
 - `src/infrastructure/`: safe log, key snapshot, AES-GCM codec и `database/` adapters.
@@ -342,7 +396,7 @@ entry point, status/admission, rate limits или полного error DTO R-05.
 - `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
 - `src/modules/calls/{domain,application}/`: monotone lifecycle и внутренний ApplyAiFacts.
 - `src/modules/access/domain/`: округление проверенных AI-seconds, без биллинга/возврата.
-- `src/modules/tenants/{domain,application}/`: настройки/полнота и внутреннее создание.
+- `src/modules/tenants/{domain,application}/`: настройки/полнота, create/read/mutate, canonical daily intervals и strict DTO.
 - `src/modules/access/application/`: внутренние activate/pause ports/use case.
 - Остальные module boundaries обозначены README; их бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
@@ -370,7 +424,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-30.11.2026: **231 unit/HTTP/architecture/toolchain tests + 98 integration tests**,
+30.11.2026: **310 unit/HTTP/architecture/toolchain tests + 119 integration tests**,
 typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
 не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
 Это не A-01–A-35/V-приёмка целиком.
@@ -408,7 +462,7 @@ tenant lock и получают APPLIED/REPLAY с одним списанием/
 на новой private PostgreSQL: CONNECTED → unknown duration → verified 61 seconds
 → 2 минуты → REPLAY, authenticated audit и итоговый баланс 41.
 
-Далее — оставшиеся tenant/access/operation repositories и use cases, Admin API,
+Далее — status/operations/audits/recovery/offboarding и остальные Admin use cases,
 admission и полный Calendar/Relay workflow с управляемыми внешними mock-провайдерами.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,
@@ -417,5 +471,22 @@ COMMIT без нового tenant/пилота. Это не полный R-04/R-
 Compiled `dist` create/pilot/Pg/calendar отдельно прошли private-DB smoke:
 создание → replay без новых настроек/verifier → pause → activate → повтор → resume,
 один tenant/пилот и четыре разрешённые admin actions, без внешних HTTP.
+Новый HTTP участок проверен реальными requests: auth/readiness, JSON/size/depth/
+encoding/query/method/timeout/rate guards, безопасные errors/output projections,
+create → GET → activate → pause/CAS/resume → restart → replay без нового tenant/
+пилота. Потеря Admin DB pool закрывает процесс; read erasure проверяется после
+ожидания tenant lock. Это не HTTP/внешняя A-/V-приёмка целиком.
+Compiled HTTP smoke и стартовая ручная инструкция отдельно проверены на новых
+private clusters: create/read/activate/pause/replay, client.env mode 600, safe logs
+и штатный SIGTERM. Проверочные процессы/временные секреты после теста удалены.
+Новый configuration участок проверен на PostgreSQL: mode/recovery preservation,
+initial resource assignment/blocked principal changes, version/gate races между
+preflight и commit, no-op/canonical schedule, service ownership/200 disabled cap,
+SQL/history/overflow rollback и lost services COMMIT без повторных UUID. Два
+worker-процесса дают один patch commit и один version conflict; HTTP PATCH/
+services/schedule возвращают валидные TenantView, без новых provider actions.
+Собранный `dist/main.js` отдельно прошёл private-DB HTTP smoke новых трёх операций,
+canonical no-op, 409 stale version/404 unknown service и SIGTERM exit=0; один
+service ID/четыре admin actions, только fixed logs. Проверочный кластер удалён.
 Нет автомиграций при старте HTTP, live credentials, внешних Calendar/SMS/AI
 запросов или развёртывания. Не запускать документарные SQL snippets на рабочей БД.

@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { TenantAdminError } from '../../tenants/domain/tenant.js';
 import { expectedVersionSchema, tenantIdSchema } from '../../tenants/application/validation.js';
+import { inputError } from '../../tenants/application/input-error.js';
 
 /** Synchronous local IANA arithmetic only. Never a provider/secret-store call. */
 export interface PilotCalendar { endAfter14Days(activatedAt: Date): Date }
@@ -22,12 +22,14 @@ export class ManagePilot {
   constructor(private readonly repository: PilotAdministrationRepository) {}
   activate(id: unknown, body: unknown): Promise<PilotActivation> {
     const tenant = tenantIdSchema.safeParse(id); const input = expected.safeParse(body);
-    if (!tenant.success || !input.success) throw new TenantAdminError('INVALID_REQUEST');
+    if (!tenant.success) throw inputError(tenant.error.issues, 'id');
+    if (!input.success) throw inputError(input.error.issues);
     return this.repository.activate(tenant.data, input.data.expected_config_version);
   }
   setPaused(id: unknown, body: unknown): Promise<AdmissionUpdate> {
     const tenant = tenantIdSchema.safeParse(id); const input = pause.safeParse(body);
-    if (!tenant.success || !input.success) throw new TenantAdminError('INVALID_REQUEST');
+    if (!tenant.success) throw inputError(tenant.error.issues, 'id');
+    if (!input.success) throw inputError(input.error.issues);
     return this.repository.setPaused(tenant.data, input.data.expected_config_version, input.data.paused);
   }
 }

@@ -1,5 +1,5 @@
 import { ConfigurationError, readConfig } from './config.js';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { createSafeLog } from './infrastructure/safe-log.js';
 import { createApp } from './http/app.js';
 import { createHttpServer } from './http/server.js';
@@ -11,6 +11,17 @@ import { verifyKeyConfiguration } from './infrastructure/database/verify-keys.js
 import { cleanupExpiredData } from './infrastructure/database/retention.js';
 import { AuditError } from './modules/audit/domain/audit.js';
 import { MaintenanceLoop } from './shared/application/maintenance.js';
+import { readLocalAdminFixtures, LocalFixtureAssignmentVerifier } from './infrastructure/local-admin.js';
+import { CreateTenant } from './modules/tenants/application/create-tenant.js';
+import { ReadTenant } from './modules/tenants/application/tenant-view.js';
+import { ManagePilot } from './modules/access/application/manage-pilot.js';
+import { PgTenantCreationRepository } from './infrastructure/database/tenant-creation-repository.js';
+import { PgTenantViewRepository } from './infrastructure/database/tenant-view-repository.js';
+import { PgPilotAdministrationRepository } from './infrastructure/database/pilot-administration-repository.js';
+import { WarsawPilotCalendar } from './infrastructure/warsaw-pilot.js';
+import type { AdminActions } from './http/admin-routes.js';
+import { MutateTenant } from './modules/tenants/application/mutate-tenant.js';
+import { PgTenantMutationRepository } from './infrastructure/database/tenant-mutation-repository.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -19,16 +30,32 @@ try {
   const databaseConfig = readLocalDatabaseConfig(process.env);
   const keys = readLocalKeyring(process.env, config.adminTokens);
   if (keys !== undefined && databaseConfig === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
+  const fixtures = readLocalAdminFixtures(process.env, config, keys !== undefined && databaseConfig !== undefined);
   // Dedicated process only: pg otherwise consults PG* for omitted/falsy fields.
   if (databaseConfig !== undefined) {
     for (const key of Object.keys(process.env)) if (key.startsWith('PG')) delete process.env[key];
   }
   const database = databaseConfig === undefined ? undefined : new Client(databaseConfig);
+  const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
+    : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
+  let admin: AdminActions | undefined;
+  if (adminPool !== undefined && fixtures !== undefined) {
+    const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
+    const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
+    const mutate = new MutateTenant(new PgTenantMutationRepository(adminPool), verifier, fixtures.profiles);
+    const read = new ReadTenant(new PgTenantViewRepository(adminPool));
+    const pilot = new ManagePilot(new PgPilotAdministrationRepository(adminPool, new WarsawPilotCalendar()));
+    admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
+      activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
+      patch: (id, body) => mutate.patch(id, body), replaceServices: (id, body) => mutate.replaceServices(id, body),
+      replaceSchedule: (id, body) => mutate.replaceSchedule(id, body) };
+  }
   const startup = new StartupCoordinator();
   const server = createHttpServer(createApp({
     config,
     isReady: () => startup.isReady(),
     reportInternalError: () => log('INTERNAL_ERROR'),
+    ...(admin === undefined ? {} : { admin }),
   }));
   // DB/key preparation is real and opt-in; missing keys leave readiness false.
   // Ordinary DATABASE_URL is never read. Migrations are never run at startup.
@@ -45,7 +72,9 @@ try {
       server.closeAllConnections();
     }, 5_000);
     deadline.unref();
-    const closingDatabase = database?.end().catch(() => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; });
+    const closingDatabase = Promise.allSettled([database?.end(), adminPool?.end()]).then((results) => {
+      if (results.some((result) => result.status === 'rejected')) { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; }
+    });
     server.close(() => {
       void Promise.resolve(closingDatabase).finally(() => {
         clearTimeout(deadline);
@@ -60,6 +89,7 @@ try {
   });
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  adminPool?.on('error', () => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; stop(); });
   if (database !== undefined) {
     database.on('error', () => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; stop(); });
     const checks = databaseStartupChecks(database);

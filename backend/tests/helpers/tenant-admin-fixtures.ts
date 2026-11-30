@@ -8,6 +8,8 @@ import { PgPilotAdministrationRepository } from '../../src/infrastructure/databa
 import { runMigrations } from '../../src/infrastructure/database/migrations.js';
 import { withTemporaryPostgres } from './temporary-postgres.js';
 import type { TemporaryDatabase } from './temporary-postgres.js';
+import { MutateTenant } from '../../src/modules/tenants/application/mutate-tenant.js';
+import { PgTenantMutationRepository } from '../../src/infrastructure/database/tenant-mutation-repository.js';
 
 export const testProfiles = { voice: ['local'], agent: ['local'], calendar: ['local'], sms: ['local'] };
 export const partialTenant = { display_name: 'Fixture workshop', mode: 'RELAY' };
@@ -20,7 +22,8 @@ async function tenantFixture(fixture: TemporaryDatabase) {
   const verifier: ResourceAssignmentVerifier = { verify: async (resource) => ({ status: 'VERIFIED_FOR_ASSIGNMENT', resource }) };
   const create = new CreateTenant(repository, verifier, testProfiles);
   const manage = new ManagePilot(new PgPilotAdministrationRepository(fixture.createPool(), new WarsawPilotCalendar()));
-  return { fixture, client, pool, repository, verifier, create, manage,
+  const mutate = new MutateTenant(new PgTenantMutationRepository(fixture.createPool()), verifier, testProfiles);
+  return { fixture, client, pool, repository, verifier, create, manage, mutate,
     async key(offsetSeconds = 0) {
       const seconds = (await client.query<{ seconds: string }>('SELECT floor(extract(epoch FROM clock_timestamp()))::text AS seconds')).rows[0]!.seconds;
       return `${BigInt(seconds) + BigInt(offsetSeconds)}:${randomUUID()}`;

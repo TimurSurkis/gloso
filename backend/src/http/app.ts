@@ -3,11 +3,15 @@ import type { ErrorRequestHandler } from 'express';
 import { assertLocalRuntime } from '../config.js';
 import type { RuntimeConfig } from '../config.js';
 import { authenticateAdmin } from './admin-auth.js';
+import { adminRoutes } from './admin-routes.js';
+import type { AdminActions } from './admin-routes.js';
+import { AdminRateLimits } from './admin-transport.js';
 
 export interface AppDependencies {
   readonly config: RuntimeConfig;
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
+  readonly admin?: AdminActions;
 }
 
 export function createApp(dependencies: AppDependencies): express.Express {
@@ -16,6 +20,10 @@ export function createApp(dependencies: AppDependencies): express.Express {
   app.disable('x-powered-by');
   app.disable('etag');
   app.set('trust proxy', false);
+  app.set('case sensitive routing', true);
+  app.set('strict routing', true);
+  app.set('query parser', false);
+  const limits = new AdminRateLimits();
 
   app.use((request, response, next) => {
     // Express can otherwise turn a GET response into 304 for If-None-Match: *
@@ -23,6 +31,7 @@ export function createApp(dependencies: AppDependencies): express.Express {
     delete request.headers['if-none-match'];
     delete request.headers['if-modified-since'];
     response.set('Cache-Control', 'no-store');
+    request.on('error', () => { /* No raw stream error may escape after an early response. */ });
     next();
   });
 
@@ -49,23 +58,30 @@ export function createApp(dependencies: AppDependencies): express.Express {
     }
   });
 
-  // Boundary only: business routes do not exist yet. No mock success responses.
+  // Shared Admin identity across both rotation tokens, never forwarded IPs.
   app.use('/admin', (request, response, next) => {
     const authorizationCount = request.rawHeaders.filter((value, index) =>
       index % 2 === 0 && value.toLowerCase() === 'authorization').length;
-    if (authorizationCount !== 1
-      || !authenticateAdmin(request.headers.authorization, dependencies.config.adminTokens)) {
-      response.status(401).json({ code: 'UNAUTHORIZED' });
+    const authenticated = authorizationCount === 1 && authenticateAdmin(request.headers.authorization, dependencies.config.adminTokens);
+    const retry = limits.take(authenticated, request.socket.remoteAddress ?? 'unknown');
+    if (retry !== null) { response.set('Retry-After', String(retry)).set('Connection', 'close').status(429).json({ code: 'RATE_LIMITED' }); return; }
+    if (!authenticated) {
+      response.set('Connection', 'close').status(401).json({ code: 'UNAUTHORIZED' });
       return;
     }
     next();
   });
 
-  // No generic body parser: neither health nor an unimplemented route processes PII.
+  if (dependencies.admin !== undefined) app.use('/admin', adminRoutes(dependencies.admin, dependencies.isReady, dependencies.reportInternalError));
+
+  // No generic parser: only an authenticated, implemented route reads a body.
   app.use((_request, response) => {
     response.status(404).json({ code: 'NOT_FOUND' });
   });
-  const onError: ErrorRequestHandler = (_error, _request, response, _next) => {
+  const onError: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
+    if (error instanceof URIError) {
+      response.status(400).json({ code: 'INVALID_REQUEST', invalid_fields: [{ field: 'id', code: 'INVALID_FORMAT' }] }); return;
+    }
     dependencies.reportInternalError();
     if (response.headersSent) {
       response.destroy();

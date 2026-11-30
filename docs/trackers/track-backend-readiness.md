@@ -4,6 +4,9 @@
 
 ## 1. Вывод и границы проверки
 
+Актуальное продолжение реализации — раздел 20: семь opt-in локальных Admin
+операций доступны для ручного тестирования, не для live-пилота.
+
 Объём первого релиза определён достаточно, чтобы не продолжать общее продуктовое интервью. Однако прежние спецификации описывают ряд критических механизмов только на уровне принципов. Наличие сценария в A-01–A-35 не заменяет контракт его реализации.
 
 Исходное ревью охватило семь актуальных спецификаций, обзор, реестр решений, план, трекеры и README; затем добавлены инженерный базис и контракт R-01/R-02. Исторические `spec-legacy-*` не использовались. **На момент исходного ревью** backend был пуст, зависимости/приложение не устанавливались и не запускались; начало каркаса описано отдельно в разделе 13. Проверка документированного SQL-фрагмента — раздел 7. Юридические HTML и промпты не изменялись. Публичная документация читалась без обращения к аккаунтам, реальным звонкам, SMS или календарям.
@@ -353,3 +356,123 @@ Compiled dist create/pilot/Pg/calendar отдельно прошли smoke на 
 PostgreSQL: create → changed-body replay без verifier → pause → activate →
 stale-version ALREADY_ACTIVATED → resume; один tenant/пилот, четыре разрешённые
 admin actions, расход 0. Логи smoke содержат только фиксированный success-код.
+
+## 19. Локальный Admin HTTP для ручного тестирования
+
+30.11.2026 CreateTenant/ReadTenant/ManagePilot подключены к четырём маршрутам
+create/read/activate/pause только при `LOCAL_ADMIN_API=enabled`. Opt-in требует
+явные LOCAL_DATABASE_URL/CONFIRM и LOCAL_KEYRING_JSON; до настоящей DB/schema/
+cleanup/key readiness мутации недоступны. Без opt-in прежний auth/health-only
+режим остаётся. Production отклоняется до конструирования mock adapters/HTTP routes.
+
+Статический synthetic fixture verifier принимает только явно перечисленные
+mock profiles, фиксированный тестовый номер, mock-agent-* и mock-calendar-* на
+example.invalid. Необъявленное/неподходящее — UNKNOWN, UNKNOWN/UNAVAILABLE не дают
+draft/привязку. Реальных credentials/provider HTTP нет. В этой composition нет
+dispatch-capable adapters/отложенных внешних эффектов, но это **не реальное
+assignment/reuse proof и не stateful mock**. Перед появлением dispatch нужен
+mock control plane с историей/неизвестными исходами, переживающий рестарт backend.
+
+Transport: timing-safe Admin boundary, один rate bucket для identity обоих
+rotation tokens (60/min/process), unauth 30/min/socket IP с TTL/cap, без доверия
+X-Forwarded-For. Только route-owned body reader, 512 KiB/2 KiB и read budget 5s,
+10s headers/30s controller; MIME/UTF-8 без compression, decoded duplicate keys/
+depth >12/unpaired surrogate/non-object root запрещены до use case. Нет generic
+body/SQL/request logging. Unknown fields дают только фиксированный $/UNKNOWN_FIELDS;
+parser/Zod/driver errors/значения не эхоятся. 405/Allow без implicit HEAD, GET body/
+query и duplicate create headers запрещены, no-store/нет ETag/304/CORS.
+
+ReadTenant получает согласованную explicit TenantView/catalog projection под
+общим tenant lock, валидирует output и повторно проверяет erasure по DB time.
+OFFBOARDING читается лишь до срока; erased/malformed config не становится пустой
+или фиктивно успешной. Нет ledger/usage/crypto/call/operation linkage в ответе.
+Мутации возвращают только allowlisted R-05 DTO; config CAS не использует If-Match.
+
+Пройдены **285 unit/HTTP/architecture tests + 103 isolated integration tests**:
+полная прежняя регрессия, transport/timeout/rate protections, реальные HTTP
+create → GET → activate → pause/conflict/resume → restart → replay, один tenant/
+пилот/разрешённая history. Read erasure пересекается во время ожидания lock; потеря
+Admin Pool DB закрывает процесс. Логи содержат только fixed module/code, без
+секретов/PII. Реальные провайдеры, полный R-04/R-05 и A-/V-приёмка не заявляются.
+
+[Ручная инструкция](../specifications/spec-local-admin-testing.md) создаёт отдельный
+private PostgreSQL socket/cluster, секреты вне git с private permissions, явно
+запускает миграции/key registration и показывает curl/Postman. Имеющийся `.env`/
+рабочая БД не меняются. Схема/миграции/зависимости прежние. Нет PATCH/catalog/
+schedule/status/audits/recovery/Tools/provider callbacks/AI admission или живых
+Calendar/SMS/Telegram. Изменения остаются без нового коммита/push; юридические
+HTML/промпты и посторонние пользовательские изменения не редактировались.
+
+Дополнительно прошли typecheck/build, db:check, полный npm audit (0 известных
+vulnerabilities), Markdown/JSON/31 файл/286 ссылок и D-/A-нумерация; shell-блоки
+ручной инструкции прошли bash syntax check. Compiled `dist/main.js` отдельно
+прошёл HTTP smoke create/read/activate/pause/replay/SIGTERM с private PostgreSQL.
+Исполнена и сама стартовая инструкция: новый gloso_manual cluster/socket,
+генерация private client.env (проверен режим 600), явные миграция/key registration,
+build и HTTP create/activate без утечки token/response в логи. Проверочные процессы
+остановлены, их временные кластеры/секреты удалены. `git diff --check -- backend docs`
+проходит; замечания общей проверки относятся к прежним пользовательским изменениям
+landing_page_v2.html, они не исправлялись и не включены в backend scope.
+
+## 20. Настройки, каталог и расписание через Admin API
+
+30.11.2026 добавлены PATCH tenant/PUT services/PUT schedule поверх прежнего
+opt-in transport: всего семь Admin операций. Старые uncommitted изменения
+сохранены; рабочая БД, настоящие провайдеры, юридические HTML/промпты и сторонний
+landing_page_v2.html не затрагивались. Новые endpoints billing/OTP/старых визитов/
+каскадного удаления не добавлены; схема/миграции/зависимости прежние.
+
+MutateTenant разбирает strict DTO, нормализует только переданные patch поля.
+Для ресурса preflight завершает короткую транзакцию до read-only verifier;
+неизменённая привязка/no-op не требует новой verification. Новый non-null
+candidate должен точно совпасть по kind/ID/profile; UNKNOWN/UNAVAILABLE/mismatch
+не сохраняют даже несвязанные поля. В commit-транзакции повторяются lifecycle/
+expected_config_version и актуальные gates/незавершённые call/BOOKING, включая
+неизвестное состояние с истёкшим окном: TTL не является доказательством конца.
+Profile ref рассматривается как principal identity; обычная rotation того же
+профиля не подменяет её. Calendar/principal нельзя сменить/отвязать при booking
+не-IDLE/незавершённой BOOKING; voice/agent — при call gate/незавершённом AI.
+Mode/остальные нересурсные параметры меняются без сброса recovery/старых прав.
+
+ServiceWrite id=null создаёт server UUID, ненулевой обновляет только свой ID;
+неизвестный/чужой одинаково SERVICE_NOT_FOUND. Пропущенные услуги отключаются,
+не удаляются/не освобождают ID. Максимум 200 проверяется на **все stored rows**,
+включая disabled, под tenant-lock; не только на длину запроса. Duplicate IDs
+отклоняются до SQL. После потерянного PUT-ответа клиент делает GET/server-ID
+сопоставление, не пересылает null с новым version вслепую.
+
+Schedule replacement требует все семь ISO-дней/все параметры, strict version 1,
+действительные уникальные Gregorian dates 0001–9999. Массивы/поля ограничены,
+интервалы/даты сортируются, только соседние интервалы объединяются. Реальный
+перерыв сохраняется, overlap/дубликаты/overnight отвергаются, 24:00 конца
+разрешено. Это конфигурация, не DST/UTC расчёт свободных слотов/праздников.
+
+Config/version/updated_at/catalog/schedule/admin_action и проверенная TenantView
+имеют один commit. Нормализованный актуальный no-op не меняет version/updated_at/
+history; stale version даёт конфликт. Неизвестный COMMIT не повторяется; ошибка
+SQL/history/overflow/output validation откатывает всё. Другие tenant, usage/
+pilot dates/gates/create ledger/исходные операции не переписываются.
+
+Пройдены **310 unit/HTTP/architecture + 119 isolated PostgreSQL integration tests**.
+Новая регрессия включает no-op/normalization, mode/recovery preservation,
+initial assignment/activation partial config, blocked principal changes,
+version/gate изменение между verifier и commit, unknown/foreign service IDs,
+200 disabled cap, breaks/24:00/canonical schedule, SQL/history/version-overflow
+rollback и lost services COMMIT без новых UUID при stale retry. Два отдельных
+worker-процесса с одним version дают один commit/один conflict. Реальный HTTP
+возвращает allowlisted TenantView; методы/размеры/auth/readiness/rate guards
+сохранены. Это не полный R-04/R-05, A-/V-план и не provider fencing.
+
+Далее — status/operation/audit/recovery projections и оставшиеся Admin use cases,
+offboarding operator entry point, затем AI admission и полный Calendar/Relay
+workflow с stateful external mocks. Ручной повтор теста владельцем не требуется
+для продолжения локальной разработки; автоматическая/compiled проверка не
+заменяет будущие реальные контрактные/сквозные испытания до живого пилота.
+
+Финальная проверка: typecheck/build, полный npm audit (0 известных vulnerabilities),
+db:check и `git diff --check -- backend docs` проходят. Проверены 31 Markdown-файл,
+286 относительных ссылок/якорей, JSON/D-/A-нумерация и bash syntax ручных примеров.
+Compiled `dist/main.js` отдельно прошёл private-DB HTTP smoke: create → PATCH →
+services → schedule/canonical no-op → stale version/unknown service → SIGTERM.
+Результат: один service ID, четыре admin actions, без внешних эффектов/секретов
+в логах. Проверочные процессы/кластеры удалены; изменения остаются незакоммиченными.

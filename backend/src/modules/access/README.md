@@ -8,5 +8,6 @@
 идемпотентный повтор и version-CAS паузу/resume с atomic admin_actions. Локальный
 WarsawPilotCalendar применяет D-076 (spring gap вперёд, later fold), не время визита.
 Активация не меняет config_version; повтор не сбрасывает даты/минуты/recovery.
-Admission, status и HTTP/auth binding ещё не реализованы; живой AI-пилот не включён.
+Activate/pause подключены к opt-in защищённым локальным Admin routes после readiness.
+AI admission и status ещё не реализованы; живой AI-пилот не включён.
 Billing, продление/возврат минут не входят в первый релиз.

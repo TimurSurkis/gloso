@@ -10,6 +10,10 @@
 
 30.11.2026 добавлены внутренние создание tenant с create-key ledger/resource verifier port и администрирование пилота (активация/DST/пауза). Они проверены на private PostgreSQL, но не подключены к HTTP/main. Нет готового Admin API/допуска AI или реального verifier; полный R-04/R-05 остаётся в реализации.
 
+Продолжение 30.11.2026: create/read/activate/pause подключены к **четырём opt-in локальным Admin routes** с auth/readiness/strict transport/output/rate guards. Доступна [ручная проверка curl/Postman](specifications/spec-local-admin-testing.md) на отдельной private БД с synthetic resources. Остальные Admin routes/AI admission и реальные провайдеры не подключены; полный R-04/R-05 ещё не завершён.
+
+Следующий участок 30.11.2026: добавлены PATCH настроек и PUT каталога/расписания — всего **семь Admin операций**. Version-CAS, повторные principal/gate guards, атомарная history/no-op, сохранение service IDs и daily breaks проверены; status/audits/recovery/offboarding entry point, AI admission и Calendar/Relay workflow остаются открыты.
+
 - **Согласовано** — решения владельца D-001–D-080 из [реестра решений](concepts/decision-backend.md). D-003 заменено; D-019 обновлено (любой валидный E.164 с дефолтом +48); D-020 в части провайдеров заменено D-069 (Twilio вместо Zadarma/SMSAPI); D-004/D-005 относятся только к будущему расширению. D-076 уточняет окончание пилота при переводе часов; D-077 откладывает визиты через полночь, сохраняя точку расширения архитектуры; D-078 запрещает выполнение неполного обращения и требует явного списка недостающих полей для ассистента; D-079 определяет поведение при потере завершения звонка и неизвестной AI-длительности; D-080 выбирает Twilio источником времени только AI-участка, без ожидания и сообщений телефонии до AI.
 - **Проект** — техническое предложение в спецификациях. Схемы таблиц, маршруты, алгоритмы и инженерные значения по умолчанию ещё подлежат проверке согласованности и ревью.
 - **Блокер пилота** — возможность внешнего сервиса или эксплуатационная гарантия, которую нельзя считать подтверждённой до проверки. См. [трекер проверок](trackers/track-backend-validation.md).
@@ -28,6 +32,7 @@
 | [Данные и ретенция](specifications/spec-data-and-retention.md)                  | Категории данных, проект таблиц, удаление                                   |
 | [Звонки, пилот и уведомления](specifications/spec-calls-pilot-notifications.md) | Допуск, расход, SMS и Telegram                                              |
 | [HTTP API](specifications/spec-http-api.md)                                     | Контракт R-05: все Admin/Tools DTO, ошибки, причины Relay, replay и пагинация; [JSON Schema](specifications/spec-http-dto.schema.json) |
+| [Ручной локальный Admin тест](specifications/spec-local-admin-testing.md)       | Private PostgreSQL/секреты, opt-in create/read/activate/pause, curl/Postman; не live-пилот |
 | [Безопасность и эксплуатация](specifications/spec-security-and-operations.md)   | Доступ, секреты, окружения, восстановление                                  |
 | [Инженерный базис локального ядра](specifications/spec-local-core-contracts.md) | Предложенные версии, контракты портов, валидация и тестовые гарантии; не закрывает оставшиеся проектные задачи |
 | [Состояния звонка и операции](specifications/spec-call-operation-state.md)    | Контракт R-01/R-02: допуск, однократный учёт, защита Calendar/Relay, ограничения PostgreSQL и очистка; SQL-фрагмент проверен отдельно |

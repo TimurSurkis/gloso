@@ -1,6 +1,7 @@
 export type TenantAdminCode = 'INVALID_REQUEST' | 'IDEMPOTENCY_KEY_REQUIRED' | 'IDEMPOTENCY_WINDOW_EXPIRED'
   | 'IDEMPOTENCY_KEY_CONSUMED' | 'TENANT_NOT_FOUND' | 'TENANT_NOT_SERVICEABLE' | 'CONFIG_VERSION_CONFLICT'
-  | 'CONFIGURATION_INCOMPLETE' | 'RESOURCE_NOT_VERIFIED' | 'RESOURCE_IN_USE' | 'DEPENDENCY_UNAVAILABLE';
+  | 'CONFIGURATION_INCOMPLETE' | 'RESOURCE_NOT_VERIFIED' | 'RESOURCE_IN_USE' | 'RESOURCE_CHANGE_BLOCKED'
+  | 'SERVICE_NOT_FOUND' | 'DEPENDENCY_UNAVAILABLE';
 
 export class TenantAdminError extends Error {
   constructor(readonly code: TenantAdminCode, readonly configVersion?: string) {
@@ -27,6 +28,20 @@ export interface TenantSettings {
   readonly smsProfileRef: string | null;
   readonly maxAiSeconds: number;
   readonly allowedContactCountries: readonly string[] | null;
+}
+
+export type TenantChanges = Partial<TenantSettings>;
+
+export function changedAssignments(previous: TenantSettings, next: TenantSettings): ResourceCandidate[] {
+  return assignmentCandidates(next).filter((candidate) => {
+    const old = assignmentCandidates(previous).find((value) => value.kind === candidate.kind);
+    return old === undefined || old.id !== candidate.id || old.profile !== candidate.profile;
+  });
+}
+export function resourceChanged(previous: TenantSettings, next: TenantSettings, kind: ResourceCandidate['kind']): boolean {
+  const keys = kind === 'VOICE' ? ['voicePhone', 'voiceProfileRef'] as const
+    : kind === 'AGENT' ? ['agentRef', 'agentProfileRef'] as const : ['calendarRef', 'calendarProfileRef'] as const;
+  return keys.some((key) => previous[key] !== next[key]);
 }
 
 export function assignmentCandidates(settings: TenantSettings): ResourceCandidate[] {

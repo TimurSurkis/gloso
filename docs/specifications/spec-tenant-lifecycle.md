@@ -6,9 +6,13 @@
 
 Реализация 30.11.2026: [backend](../../backend/README.md) содержит strict create
 settings parser, атомарное создание нового UUID/default state/create ledger и
-внутренние activate/pause use cases. Это не весь R-04: Config PATCH/read, каталог/
-расписание, offboarding entry point, реальный assignment verifier и HTTP пока
-не реализованы. Фикстуры явно подставляют тестовые ресурсы; пилот не готов к AI.
+activate/pause, ReadTenant/view schema и PATCH/services/schedule replacement.
+Семь локальных Admin операций доступны
+при явном opt-in: [ручная проверка](spec-local-admin-testing.md). Это не весь R-04:
+offboarding entry point и реальный assignment verifier не реализованы.
+Version/principal/gate guards и атомарная history проверены на PostgreSQL,
+но это ещё не полный workflow R-03/внешний dispatch. Synthetic fixtures не подключают провайдеры;
+пилот не готов к AI.
 
 ## 1. UUID-якорь отдельно от конфигурации
 

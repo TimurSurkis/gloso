@@ -1,8 +1,9 @@
 import { DateTime } from 'luxon';
 import { HolidayCoverageUnavailable } from '../domain/holiday-calendar.js';
 import type { HolidayCalendar } from '../domain/holiday-calendar.js';
+import { SCHEDULING_TIMEZONE } from '../domain/schedule.js';
 
-export const SCHEDULING_TIMEZONE = 'Europe/Warsaw';
+export { SCHEDULING_TIMEZONE };
 
 export interface HolidayCoverageInput {
   /** Instant whose Europe/Warsaw local date is `today`; fresh check time. */

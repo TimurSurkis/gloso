@@ -9,6 +9,7 @@ import { TenantAdminError } from '../modules/tenants/domain/tenant.js';
 import { TenantInputError } from '../modules/tenants/application/input-error.js';
 import { readAdminJson, readAdminListQuery, rejectAdminQuery, TransportError } from './admin-transport.js';
 import { auditPageSchema, operationPageSchema } from '../shared/application/admin-records.js';
+import { tenantStatusSchema } from '../modules/access/application/tenant-status.js';
 
 export interface AdminActions {
   create(header: unknown, body: unknown): Promise<TenantCreated>;
@@ -20,6 +21,7 @@ export interface AdminActions {
   replaceSchedule(id: unknown, body: unknown): Promise<unknown>;
   operations(id: unknown, query: unknown): Promise<unknown>;
   audits(id: unknown, query: unknown): Promise<unknown>;
+  status(id: unknown): Promise<unknown>;
 }
 const createdSchema = z.object({ status: z.enum(['CREATED', 'CREATE_REPLAY']), tenant_id: tenantIdSchema }).strict();
 const pauseSchema = z.object({ tenant_id: tenantIdSchema, config_version: expectedVersionSchema, paused: z.boolean() }).strict();
@@ -87,6 +89,8 @@ export function adminRoutes(actions: AdminActions, isReady: () => boolean, repor
     const result = await actions.create(request.headers['idempotency-key'], body);
     return { status: result.status === 'CREATED' ? 201 : 200, body: output(createdSchema, { status: result.status, tenant_id: result.tenantId }) };
   });
+  route('/tenants/:id/status', 'GET', null, async (request) => ({ status: 200,
+    body: output(tenantStatusSchema, await actions.status(request.params['id'])) }));
   route('/tenants/:id', ['GET', 'PATCH'], 512 * 1024, async (request, body) => ({ status: 200,
     body: output(tenantViewSchema, request.method === 'GET' ? await actions.read(request.params['id']) : await actions.patch(request.params['id'], body)) }));
   route('/tenants/:id/services', 'PUT', 512 * 1024, async (request, body) => ({ status: 200,

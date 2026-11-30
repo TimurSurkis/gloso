@@ -97,7 +97,8 @@ describe('actual opt-in HTTP process, never real providers', () => {
         expect((await pause('0', false)).status).toBe(409);
         expect(await (await activate('0')).json()).toMatchObject({ status: 'ALREADY_ACTIVATED', config_version: '1' });
         expect(await (await pause('1', false)).json()).toMatchObject({ config_version: '2', paused: false });
-        expect((await fetch(`${app.url}/admin/tenants/${tenant.tenant_id}/status`, { headers: app.headers })).status).toBe(404);
+        // status is connected; no dispatch-capable adapter in mock composition => no fake allowed=true/snapshot, 503
+        expect((await fetch(`${app.url}/admin/tenants/${tenant.tenant_id}/status`, { headers: app.headers })).status).toBe(503);
         expect((await fetch(`${app.url}/tools/bookings`, { method: 'POST', headers: app.headers, body: '{}' })).status).toBe(404);
         expect(await app.stop()).toBe(0); app.assertSafeLogs();
         app = await adminHttpProcess(fixture, keys); await app.ready();

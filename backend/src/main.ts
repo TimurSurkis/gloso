@@ -26,6 +26,10 @@ import { ReadAdminRecords } from './shared/application/admin-records.js';
 import { PgAdminRecordsRepository } from './infrastructure/database/admin-records-repository.js';
 import { HmacAdminCursor } from './infrastructure/admin-cursor.js';
 import { AesGcmAuditCodec } from './infrastructure/audit-codec.js';
+import { ReadTenantStatus } from './modules/access/application/tenant-status.js';
+import { PgTenantStatusRepository } from './infrastructure/database/tenant-status-repository.js';
+import { NoDispatchAdapterLocalReadiness } from './infrastructure/local-readiness.js';
+import { PolishHolidayCalendar } from './infrastructure/polish-holidays.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -50,7 +54,10 @@ try {
     const read = new ReadTenant(new PgTenantViewRepository(adminPool));
     const pilot = new ManagePilot(new PgPilotAdministrationRepository(adminPool, new WarsawPilotCalendar()));
     const records = new ReadAdminRecords(new PgAdminRecordsRepository(adminPool, new AesGcmAuditCodec(keys), new HmacAdminCursor(keys)));
+    const status = new ReadTenantStatus(new PgTenantStatusRepository(adminPool),
+      new NoDispatchAdapterLocalReadiness(config), new PolishHolidayCalendar());
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
+      status: (id) => status.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
       patch: (id, body) => mutate.patch(id, body), replaceServices: (id, body) => mutate.replaceServices(id, body),
       replaceSchedule: (id, body) => mutate.replaceSchedule(id, body),

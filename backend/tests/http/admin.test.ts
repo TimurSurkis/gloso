@@ -23,7 +23,8 @@ async function listen(ready = true) {
     replaceServices: vi.fn<AdminActions['replaceServices']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }),
     replaceSchedule: vi.fn<AdminActions['replaceSchedule']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }),
     operations: vi.fn<AdminActions['operations']>(async () => ({ items: [], next_cursor: null })),
-    audits: vi.fn<AdminActions['audits']>(async () => ({ items: [], next_cursor: null })) };
+    audits: vi.fn<AdminActions['audits']>(async () => ({ items: [], next_cursor: null })),
+    status: vi.fn<AdminActions['status']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }) };
   const server = createHttpServer(createApp({ config, isReady: () => ready, reportInternalError: report, admin: actions }));
   servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); if (address === null || typeof address === 'string') throw new Error('TEST_ADDRESS');

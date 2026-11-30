@@ -1,0 +1,31 @@
+/**
+ * CallContextResolver (spec-backend-architecture §ports,
+ * spec-local-core-contracts §3). Resolves verified transport into a trusted
+ * server-side binding; NEVER trusts tenant_id/call_id/agent_id from LLM JSON.
+ * Only authenticated transport input is accepted. Failure is a safe refusal.
+ */
+
+export interface CallContext {
+  readonly tenantId: string;
+  readonly callId: string;
+  /** Opaque session binding id (never a caller phone or provider secret). */
+  readonly binding: string;
+}
+
+export interface TransportCredentials {
+  /** Authenticated transport material (headers/token), already verified syntax. */
+  readonly authorization: string | null;
+  /** Local-mock-only test header; production composition must reject it. */
+  readonly testCallId: string | null;
+}
+
+export type CallContextResolution =
+  | { readonly status: 'RESOLVED'; readonly context: CallContext }
+  | { readonly status: 'UNAUTHORIZED' }
+  | { readonly status: 'FORBIDDEN' }
+  | { readonly status: 'CALL_CONTEXT_EXPIRED' }
+  | { readonly status: 'DEPENDENCY_UNAVAILABLE' };
+
+export interface CallContextResolver {
+  resolve(transport: TransportCredentials): Promise<CallContextResolution>;
+}

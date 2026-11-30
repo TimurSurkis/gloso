@@ -25,7 +25,7 @@ interface SessionRow extends Record<string, unknown>, AuditLink {
 
 interface ConfigRow extends Record<string, unknown> {
   lifecycle: string; configVersion: string; mode: string; calendarRef: string | null;
-  calendarProfileRef: string | null; smsProfileRef: string | null;
+  calendarProfileRef: string | null; smsProfileRef: string | null; employeePhone: string | null;
 }
 
 interface OperationRow extends Record<string, unknown> {
@@ -149,7 +149,8 @@ export class PgCallOperationRepository implements OperationRepository {
           if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
         }
         return { status: 'CLAIMED', operationId, ownerToken, ownerVersion: '0',
-          expiresAt: new Date(session.expiryText) };
+          expiresAt: new Date(session.expiryText), operationKind: claim.kind, providerProfileRef,
+          calendarRef, externalRef, smsRecipient: claim.kind === 'RELAY_SMS' ? config.employeePhone : null };
       });
     } catch (error: unknown) {
       if (error instanceof OperationError) throw error;
@@ -319,8 +320,9 @@ async function readSession(tx: TenantTransaction, trusted: { tenantId: string; c
 
 async function readConfig(tx: TenantTransaction, tenantId: string, cutoff: string): Promise<ConfigRow | null> {
   const result = await tx.execute<ConfigRow>(sql`SELECT lifecycle,config_version::text AS "configVersion",mode,
-    calendar_ref AS "calendarRef",calendar_profile_ref AS "calendarProfileRef",sms_profile_ref AS "smsProfileRef"
-    FROM public.tenant_config WHERE tenant_id=${tenantId} AND (lifecycle='CONFIGURED' OR erase_after>${cutoff}::timestamptz)`);
+    calendar_ref AS "calendarRef",calendar_profile_ref AS "calendarProfileRef",sms_profile_ref AS "smsProfileRef",
+    employee_phone AS "employeePhone" FROM public.tenant_config
+    WHERE tenant_id=${tenantId} AND (lifecycle='CONFIGURED' OR erase_after>${cutoff}::timestamptz)`);
   return result.rows[0] ?? null;
 }
 

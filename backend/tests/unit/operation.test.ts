@@ -14,7 +14,8 @@ const startAt = new Date('2026-12-01T09:00:00.000Z');
 const endAt = new Date('2026-12-01T10:00:00.000Z');
 const booking = { kind: 'BOOKING' as const, serviceId, startAt, endAt, configVersion: '7' };
 const claimed: ClaimResult = { status: 'CLAIMED', operationId: randomUUID(), ownerToken: randomUUID(),
-  ownerVersion: '0', expiresAt: new Date('2026-12-08T00:00:00.000Z') };
+  ownerVersion: '0', expiresAt: new Date('2026-12-08T00:00:00.000Z'), operationKind: 'BOOKING',
+  providerProfileRef: 'mock', calendarRef: 'mock-calendar-1@example.invalid', externalRef: 'a'.repeat(32), smsRecipient: null };
 
 function repository(): OperationRepository & { claim: ReturnType<typeof vi.fn>; authorize: ReturnType<typeof vi.fn>;
   finalize: ReturnType<typeof vi.fn> } {

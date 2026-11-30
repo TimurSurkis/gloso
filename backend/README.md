@@ -312,6 +312,22 @@ ElevenLabs evidence, provider refs и dispatch-capable adapter ещё нет, п
 живой composition остаётся fail-closed. Operation workflow BOOKING/RELAY_SMS,
 metadata-only reconciliation и ручной resolve остаются следующими.
 
+### Dispatch-слой: порты и stateful mock control plane
+
+Чистые порты `CalendarPort`, `SmsPort`, `CallContextResolver`, `TechnicalAlert`
+(см. `spec-local-core-contracts`): tagged unions, conservative `UNKNOWN`, нет
+SDK/провайдера в domain. `DispatchBooking`/`DispatchRelay` в `bookings`/`relay`
+оркеструют claim→authorize→provider→finalize, **всё провайдерское HTTP вне
+SQL-транзакций**, максимум один insert/одна отправка, in-memory тело/контент,
+никакой PII в БД/логах. `HttpCalendarPort`/`HttpSmsPort` — консервативные HTTP
+адаптеры (5/5/10s, no redirects, no retries, no PII в ошибках). Локальный
+**external** stateful mock provider (`npm run mock:provider`, отдельный процесс,
+`/__mock__/*` control plane, `MOCK_TERMINAL`, production отклоняется) переживает
+рестарт backend. `LocalMockCallContextResolver` — local-only verified transport
+(Bearer 64-hex + `X-Test-Call-Id`, production отклоняется). Реальные
+Google/Twilio адаптеры заблокированы V-02…V-06; `recovery/*`, SMS_FAILURE,
+HTTP Tools ещё нет; `NoDispatchAdapterLocalReadiness` остаётся fail-closed.
+
 ### Единственная первичная операция разговора
 
 `ClaimOperation`/`AuthorizeOperation`/`FinalizeOperation` и
@@ -486,7 +502,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-30.11.2026: **403 unit/HTTP/architecture/toolchain tests + 164 integration tests**,
+30.11.2026: **411 unit/HTTP/architecture/toolchain tests + 173 integration tests**,
 typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
 не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
 Это не A-01–A-35/V-приёмка целиком.
@@ -534,13 +550,20 @@ deadline→`END_UNCONFIRMED` с одним alert без освобождения
 `CALL_ALREADY_HANDLED`/`CALL_NOT_ACTIVE`/`CALL_CONTEXT_EXPIRED`/offboarding,
 stale slot/service/config, единственный authorize CAS с mode/config/gate
 checks, `COMPLETED`/`FAILED`/`UNCERTAIN` с gate и аудитом, повтор финала,
-key rotation по закреплённому поколению и два одновременных claim. Это не
-Calendar/SMS dispatch, не recovery check/resolve и не два HTTP backend с
-внешним mock-провайдером.
+key rotation по закреплённому поколению и два одновременных claim.
 
-Далее — recovery/offboarding и остальные Admin use cases,
-Calendar/SMS dispatch adapters с управляемыми внешними mock-провайдерами и
-recovery check/resolve.
+Dispatch-слой: порты + `DispatchBooking`/`DispatchRelay` + conservative HTTP
+адаптеры + внешний stateful mock provider. Проверены end-to-end на реальном
+PostgreSQL + реальном HTTP mock-провайдере: один insert/одна отправка,
+SLOT_CONFLICT, CALENDAR_UNAVAILABLE_BEFORE_CREATE, REJECTED_NO_CREATE→
+REJECTED_NO_EFFECT, UNKNOWN→UNCERTAIN без resend/gate-освобождения, SMS retry
+max 3 (1s/3s) только transient, permanent/UNKNOWN без retry, relay без PII,
+provider state переживает рестарт backend. Это не live Google/Twilio (V-*),
+не recovery check/resolve и не два HTTP backend в acceptance-прогоне.
+
+Далее — recovery/offboarding и остальные Admin use cases, recovery check/resolve
+с booking_recovery_checks + read-only автосверка, SMS_FAILURE, HTTP Tools и
+полный SMS renderer.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,
 rollback history/draft, tombstones/старый key, pause-CAS и lost create/activation

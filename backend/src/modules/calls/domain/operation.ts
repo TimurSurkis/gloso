@@ -86,7 +86,9 @@ export function validOutcome(kind: PrimaryOperationKind, outcome: OperationOutco
 
 export type ClaimResult =
   | { readonly status: 'CLAIMED'; readonly operationId: string; readonly ownerToken: string;
-      readonly ownerVersion: string; readonly expiresAt: Date }
+      readonly ownerVersion: string; readonly expiresAt: Date; readonly operationKind: PrimaryOperationKind;
+      readonly providerProfileRef: string; readonly calendarRef: string | null; readonly externalRef: string | null;
+      readonly smsRecipient: string | null }
   | { readonly status: 'OPERATION_REPLAY'; readonly operationId: string;
       readonly operationKind: PrimaryOperationKind; readonly operationStatus: OperationStatus;
       readonly resultCode: OperationResultCode | null; readonly notificationStatus: NotificationStatus | null }

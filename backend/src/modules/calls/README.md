@@ -25,6 +25,11 @@ L6 в том же admission: истёкший `ai_deadline_at` у `ADMITTED/ACTI
 длительностью (`ENDED/PENDING`) и `usage_recovery_required` дают
 `USAGE_UNRESOLVED` без оценочного/нулевого списания.
 
+`domain/call-context.ts` — `CallContextResolver` port; local-mock-only
+`infrastructure/local-call-context.ts` (Bearer 64-hex + X-Test-Call-Id, production
+отклоняется, доверенный binding с сервера, не из JSON модели). Реальный verified
+Twilio/ElevenLabs transport — V-02. 
+
 `domain/operation.ts`, `application/manage-operation.ts` и
 `PgCallOperationRepository` реализуют одну первичную операцию разговора
 (`BOOKING`/`RELAY_SMS`). `claim` под tenant lock ищет стабильный operation key
@@ -41,9 +46,11 @@ lifecycle/режима/config_version и живого gate; проигравши
 CALENDAR_OUTCOME_UNKNOWN` alert. Повтор того же финала — `REPLAY`, второй
 стабильный ключ при `IN_PROGRESS/UNCERTAIN` — `PENDING_VERIFICATION`, после
 `HANDLED` — `CALL_ALREADY_HANDLED`; `FAILED` освобождает возможность для другого
-слота, но не для того же ключа. Провайдерский HTTP здесь не выполняется.
+слота, но не для того же ключа. Провайдерский HTTP здесь не выполняется;
+dispatch adapter — в `bookings`/`relay` вне транзакций.
 
 Use cases не зарегистрированы в HTTP/main; identity/evidence должен предоставить
 будущий verified resolver/adapter, не JSON модели. Нет HTTP admission/tools
-routes, реального Twilio/ElevenLabs evidence, Calendar/SMS dispatch adapter,
+routes, реального Twilio/ElevenLabs evidence,
 metadata-only reconciliation, recovery check/resolve и provider verification.
+Реальный provider adapter — V-02; локальный mock control plane — `infrastructure/mock-provider-*`.

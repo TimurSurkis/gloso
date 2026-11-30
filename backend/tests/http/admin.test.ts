@@ -21,7 +21,9 @@ async function listen(ready = true) {
     setPaused: vi.fn<AdminActions['setPaused']>(async (id) => ({ tenantId: String(id), configVersion: '1', paused: true })),
     patch: vi.fn<AdminActions['patch']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }),
     replaceServices: vi.fn<AdminActions['replaceServices']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }),
-    replaceSchedule: vi.fn<AdminActions['replaceSchedule']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }) };
+    replaceSchedule: vi.fn<AdminActions['replaceSchedule']>(async () => { throw new TenantAdminError('TENANT_NOT_FOUND'); }),
+    operations: vi.fn<AdminActions['operations']>(async () => ({ items: [], next_cursor: null })),
+    audits: vi.fn<AdminActions['audits']>(async () => ({ items: [], next_cursor: null })) };
   const server = createHttpServer(createApp({ config, isReady: () => ready, reportInternalError: report, admin: actions }));
   servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); if (address === null || typeof address === 'string') throw new Error('TEST_ADDRESS');
@@ -96,6 +98,25 @@ describe('opt-in Admin transport boundary and safety budgets', () => {
     d.actions.create.mockRejectedValueOnce(new Error('PII_SENTINEL raw SQL'));
     const failed = await fetch(`${d.url}/admin/tenants`, { method: 'POST', headers: d.headers, body: '{}' });
     expect(failed.status).toBe(500); expect(await failed.json()).toEqual({ code: 'INTERNAL_ERROR' }); expect(d.report).toHaveBeenCalledExactlyOnceWith();
+  });
+  it('allows query only on list routes and rejects forbidden output fields/invalid cursors without partial pages', async () => {
+    const d = await listen(); const id = randomUUID();
+    const response = await fetch(`${d.url}/admin/tenants/${id}/audits?limit=2&cursor=current.A.B`, { headers: d.headers });
+    expect(response.status).toBe(200); expect(await response.json()).toEqual({ items: [], next_cursor: null });
+    expect(d.actions.audits).toHaveBeenCalledExactlyOnceWith(id, { limit: '2', cursor: 'current.A.B' });
+    for (const suffix of ['?limit=2&limit=2', '?cursor=x&cursor=y', '?PII_SENTINEL=x', '?limit=%zz']) {
+      const bad = await fetch(`${d.url}/admin/tenants/${id}/operations${suffix}`, { headers: d.headers });
+      expect(bad.status).toBe(400); expect(await bad.text()).not.toContain('PII_SENTINEL');
+    }
+    expect(d.actions.operations).not.toHaveBeenCalled();
+    const wrongMethod = await fetch(`${d.url}/admin/tenants/${id}/audits`, { method: 'POST', headers: d.headers, body: '{}' });
+    expect(wrongMethod.status).toBe(405); expect(wrongMethod.headers.get('allow')).toBe('GET');
+    d.actions.operations.mockResolvedValueOnce({ items: [], next_cursor: null, provider_ref: 'PII_SENTINEL' });
+    const invalid = await fetch(`${d.url}/admin/tenants/${id}/operations`, { headers: d.headers });
+    expect(invalid.status).toBe(503); expect(await invalid.json()).toEqual({ code: 'DEPENDENCY_UNAVAILABLE' });
+    d.actions.audits.mockRejectedValueOnce(new TenantAdminError('INVALID_CURSOR'));
+    const cursor = await fetch(`${d.url}/admin/tenants/${id}/audits?cursor=current.A.B`, { headers: d.headers });
+    expect(cursor.status).toBe(400); expect(await cursor.json()).toEqual({ code: 'INVALID_CURSOR' });
   });
   it('rate limits the administrative identity and socket IP, ignoring spoofed forwarded headers', async () => {
     const d = await listen();

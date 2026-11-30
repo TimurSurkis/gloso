@@ -4,7 +4,7 @@
 
 ## 1. Вывод и границы проверки
 
-Актуальное продолжение реализации — раздел 20: семь opt-in локальных Admin
+Актуальное продолжение реализации — раздел 21: девять opt-in локальных Admin
 операций доступны для ручного тестирования, не для live-пилота.
 
 Объём первого релиза определён достаточно, чтобы не продолжать общее продуктовое интервью. Однако прежние спецификации описывают ряд критических механизмов только на уровне принципов. Наличие сценария в A-01–A-35 не заменяет контракт его реализации.
@@ -476,3 +476,52 @@ Compiled `dist/main.js` отдельно прошёл private-DB HTTP smoke: cre
 services → schedule/canonical no-op → stale version/unknown service → SIGTERM.
 Результат: один service ID, четыре admin actions, без внешних эффектов/секретов
 в логах. Проверочные процессы/кластеры удалены; изменения остаются незакоммиченными.
+
+## 21. Безопасные страницы операций и аудита
+
+30.11.2026: ReadAdminRecords/PgAdminRecordsRepository и два GET operations/audits
+подключены к прежнему local opt-in transport; всего девять Admin операций.
+Статус пока не подключён: его allowed snapshot требует отдельной tenant-specific
+готовности адаптеров/holiday coverage, не фиктивного true по наличию DB-строк.
+Настоящие провайдеры/AI admission/recovery/offboarding command не добавлены.
+
+Строгий query parser допускает только limit 1..100 (default 50) и cursor,
+отклоняет дубли/unknown keys/malformed percent/размер >4 KiB без echo.
+UUID keyset ограничен tenant и expires_at>clock_timestamp(), limit+1 без OFFSET/
+total. HmacAdminCursor использует независимое семейство cursor, fixed canonical
+ASCII JSON и домен gloso:cursor:v1, bounded canonical base64url/32-byte tag и
+constant-time comparison. Scope включает resource/tenant/limit; TTL ≤900 секунд
+и не позже expiry последней строки (floor до секунды). Неверный/подменённый/
+просроченный cursor даёт INVALID_CURSOR; старый ключ работает в bounded keyring
+до удаления оператором, writer rotation не делает его новым cursor.
+
+Все locks берутся в общем порядке; cursor/expiry проверяются по DB time после
+ожидания. Ciphertext выбирается только живой, authenticated decode выполняется
+для всей выбранной страницы, затем expiry фильтруется ещё раз по фиксированному
+финальному времени страницы. Нет decrypted partial response при повреждении/
+неизвестном ключе. Только audit_id/hour_start/целые nullable минуты/три outcome
+либо null/час expiry; скрытые точные метки, crypto columns и call linkage не
+выдаются. Операции — шесть полей R-05, без provider/calendar refs/ключей/payload.
+Read не делает rewrap/INSERT/history/продление или восстановление удалённых строк.
+Operations требуют config до erase_after, audit — существующий UUID-якорь, даже
+без config. Конфигурация/usage/gates не создаются для якоря обратно.
+
+Пройдены **323 unit/HTTP/architecture tests + 126 isolated integration tests**,
+typecheck/build. Новые проверки: подпись/domain/canonical JSON/duplicate keys/
+TTL/scope/rotation, transport query/output guards, UUID keyset после удаления
+границы, исключение чужих/expired строк, null против 0, corrupt live/expired
+ciphertext, неизменность SQL-строк после GET, anchor/OFFBOARDING, cursor и operation
+expiry при ожидании tenant lock. Реальный HTTP проверяет обе страницы, no-store,
+safe errors и отсутствие частичной страницы при повреждённом живом аудите.
+Временные PostgreSQL кластеры закрыты/удалены тестовым helper; рабочая БД,
+landing_page_v2.html, юридические HTML и промпты не менялись. Коммита нет.
+
+Далее — tenant status с настоящими локальными readiness/holiday checks, затем
+recovery и внутренний offboarding entry point. Успешные страницы не доказывают
+готовность звонков/пилота, A-/V-приёмка целиком не закрыта.
+
+Дополнительно собранный `dist/main.js` прошёл private-DB smoke: create → два
+encrypted audit fixture (null/0) → две UUID-страницы → отказ cross-resource cursor
+→ пустые operations → corrupt audit/503 без partial response → SIGTERM exit=0.
+Проверочный кластер удалён, секретов/содержимого в fixed logs нет. `npm audit`:
+0 известных уязвимостей; `git diff --check -- backend docs` проходит.

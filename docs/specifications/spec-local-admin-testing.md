@@ -1,6 +1,6 @@
 # Локальная ручная проверка Admin API
 
-Статус на **30.11.2026**: семь Admin операций для ручного теста, **не готовый AI-пилот**.
+Статус на **30.11.2026**: девять Admin операций для ручного теста, **не готовый AI-пилот**.
 Это локальная привязка R-04/R-05, не изменение продуктовых решений. Только
 `development|test`, `PROVIDER_MODE=mock`, HTTP на `127.0.0.1`; production запрещён.
 Рабочую БД и реальные данные/ресурсы/ключи провайдеров не используйте.
@@ -16,16 +16,51 @@
 | `PUT /admin/tenants/:id/schedule` | Полная замена расписания/параметров, перерывы и конец 24:00 |
 | `POST /admin/tenants/:id/pilot/activate` | Однократная активация, 14 дней Warsaw/DST, 40 минут |
 | `PUT /admin/tenants/:id/admission` | Пауза/resume с config-version CAS, без сброса срока/минут |
+| `GET /admin/tenants/:id/operations` | Живые allowlisted технические операции, UUID keyset |
+| `GET /admin/tenants/:id/audits` | Неистёкший authenticated аудит, только час/целые минуты/итог |
 
 Везде нужен отдельный `Authorization: Bearer <ADMIN_API_TOKEN>`; Admin endpoints
 работают только после настоящего `/health/ready` = 200. При opt-in без DB/ключей
 процесс отказывается стартовать. Без opt-in прежний health-only режим сохранён:
 Admin auth boundary есть, бизнес-маршрутов нет.
 
-Status/audits/recovery, Tools и Provider Events ещё **не подключены**.
+Status/recovery, Tools и Provider Events ещё **не подключены**.
 Нет звонков, AI admission, расчёта свободных слотов, Calendar/SMS/Telegram
 HTTP или изменения баланса тестовой командой. Активация означает изменение
 локальной записи пилота, не подтверждение готовности телефонии.
+
+## Чтение операций и аудита
+
+После создания tenant по инструкции ниже можно выполнить:
+
+```bash
+curl -sS "$BASE_URL/admin/tenants/$TENANT_ID/operations?limit=20" \
+  -H "Authorization: Bearer $ADMIN_API_TOKEN"
+curl -sS "$BASE_URL/admin/tenants/$TENANT_ID/audits?limit=20" \
+  -H "Authorization: Bearer $ADMIN_API_TOKEN"
+```
+
+Без звонков/операций ответ ожидаемо `{"items":[],"next_cursor":null}`.
+Активация/настройка tenant не создаёт фиктивный аудит разговора. Не вставляйте
+данные или fake ciphertext в БД ради заполнения страницы: непустые страницы,
+просрочку и повреждение проверяют изолированные автоматические fixtures.
+
+`limit` — строка 1..100 без ведущих нулей, default 50. Если next_cursor не null,
+следующий GET использует **тот же limit** и `cursor=<полученная строка>`.
+Подпись связывает tenant/тип списка/limit; подмена, просрочка или неверная форма
+даёт 400 INVALID_CURSOR. Курсор действует максимум 15 минут и не позже expiry
+последней строки. Не сохраняйте его в общие логи/коллекции Postman. Дубли query
+и неизвестные ключи запрещены, GET body запрещён; прочие маршруты не принимают
+list query. Порядок UUID не означает хронологию, total/экспорта/фильтра содержимого
+нет; удалённая пограничная строка не мешает продолжить keyset-пагинацию.
+
+Операции не содержат provider/calendar/call refs, HMAC или payload. Аудит выдаёт
+только случайный audit_id, UTC hour_start/expiry, nullable целые charged_minutes
+и один из трёх outcome/null. Unknown не подменяется нулём/ERROR. Любая ошибка
+проверки живого ciphertext/ключа — 503 DEPENDENCY_UNAVAILABLE без частичных items.
+Операции читаются только при живой конфигурации, аудит — также после её стирания,
+пока существует UUID-якорь и не истёк сам аудит. GET не продлевает сроки, не меняет
+history/usage и не запускает dispatch/скрытую ротацию ключа.
 
 ## Быстрый отдельный PostgreSQL для ручного теста
 

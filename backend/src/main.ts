@@ -22,6 +22,10 @@ import { WarsawPilotCalendar } from './infrastructure/warsaw-pilot.js';
 import type { AdminActions } from './http/admin-routes.js';
 import { MutateTenant } from './modules/tenants/application/mutate-tenant.js';
 import { PgTenantMutationRepository } from './infrastructure/database/tenant-mutation-repository.js';
+import { ReadAdminRecords } from './shared/application/admin-records.js';
+import { PgAdminRecordsRepository } from './infrastructure/database/admin-records-repository.js';
+import { HmacAdminCursor } from './infrastructure/admin-cursor.js';
+import { AesGcmAuditCodec } from './infrastructure/audit-codec.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -39,16 +43,18 @@ try {
   const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
     : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
   let admin: AdminActions | undefined;
-  if (adminPool !== undefined && fixtures !== undefined) {
+  if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
     const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
     const mutate = new MutateTenant(new PgTenantMutationRepository(adminPool), verifier, fixtures.profiles);
     const read = new ReadTenant(new PgTenantViewRepository(adminPool));
     const pilot = new ManagePilot(new PgPilotAdministrationRepository(adminPool, new WarsawPilotCalendar()));
+    const records = new ReadAdminRecords(new PgAdminRecordsRepository(adminPool, new AesGcmAuditCodec(keys), new HmacAdminCursor(keys)));
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
       patch: (id, body) => mutate.patch(id, body), replaceServices: (id, body) => mutate.replaceServices(id, body),
-      replaceSchedule: (id, body) => mutate.replaceSchedule(id, body) };
+      replaceSchedule: (id, body) => mutate.replaceSchedule(id, body),
+      operations: (id, query) => records.execute('operations', id, query), audits: (id, query) => records.execute('audits', id, query) };
   }
   const startup = new StartupCoordinator();
   const server = createHttpServer(createApp({

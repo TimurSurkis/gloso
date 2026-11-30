@@ -64,6 +64,19 @@ export function rejectAdminQuery(request: IncomingMessage): void {
   if (query !== undefined) throw new TransportError(400, 'INVALID_REQUEST', 'query', 'UNKNOWN_FIELDS');
 }
 
+export function readAdminListQuery(request: IncomingMessage): Record<string, string> {
+  const raw = request.url?.split('?').slice(1).join('?') ?? '';
+  if (Buffer.byteLength(raw) > 4096) throw new TransportError(400, 'INVALID_REQUEST', 'query');
+  try { decodeURIComponent(raw.replace(/\+/g, ' ')); }
+  catch { throw new TransportError(400, 'INVALID_REQUEST', 'query'); }
+  const result: Record<string, string> = {};
+  for (const [key, value] of new URLSearchParams(raw)) {
+    if (!['limit', 'cursor'].includes(key) || Object.hasOwn(result, key)) throw new TransportError(400, 'INVALID_REQUEST', 'query', 'UNKNOWN_FIELDS');
+    result[key] = value;
+  }
+  return result;
+}
+
 export async function readAdminJson(request: IncomingMessage, limit: number): Promise<Record<string, unknown>> {
   const contentType = request.headers['content-type'];
   if (typeof contentType !== 'string' || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(contentType)

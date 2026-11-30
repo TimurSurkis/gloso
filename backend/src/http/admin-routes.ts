@@ -7,7 +7,8 @@ import { tenantIdSchema, expectedVersionSchema } from '../modules/tenants/applic
 import { tenantViewSchema } from '../modules/tenants/application/tenant-view.js';
 import { TenantAdminError } from '../modules/tenants/domain/tenant.js';
 import { TenantInputError } from '../modules/tenants/application/input-error.js';
-import { readAdminJson, rejectAdminQuery, TransportError } from './admin-transport.js';
+import { readAdminJson, readAdminListQuery, rejectAdminQuery, TransportError } from './admin-transport.js';
+import { auditPageSchema, operationPageSchema } from '../shared/application/admin-records.js';
 
 export interface AdminActions {
   create(header: unknown, body: unknown): Promise<TenantCreated>;
@@ -17,6 +18,8 @@ export interface AdminActions {
   patch(id: unknown, body: unknown): Promise<unknown>;
   replaceServices(id: unknown, body: unknown): Promise<unknown>;
   replaceSchedule(id: unknown, body: unknown): Promise<unknown>;
+  operations(id: unknown, query: unknown): Promise<unknown>;
+  audits(id: unknown, query: unknown): Promise<unknown>;
 }
 const createdSchema = z.object({ status: z.enum(['CREATED', 'CREATE_REPLAY']), tenant_id: tenantIdSchema }).strict();
 const pauseSchema = z.object({ tenant_id: tenantIdSchema, config_version: expectedVersionSchema, paused: z.boolean() }).strict();
@@ -42,7 +45,7 @@ function respondError(response: Response, error: unknown, report: () => void): v
     if (error.code === 'CONFIG_VERSION_CONFLICT' && !expectedVersionSchema.safeParse(error.configVersion).success) {
       response.status(503).json({ code: 'DEPENDENCY_UNAVAILABLE' }); return;
     }
-    const status = error.code === 'INVALID_REQUEST' || error.code === 'IDEMPOTENCY_KEY_REQUIRED' ? 400
+    const status = error.code === 'INVALID_REQUEST' || error.code === 'IDEMPOTENCY_KEY_REQUIRED' || error.code === 'INVALID_CURSOR' ? 400
       : error.code === 'TENANT_NOT_FOUND' || error.code === 'SERVICE_NOT_FOUND' ? 404 : error.code === 'DEPENDENCY_UNAVAILABLE' ? 503 : 409;
     const body = error instanceof TenantInputError ? { code: error.code, invalid_fields: error.invalidFields }
       : error.code === 'INVALID_REQUEST' ? { code: error.code, invalid_fields: [{ field: '$', code: 'INVALID_FORMAT' }] }
@@ -55,7 +58,7 @@ function respondError(response: Response, error: unknown, report: () => void): v
 export function adminRoutes(actions: AdminActions, isReady: () => boolean, report: () => void): Router {
   const router = Router({ caseSensitive: true, strict: true });
   const route = (path: string, method: string | readonly string[], bodyLimit: number | null,
-    run: (request: Request, body: unknown) => Promise<{ status: number; body: unknown }>) => {
+    run: (request: Request, body: unknown) => Promise<{ status: number; body: unknown }>, list = false) => {
     router.all(path, async (request, response) => {
       const methods = typeof method === 'string' ? [method] : method;
       if (!methods.includes(request.method)) { response.set('Allow', methods.join(', ')).status(405).json({ code: 'METHOD_NOT_ALLOWED' }); return; }
@@ -64,7 +67,7 @@ export function adminRoutes(actions: AdminActions, isReady: () => boolean, repor
         if (!response.headersSent && !response.destroyed) response.set('Connection', 'close').status(503).json({ code: 'DEPENDENCY_UNAVAILABLE' });
       }, 30_000); timer.unref();
       try {
-        rejectAdminQuery(request);
+        if (!list) rejectAdminQuery(request);
         const limit = request.method === 'GET' ? null : bodyLimit;
         if (limit === null && (request.headers['transfer-encoding'] !== undefined
           || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0'))) {
@@ -90,6 +93,10 @@ export function adminRoutes(actions: AdminActions, isReady: () => boolean, repor
     body: output(tenantViewSchema, await actions.replaceServices(request.params['id'], body)) }));
   route('/tenants/:id/schedule', 'PUT', 512 * 1024, async (request, body) => ({ status: 200,
     body: output(tenantViewSchema, await actions.replaceSchedule(request.params['id'], body)) }));
+  route('/tenants/:id/operations', 'GET', null, async (request) => ({ status: 200,
+    body: output(operationPageSchema, await actions.operations(request.params['id'], readAdminListQuery(request))) }), true);
+  route('/tenants/:id/audits', 'GET', null, async (request) => ({ status: 200,
+    body: output(auditPageSchema, await actions.audits(request.params['id'], readAdminListQuery(request))) }), true);
   route('/tenants/:id/pilot/activate', 'POST', 2048, async (request, body) => {
     const result = await actions.activate(request.params['id'], body);
     return { status: 200, body: output(activationSchema, { status: result.status, tenant_id: result.tenantId, config_version: result.configVersion,

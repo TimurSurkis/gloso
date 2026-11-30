@@ -2,8 +2,8 @@
 
 Дата: 28 ноября 2026 г. Статус: **инженерный контракт R-05 v0.2, не готовая реализация**. Точные формы запросов/ответов — [библиотека JSON Schema 2020-12](spec-http-dto.schema.json), привязка к маршрутам — её `x-routes`; обязательная семантика/порядок проверок — ниже и в R-01–R-04. Это не OpenAPI, не endpoints/webhook-формат Twilio/ElevenLabs и не выполненная приёмка. Реальные адаптеры допускаются после проверок из [трекера](../trackers/track-backend-validation.md).
 
-Реализация 30.11.2026: семь opt-in local Admin операций (create/read/PATCH,
-services/schedule replacement, activate/pause)
+Реализация 30.11.2026: девять opt-in local Admin операций (create/read/PATCH,
+services/schedule replacement, activate/pause, operations/audits)
 доступны для [ручного curl/Postman теста](spec-local-admin-testing.md). Они используют
 настоящую private PostgreSQL и synthetic fixture verifier, без provider dispatch.
 Это не весь R-05: остальные Admin/Tools/provider routes остаются не подключёнными.

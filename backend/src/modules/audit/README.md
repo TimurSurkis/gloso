@@ -15,7 +15,12 @@ Database audit-repository под общим tenant lock аутентифицир
 вставляет первый аудит, обновляет через revision-CAS либо detach/delete без decrypt.
 Lifecycle repository фиксирует это атомарно с call/usage/gate/alert flags.
 
-Provider evidence verification, authenticated Admin page reader, самостоятельная
-persisted rotation и атомарные operation workflows ещё не реализованы.
+Authenticated Admin page reader реализован через shared/application/admin-records
+и infrastructure/database/admin-records-repository: tenant/UUID keyset, живой срок,
+authenticated decode всей страницы и повторный expiry-filter, без crypto metadata
+в HTTP. Повреждение/неизвестный ключ — отказ без частичного результата; GET не
+выполняет rewrap/продление или воссоздание аудита.
+Provider evidence verification, самостоятельная persisted rotation и атомарные
+operation workflows ещё не реализованы.
 Codec-level rewrap не является самостоятельным SQL update или разрешением
 повторного внешнего dispatch; lifecycle no-op не выполняет скрытую ротацию.

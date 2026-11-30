@@ -8,8 +8,13 @@
 AuditCodec/key snapshot/budget/startup/expiry primitives и внутренние атомарные
 call/usage/audit repositories с revision-CAS. Это **не весь контракт**:
 provider evidence verification/admission, атомарные operation workflows,
-аутентифицированный Admin reader, самостоятельный persisted rewrap и Telegram
+самостоятельный persisted rewrap и Telegram
 ещё не реализованы; lifecycle entry point не зарегистрирован в HTTP.
+
+Продолжение 30.11.2026: authenticated Admin reader подключён в локальном opt-in
+режиме с UUID keyset/scoped HMAC cursor, свежим DB time после locks, проверкой
+всех выбранных live ciphertext и повторным expiry-filter. Ни encryption metadata,
+ни call linkage в HTTP не выходят; ошибка целостности даёт 503 без частичной страницы.
 
 ## 1. Запись аудита и однонаправленная связь
 

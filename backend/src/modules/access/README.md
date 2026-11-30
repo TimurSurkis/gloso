@@ -9,5 +9,13 @@
 WarsawPilotCalendar применяет D-076 (spring gap вперёд, later fold), не время визита.
 Активация не меняет config_version; повтор не сбрасывает даты/минуты/recovery.
 Activate/pause подключены к opt-in защищённым локальным Admin routes после readiness.
-AI admission и status ещё не реализованы; живой AI-пилот не включён.
-Billing, продление/возврат минут не входят в первый релиз.
+
+`application/tenant-status.ts` — общий read model/blockers для status и admission:
+фиксированный порядок девяти причин, `usage_unresolved` из постоянного флага или
+живого `ENDED/PENDING`, отдельные readiness/holiday checks и `max_ai_seconds` в
+snapshot. Booking `RECOVERY_REQUIRED` не блокирует AI (новое обращение идёт Relay).
+Admission использует те же blockers, но сохраняет durable `REJECTED` только для
+policy-причин; readiness/holiday failure — fail-closed без строки.
+AI admission и status реализованы как внутренние/Admin use cases; живой AI-пилот
+не включён, real dispatch adapter отсутствует. Billing, продление/возврат минут
+не входят в первый релиз.

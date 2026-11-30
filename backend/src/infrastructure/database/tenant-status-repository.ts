@@ -38,12 +38,14 @@ export class PgTenantStatusRepository implements TenantStatusRepository {
   }
 }
 
-async function readTenantStatusSnapshot(tx: TenantTransaction, tenantId: string): Promise<TenantStatusSnapshot> {
+/** Shared read model for status and admission. Caller already holds the common
+ * tenant lock order; no provider/HTTP call happens here. */
+export async function readTenantStatusSnapshot(tx: TenantTransaction, tenantId: string): Promise<TenantStatusSnapshot> {
   const { now, cutoff } = await databaseTime(tx);
   const row = (await tx.execute<Record<string, unknown>>(sql`SELECT
     c.tenant_id,c.config_version::text AS config_version,c.lifecycle,c.admission_paused,c.mode,
     c.voice_phone,c.voice_profile_ref,c.agent_ref,c.agent_profile_ref,c.calendar_ref,c.calendar_profile_ref,
-    c.employee_phone,c.sms_profile_ref,c.schedule,c.horizon_days,c.close_on_public_holidays,
+    c.employee_phone,c.sms_profile_ref,c.schedule,c.horizon_days,c.close_on_public_holidays,c.max_ai_seconds,
     (SELECT count(*) FROM public.services s WHERE s.tenant_id=c.tenant_id AND s.enabled)::text AS enabled_service_count,
     to_char(p.activated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS activated_at,
     to_char(p.ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ends_at,p.minutes_limit,p.used_minutes::text AS used_minutes,
@@ -70,6 +72,7 @@ async function readTenantStatusSnapshot(tx: TenantTransaction, tenantId: string)
     const snapshot = { tenantId: row['tenant_id'], lifecycle: row['lifecycle'], configVersion: row['config_version'],
     admissionPaused: row['admission_paused'], settings, schedule, horizonDays: Number(row['horizon_days']),
     closeOnPublicHolidays: row['close_on_public_holidays'], enabledServiceCount: Number(row['enabled_service_count']),
+    maxAiSeconds: Number(row['max_ai_seconds']),
     pilot: { activatedAt: nullable(row['activated_at']), endsAt: nullable(row['ends_at']), minutesLimit: Number(row['minutes_limit']),
       usedMinutes: row['used_minutes'], usageUnresolved: row['usage_unresolved'] },
     callGate: { state: row['call_gate_state'], ownerVersion: row['call_gate_owner_version'] },

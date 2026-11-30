@@ -53,6 +53,7 @@ export const tenantStatusSnapshotSchema = z.object({ tenantId: tenantIdSchema,
   lifecycle: z.enum(['CONFIGURED', 'OFFBOARDING']), configVersion: expectedVersionSchema, admissionPaused: z.boolean(),
   settings: settingsSchema, schedule: scheduleViewSchema, horizonDays: z.number().int().min(1).max(365),
   closeOnPublicHolidays: z.boolean(), enabledServiceCount: z.number().int().min(0),
+  maxAiSeconds: z.number().int().min(1).max(3600),
   pilot: pilotSnapshotSchema, callGate: gateSnapshotSchema,
   bookingGate: z.object({ state: gateStateSchema, ownerVersion: expectedVersionSchema, operationId: tenantIdSchema.nullable() }).strict(),
   now: z.date().refine((value) => Number.isFinite(value.getTime())) }).strict();

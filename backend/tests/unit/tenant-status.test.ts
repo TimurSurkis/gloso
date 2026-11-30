@@ -17,7 +17,7 @@ function snapshot(overrides: Partial<TenantStatusSnapshot> = {}): TenantStatusSn
     tenantId, lifecycle: 'CONFIGURED', configVersion: '7', admissionPaused: false,
     settings: { mode: 'RELAY', voicePhone: '+15005550006', voiceProfileRef: 'mock', agentRef: 'mock-agent-demo',
       agentProfileRef: 'mock', calendarRef: null, calendarProfileRef: null, employeePhone: '+15005550006', smsProfileRef: 'mock' },
-    schedule: emptySchedule, horizonDays: 14, closeOnPublicHolidays: true, enabledServiceCount: 0,
+    schedule: emptySchedule, horizonDays: 14, closeOnPublicHolidays: true, enabledServiceCount: 0, maxAiSeconds: 180,
     pilot: { activatedAt: '2026-11-01T10:00:00.000Z', endsAt: '2026-11-15T10:00:00.000Z', minutesLimit: 40, usedMinutes: '3', usageUnresolved: false },
     callGate: { state: 'IDLE', ownerVersion: '0' }, bookingGate: { state: 'IDLE', ownerVersion: '0', operationId: null },
     now: NOW, ...overrides });

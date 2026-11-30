@@ -287,6 +287,55 @@ Audit outcome берётся из разрешённой технической 
 fixtures: атомарное завершение Calendar/Relay, admission/reconciliation adapters,
 Admin reader реализован ниже; Telegram dispatch ещё не реализован.
 
+### Внутренний допуск AI и потерянное завершение
+
+`AdmitCall` принимает только доверенную техническую identity (tenant/profile/
+opaque incoming identity), не JSON модели и не телефон звонящего. До транзакции
+проверяются tenant-specific readiness и holiday coverage; `DEPENDENCY_UNAVAILABLE`
+не создаёт строку и не выдаёт `allowed=true`. Под общим tenant lock
+`PgCallAdmissionRepository` заново проверяет lifecycle/config/pause/pilot/gates/
+usage, ищет `admission_key` HMAC-SHA256 по всем retained поколениям `idempotency`
+keyring и создаёт ровно один `ADMITTED/PENDING/OPEN` с `start_owner_token`,
+`expires_at=first_seen+168h`, `ai_deadline_at=first_seen+max_ai_seconds` и
+`call_gates.BUSY`. Повтор identity — `ADMISSION_REPLAY` без нового owner/окна/gate;
+повтор после durable `REJECTED` не становится допуском даже после активации
+пилота/снятия паузы. `TENANT_UNAVAILABLE`/`TENANT_OFFBOARDING` не создают строку.
+
+L6 deadline reconciliation выполняется в том же admission под tenant lock:
+истёкший `ai_deadline_at` у `ADMITTED/ACTIVE` даёт `END_UNCONFIRMED`, сохраняет
+`BUSY/PENDING`, ставит `lifecycle_alert_recorded` и один
+`AI_RECOVERY_REQUIRED/AI_END_UNCONFIRMED` alert с expiry не больше сессии. Это
+сигнал сверки, не освобождение gate и не оценка минут. `ENDED/PENDING` и
+`usage_recovery_required` дают `USAGE_UNRESOLVED`; оценочное/нулевое списание не
+подставляется. Use case не подключён к HTTP/main: реального verified Twilio/
+ElevenLabs evidence, provider refs и dispatch-capable adapter ещё нет, поэтому
+живой composition остаётся fail-closed. Operation workflow BOOKING/RELAY_SMS,
+metadata-only reconciliation и ручной resolve остаются следующими.
+
+### Единственная первичная операция разговора
+
+`ClaimOperation`/`AuthorizeOperation`/`FinalizeOperation` и
+`PgCallOperationRepository` реализуют одну первичную операцию `BOOKING` или
+`RELAY_SMS`. Под общим tenant lock `claim` ищет стабильный operation key
+(HMAC-SHA256 `idempotency`-ключом, закреплённым за сессией), требует
+`ACTIVE/CONNECTED` + `CONFIGURED`, создаёт `PENDING/PREPARED` с owner token,
+переводит сессию `OPEN → IN_PROGRESS` и для BOOKING занимает
+`booking_gates.BUSY` со стабильным `external_ref` (32 lowercase hex) и исходным
+calendar/profile. Ключ BOOKING — только call/service/UTC start/end из
+проверенного slot token; Relay — один ключ на call, без текста/телефона/intent.
+
+`authorize` — единственный CAS `PREPARED → AUTHORIZED` (`dispatch_attempt=1`) с
+повторной проверкой lifecycle/режима/config_version и живого gate; проигравший
+не вызывает провайдера. `finalize` фиксирует `COMPLETED`/`FAILED`/`UNCERTAIN`:
+успех — `HANDLED` и неистёкший аудит `BOOKING_CREATED`/`RELAY_SENT`; доказанный
+отказ — `OPEN` с освобождением gate и `ERROR` без выдуманного визита/минут;
+неизвестный исход — `UNCERTAIN`, gate `RECOVERY_REQUIRED` со ссылками и один
+`CALENDAR_RECOVERY_REQUIRED/CALENDAR_OUTCOME_UNKNOWN` alert. Повтор того же
+финала — `REPLAY`; другой ключ при `IN_PROGRESS/UNCERTAIN` —
+`PENDING_VERIFICATION`; после `HANDLED` — `CALL_ALREADY_HANDLED`; `FAILED`
+освобождает возможность для другого слота, но не повторяет тот же ключ.
+Провайдерский HTTP здесь не выполняется, dispatch adapter отсутствует.
+
 ### Внутреннее создание tenant и администрирование пилота
 
 `CreateTenant` принимает strict нормализованные настройки без schedule/pause/
@@ -407,10 +456,10 @@ Production, произвольные реальные ресурсы и скры
 - `src/commands/audit-key-register.ts`: local deployment registration без секретов в SQL.
 - `drizzle/`: SQL, snapshot, journal и ожидаемый catalog fingerprint.
 - `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
-- `src/modules/calls/{domain,application}/`: monotone lifecycle и внутренний ApplyAiFacts.
+- `src/modules/calls/{domain,application}/`: monotone lifecycle, внутренний ApplyAiFacts и AI admission/durable refusal.
 - `src/modules/access/domain/`: округление проверенных AI-seconds, без биллинга/возврата.
 - `src/modules/tenants/{domain,application}/`: настройки/полнота, create/read/mutate, canonical daily intervals и strict DTO.
-- `src/modules/access/application/`: внутренние activate/pause ports/use case.
+- `src/modules/access/application/`: внутренние activate/pause, tenant status и admission blockers/readiness.
 - Остальные module boundaries обозначены README; их бизнес-use cases ещё не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
 
@@ -437,7 +486,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-30.11.2026: **323 unit/HTTP/architecture/toolchain tests + 126 integration tests**,
+30.11.2026: **403 unit/HTTP/architecture/toolchain tests + 164 integration tests**,
 typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
 не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
 Это не A-01–A-35/V-приёмка целиком.
@@ -475,8 +524,23 @@ tenant lock и получают APPLIED/REPLAY с одним списанием/
 на новой private PostgreSQL: CONNECTED → unknown duration → verified 61 seconds
 → 2 минуты → REPLAY, authenticated audit и итоговый баланс 41.
 
-Далее — status/recovery/offboarding и остальные Admin use cases,
-admission и полный Calendar/Relay workflow с управляемыми внешними mock-провайдерами.
+Проверены admission replay/key rotation/durable rejection, все DB blockers,
+`AI_BUSY`/`USAGE_UNRESOLVED`, offboarding/unknown/erased tenant, expired-row
+unique race, два одновременных admission/replay под tenant lock и L6
+deadline→`END_UNCONFIRMED` с одним alert без освобождения gate/списания.
+Это не реальный Twilio/ElevenLabs evidence и не operation workflow.
+
+Проверены operation claim/replay/durable keys, `PENDING_VERIFICATION`/
+`CALL_ALREADY_HANDLED`/`CALL_NOT_ACTIVE`/`CALL_CONTEXT_EXPIRED`/offboarding,
+stale slot/service/config, единственный authorize CAS с mode/config/gate
+checks, `COMPLETED`/`FAILED`/`UNCERTAIN` с gate и аудитом, повтор финала,
+key rotation по закреплённому поколению и два одновременных claim. Это не
+Calendar/SMS dispatch, не recovery check/resolve и не два HTTP backend с
+внешним mock-провайдером.
+
+Далее — recovery/offboarding и остальные Admin use cases,
+Calendar/SMS dispatch adapters с управляемыми внешними mock-провайдерами и
+recovery check/resolve.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,
 rollback history/draft, tombstones/старый key, pause-CAS и lost create/activation

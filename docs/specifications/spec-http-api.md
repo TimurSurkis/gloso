@@ -6,7 +6,11 @@
 services/schedule replacement, activate/pause, operations/audits)
 доступны для [ручного curl/Postman теста](spec-local-admin-testing.md). Они используют
 настоящую private PostgreSQL и synthetic fixture verifier, без provider dispatch.
-Это не весь R-05: остальные Admin/Tools/provider routes остаются не подключёнными.
+Это не весь R-05: остальные Admin/provider routes остаются не подключёнными.
+Реализация 30.11.2026 (Option A, шаг 1): HTTP Tools `POST /tools/context`, `POST /tools/bookings`, `POST /tools/relay`
++ `INCOMPLETE_REQUEST` (D-078) + `PgCallContextResolver` (server-side binding, V-02 production blocked; local-mock transport
+non-production `TOOLS_MOCK_TOKEN`+`X-Test-Call-Id`); trusted context only. `/tools/availability`, `relay_token`/`gloso:relay:v1`,
+`BOOKING_SMS`, SMS renderer, `RELAY_*`-основания `CALENDAR_*`/`UNKNOWN_SERVICE`/`NO_SLOTS`, production-live V-02 — шаг 3/блокеры.
 
 ## 1. Общие правила
 

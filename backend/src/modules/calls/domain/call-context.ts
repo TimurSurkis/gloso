@@ -1,8 +1,9 @@
 /**
  * CallContextResolver (spec-backend-architecture §ports,
- * spec-local-core-contracts §3). Resolves verified transport into a trusted
- * server-side binding; NEVER trusts tenant_id/call_id/agent_id from LLM JSON.
- * Only authenticated transport input is accepted. Failure is a safe refusal.
+ * spec-local-core-contracts §3, R-05 §10/§12). Resolves verified transport
+ * into a trusted server-side binding; NEVER trusts tenant_id/call_id/agent_id
+ * from LLM JSON. Only authenticated transport input is accepted. Failure is a
+ * safe refusal. No caller PII, no provider secrets in the returned context.
  */
 
 export interface CallContext {

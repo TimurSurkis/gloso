@@ -40,7 +40,8 @@ export type DispatchBookingResult =
   | { readonly status: 'UNCERTAIN'; readonly operationId: string }
   /** Could not reach dispatch; operation may remain PENDING for reconciliation. */
   | { readonly status: 'NOT_DISPATCHED'; readonly operationId: string | null; readonly reason: string }
-  | { readonly status: ClaimResult['status'] };
+  | (Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>)
+  | { readonly status: Exclude<ClaimResult['status'], 'OPERATION_REPLAY'> };
 
 export class DispatchBooking {
   constructor(
@@ -57,7 +58,7 @@ export class DispatchBooking {
       serviceId: input.slot.serviceId, startAt: input.slot.startAt, endAt: input.slot.endAt,
       configVersion: input.slot.configVersion });
 
-    if (claim.status !== 'CLAIMED') return { status: claim.status };
+    if (claim.status !== 'CLAIMED') return claim;
     if (claim.operationKind !== 'BOOKING' || claim.calendarRef === null || claim.externalRef === null)
       return { status: 'NOT_DISPATCHED', operationId: claim.operationId, reason: 'DEPENDENCY_UNAVAILABLE' };
 

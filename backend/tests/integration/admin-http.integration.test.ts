@@ -76,7 +76,7 @@ describe('Admin read expiry after lock waits', () => {
 });
 
 describe('actual opt-in HTTP process, never real providers', () => {
-  it('creates/reads/replays/activates/pauses/resumes across restart and leaves tools/other Admin routes absent', async () => {
+  it('creates/reads/replays/activates/pauses/resumes across restart and other Admin routes absent', async () => {
     await withTemporaryPostgres(async (fixture) => {
       const client = await fixture.connect(); await runMigrations(client); await registerAuditKey(client, 'current');
       const keys = keyringConfig(); let app = await adminHttpProcess(fixture, keys);
@@ -99,7 +99,8 @@ describe('actual opt-in HTTP process, never real providers', () => {
         expect(await (await pause('1', false)).json()).toMatchObject({ config_version: '2', paused: false });
         // status is connected; no dispatch-capable adapter in mock composition => no fake allowed=true/snapshot, 503
         expect((await fetch(`${app.url}/admin/tenants/${tenant.tenant_id}/status`, { headers: app.headers })).status).toBe(503);
-        expect((await fetch(`${app.url}/tools/bookings`, { method: 'POST', headers: app.headers, body: '{}' })).status).toBe(404);
+        // HTTP Tools (Option A) are mounted; Admin token is not Tools transport => 401, not 404.
+        expect((await fetch(`${app.url}/tools/bookings`, { method: 'POST', headers: app.headers, body: '{}' })).status).toBe(401);
         expect(await app.stop()).toBe(0); app.assertSafeLogs();
         app = await adminHttpProcess(fixture, keys); await app.ready();
         const replay = await create(); expect(replay.status).toBe(200); expect(await replay.json()).toEqual({ status: 'CREATE_REPLAY', tenant_id: tenant.tenant_id });

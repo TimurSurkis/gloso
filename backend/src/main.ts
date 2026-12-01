@@ -36,6 +36,15 @@ import { ReconcileRecovery } from './modules/bookings/application/reconcile-reco
 import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
 import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
 import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
+import type { ToolsDependencies } from './http/tools-routes.js';
+import { PgCallOperationRepository } from './infrastructure/database/call-operation-repository.js';
+import { ClaimOperation, AuthorizeOperation, FinalizeOperation } from './modules/calls/application/manage-operation.js';
+import { DispatchBooking } from './modules/bookings/application/dispatch-booking.js';
+import { DispatchRelay } from './modules/relay/application/dispatch-relay.js';
+import { HmacSlotToken } from './infrastructure/slot-token.js';
+import { HttpSmsPort } from './infrastructure/http-sms-port.js';
+import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
+import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -53,6 +62,7 @@ try {
   const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
     : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
   let admin: AdminActions | undefined;
+  let tools: ToolsDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
   if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
@@ -72,6 +82,22 @@ try {
     const budget = new AuditBudgetStore(adminPool);
     const permitProvider = () => budget.reserve(keys.writerId('audit'), 1);
     reconciler = new ReconcileRecovery(recoveryCheck, recoveryResolve, recoveryRepository, permitProvider);
+    // HTTP Tools (Option A / R-05): trusted context only; production-live
+    // transport stays blocked on V-02; local-mock verifier is non-production.
+    // PgCallOperationRepository shares codec + keyring; provider HTTP outside SQL.
+    const operations = new PgCallOperationRepository(adminPool, keys, codec);
+    const claimOperation = new ClaimOperation(operations);
+    const authorizeOperation = new AuthorizeOperation(operations);
+    const finalizeOperation = new FinalizeOperation(operations);
+    const dispatchBooking = new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, calendar, reconciler);
+    const sms = config.mockProviderUrl === undefined ? new UnavailableSmsPort() : new HttpSmsPort(config.mockProviderUrl);
+    const dispatchRelay = new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, sms);
+    // reconciler built above before dispatch; recreate dispatch order safety:
+    const resolver = new PgCallContextResolver(adminPool,
+      localMockTransportVerifier(process.env['TOOLS_MOCK_TOKEN'] ?? ''));
+    tools = { pool: adminPool, resolver, dispatchBooking, dispatchRelay,
+      slotToken: new HmacSlotToken(keys), permitProvider,
+      isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       status: (id) => status.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
@@ -87,6 +113,7 @@ try {
     isReady: () => startup.isReady(),
     reportInternalError: () => log('INTERNAL_ERROR'),
     ...(admin === undefined ? {} : { admin }),
+    ...(tools === undefined ? {} : { tools }),
   }));
   // DB/key preparation is real and opt-in; missing keys leave readiness false.
   // Ordinary DATABASE_URL is never read. Migrations are never run at startup.

@@ -1,0 +1,345 @@
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { strictJson } from './admin-transport.js';
+import { DateTime } from 'luxon';
+import type { Pool } from 'pg';
+import type { CallContext, CallContextResolver, TransportCredentials } from '../modules/calls/domain/call-context.js';
+import { ToolRequestInvalid, parseBookingRequest, parseRelayRequest, scanMissing }
+  from '../modules/calls/domain/tool-request.js';
+import { contactCountryAllowed, normalizeContactPhone } from '../modules/calls/application/tool-phone.js';
+import type { EncryptionPermit } from '../modules/audit/application/ports.js';
+import type { DispatchBooking } from '../modules/bookings/application/dispatch-booking.js';
+import type { DispatchRelay } from '../modules/relay/application/dispatch-relay.js';
+import type { CalendarEventContent } from '../modules/bookings/domain/calendar-port.js';
+import type { SlotTokenCodec } from '../modules/scheduling/domain/slot-token.js';
+import type { OperationStatus, OperationResultCode, NotificationStatus } from '../modules/calls/domain/operation.js';
+
+/**
+ * HTTP Tools (R-05 §4/§10/§12, D-078). POST only. Trusted context comes ONLY
+ * from `CallContextResolver` over verified transport; `tenant_id`, `call_id`,
+ * `agent_id` or any identity in JSON/query are never authority. No provider
+ * HTTP runs inside SQL. `INCOMPLETE_REQUEST` happens BEFORE any external
+ * action / operation intent / gate claim / partial storage and is NOT an
+ * audit `ERROR`. No PII in responses or errors; `Cache-Control: no-store`.
+ *
+ * Scope (Option A): context + trusted context + `INCOMPLETE_REQUEST` +
+ * `/tools/bookings` + `/tools/relay` happy paths + replay. Relay-основания
+ * `CALENDAR_*`/`UNKNOWN_SERVICE`/`NO_SLOTS`, `relay_token`, `BOOKING_SMS`
+ * notification, SMS renderer, and `/tools/availability` orchestration remain
+ * step 3; production-live transport remains blocked on V-02.
+ */
+
+const TOOLS_BODY_LIMIT = 16 * 1024;
+const CONTEXT_BODY_LIMIT = 2 * 1024;
+
+export interface ToolsDependencies {
+  readonly pool: Pool;
+  readonly resolver: CallContextResolver;
+  readonly dispatchBooking: DispatchBooking;
+  readonly dispatchRelay: DispatchRelay;
+  readonly slotToken: SlotTokenCodec;
+  readonly permitProvider: () => Promise<EncryptionPermit>;
+  readonly isReady: () => boolean;
+  readonly reportInternalError: () => void;
+  /** Memory-only SMS body renderer for a single relay request. */
+  readonly renderRelayBody?: (input: RelayBodyInput) => string;
+}
+
+export interface RelayBodyInput {
+  readonly intent: string; readonly reason: string;
+  readonly clientName: string; readonly contactPhone: string;
+  readonly vehicleMake: string; readonly vehicleModel: string;
+  readonly problemDescription: string; readonly preferredTimeText: string | null;
+}
+
+class ToolError extends Error {
+  constructor(readonly status: number, readonly code: string, readonly extra?: Record<string, unknown>) {
+    super(code); this.name = 'ToolError';
+  }
+}
+
+class ToolsRateLimits {
+  readonly #hits = new Map<string, number[]>();
+  constructor(private readonly max = 120, private readonly windowMs = 60_000) {}
+  take(key: string, now = Date.now()): number | null {
+    const floor = now - this.windowMs;
+    const list = (this.#hits.get(key) ?? []).filter((t) => t > floor);
+    if (list.length >= this.max) { this.#hits.set(key, list); return Math.ceil((list[0]! + this.windowMs - now) / 1000) || 1; }
+    list.push(now); this.#hits.set(key, list); return null;
+  }
+}
+
+function transportOf(request: Request): TransportCredentials {
+  const auth = request.headers.authorization;
+  const test = request.headers['x-test-call-id'];
+  return {
+    authorization: typeof auth === 'string' ? auth : null,
+    testCallId: typeof test === 'string' ? test : null,
+  };
+}
+
+async function readToolsJson(request: Request, limit: number): Promise<unknown> {
+  const ct = request.headers['content-type'];
+  if (typeof ct !== 'string' || !/^application\/json\s*(;\s*charset=utf-8)?$/i.test(ct))
+    throw new ToolError(415, 'UNSUPPORTED_MEDIA_TYPE');
+  const declared = request.headers['content-length'];
+  if (declared !== undefined && (declared.trim() === '' || !/^\d+$/.test(declared) || Number(declared) > limit
+    || request.headers['transfer-encoding'] !== undefined)) throw new ToolError(413, 'PAYLOAD_TOO_LARGE');
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const chunk of request) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += buf.length;
+    if (size > limit) throw new ToolError(413, 'PAYLOAD_TOO_LARGE');
+    chunks.push(buf);
+  }
+  if (size > limit) throw new ToolError(413, 'PAYLOAD_TOO_LARGE');
+  // strictJson: rejects repeated keys, depth>12, invalid Unicode, non-object root, no raw parser output.
+  const bytes = Buffer.concat(chunks);
+  try { return strictJson(bytes); }
+  catch (e: unknown) {
+    const status = (e as { status?: number }).status; const code = (e as { code?: string }).code;
+    const field = (e as { field?: string }).field; const fieldCode = (e as { fieldCode?: string }).fieldCode;
+    if (status === 413) throw new ToolError(413, 'PAYLOAD_TOO_LARGE');
+    throw new ToolError(400, code === 'INVALID_REQUEST' ? 'INVALID_REQUEST' : 'INVALID_REQUEST',
+      { invalid_fields: [{ field: field ?? (fieldCode === 'INVALID_TYPE' ? '$' : 'body'), code: fieldCode ?? 'INVALID_FORMAT' }] });
+  } finally { bytes.fill(0); }
+}
+
+function rejectToolsQuery(request: Request): void {
+  if (request.url.includes('?')) throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: 'query', code: 'UNKNOWN_FIELDS' }] });
+}
+
+function toolsIncomplete(missing: readonly string[]): never {
+  throw new ToolError(400, 'INCOMPLETE_REQUEST', { missing_fields: missing });
+}
+
+function respondToolError(response: Response, error: unknown, report: () => void): void {
+  if (response.headersSent || response.destroyed) return;
+  if (error instanceof ToolError) {
+    response.set('Connection', 'close').status(error.status).json({ code: error.code, ...(error.extra ?? {}) }); return;
+  }
+  if (error instanceof ToolRequestInvalid) {
+    response.status(400).json({ code: 'INVALID_REQUEST', invalid_fields: [{ field: error.field, code: error.fieldCode }] }); return;
+  }
+  report(); response.status(500).json({ code: 'INTERNAL_ERROR' });
+}
+
+// ---- OperationReplay (R-05 §10): no original payload, no changed-arg check ----
+function replayResult(result: unknown): { status: number; body: unknown } {
+  const r = result as { operationKind?: string; operationStatus?: OperationStatus; resultCode?: OperationResultCode | null; notificationStatus?: NotificationStatus | null };
+  if (typeof r.operationKind !== 'string' || typeof r.operationStatus !== 'string') return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+  return { status: 200, body: operationReplay({ operationKind: r.operationKind, operationStatus: r.operationStatus,
+    resultCode: r.resultCode ?? null, notificationStatus: r.notificationStatus ?? null }) };
+}
+
+// ---- OperationReplay (R-05 §10): no original payload, no changed-arg check ----
+function operationReplay(r: { operationKind: string; operationStatus: OperationStatus; resultCode: OperationResultCode | null; notificationStatus: NotificationStatus | null }): Record<string, unknown> {
+  return { status: 'OPERATION_REPLAY', result_scope: 'ORIGINAL_OPERATION',
+    operation_kind: r.operationKind, operation_status: r.operationStatus,
+    result_code: r.resultCode, notification_status: r.notificationStatus };
+}
+
+interface TenantFlags { mode: string; lifecycle: string; configVersion: string; allowedCountries: string[] | null; gateState: string }
+
+async function readTenantFlags(pool: Pool, tenantId: string): Promise<TenantFlags | null> {
+  const cfg = await pool.query<{ mode: string; lifecycle: string; configVersion: string; allowedCountries: string[] | null }>(
+    `SELECT mode,lifecycle,config_version::text AS "configVersion",allowed_contact_countries AS "allowedCountries"
+     FROM public.tenant_config WHERE tenant_id=$1`, [tenantId]);
+  const c = cfg.rows[0]; if (c === undefined) return null;
+  const gate = await pool.query<{ state: string }>(`SELECT state FROM public.booking_gates WHERE tenant_id=$1`, [tenantId]);
+  return { mode: c.mode, lifecycle: c.lifecycle, configVersion: c.configVersion,
+    allowedCountries: c.allowedCountries, gateState: gate.rows[0]?.state ?? 'IDLE' };
+}
+
+/** Minimal memory-only SMS body; full Unicode/segment renderer is step 3. */
+function defaultRenderRelayBody(i: RelayBodyInput): string {
+  const lines = [
+    `Gloso intent=${i.intent} reason=${i.reason} visit_confirmed=false`,
+    `name=${i.clientName}`, `contact=${i.contactPhone}`,
+    `vehicle=${i.vehicleMake} ${i.vehicleModel}`, `problem=${i.problemDescription}`,
+    `preferred=${i.preferredTimeText ?? 'ANY'}`,
+    i.reason === 'CALENDAR_RECOVERY_REQUIRED' ? 'manual calendar check required' : '',
+    (i.intent === 'RESCHEDULE_REQUEST' || i.intent === 'CANCEL_REQUEST') ? 'no change performed; no OTP' : '',
+  ].filter((l) => l !== '');
+  return lines.join('\n');
+}
+
+const SMS_MAX_CODE_POINTS = 1600; const SMS_MAX_UTF16 = 1600;
+
+export function toolsRoutes(deps: ToolsDependencies): Router {
+  const router = Router({ caseSensitive: true, strict: true });
+  const limits = new ToolsRateLimits();
+  const renderRelay = deps.renderRelayBody ?? defaultRenderRelayBody;
+
+  const handler = (path: string, limit: number,
+    run: (request: Request, body: unknown, context: CallContext) => Promise<{ status: number; body: unknown }>) => {
+    router.all(path, async (request, response) => {
+      if (request.method !== 'POST') { response.set('Allow', 'POST').status(405).json({ code: 'METHOD_NOT_ALLOWED' }); return; }
+      if (!deps.isReady()) { response.status(503).json({ code: 'DEPENDENCY_UNAVAILABLE' }); return; }
+      const timer = setTimeout(() => {
+        if (!response.headersSent && !response.destroyed) response.status(503).json({ code: 'DEPENDENCY_UNAVAILABLE' });
+      }, 30_000); timer.unref();
+      try {
+        rejectToolsQuery(request);
+        // 1) size/JSON transport checks before anything else
+        const body = await readToolsJson(request, limit);
+        // 2) authentication / trusted binding BEFORE any D-078 scan
+        let resolution;
+        try { resolution = await deps.resolver.resolve(transportOf(request)); }
+        catch { resolution = { status: 'DEPENDENCY_UNAVAILABLE' as const }; }
+        if (resolution.status === 'UNAUTHORIZED') throw new ToolError(401, 'UNAUTHORIZED');
+        if (resolution.status === 'FORBIDDEN') throw new ToolError(403, 'FORBIDDEN');
+        if (resolution.status === 'CALL_CONTEXT_EXPIRED') throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+        if (resolution.status === 'DEPENDENCY_UNAVAILABLE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+        const context = resolution.context;
+        // rate limit per verified call
+        const retry = limits.take(context.callId);
+        if (retry !== null) { response.set('Retry-After', String(retry)).status(429).json({ code: 'RATE_LIMITED' }); return; }
+        const result = await run(request, body, context);
+        if (!response.headersSent && !response.destroyed) response.status(result.status).json(result.body);
+      } catch (error: unknown) { respondToolError(response, error, deps.reportInternalError); }
+      finally { clearTimeout(timer); }
+    });
+  };
+
+  // ---- POST /tools/context : body exactly {} ----
+  handler('/tools/context', CONTEXT_BODY_LIMIT, async (_request, body, context) => {
+    if (Object.keys(body as Record<string, unknown>).length !== 0)
+      throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: '$', code: 'UNKNOWN_FIELDS' }] });
+    const cfg = await deps.pool.query<{ mode: string; lifecycle: string; configVersion: string; minimumLead: number; horizonDays: number }>(
+      `SELECT mode,lifecycle,config_version::text AS "configVersion",
+         minimum_lead_minutes AS "minimumLead",horizon_days AS "horizonDays"
+       FROM public.tenant_config WHERE tenant_id=$1`, [context.tenantId]);
+    const c = cfg.rows[0];
+    if (c === undefined || c.lifecycle !== 'CONFIGURED') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    const services = await deps.pool.query<{ id: string; name: string; durationMinutes: number; enabled: boolean }>(
+      `SELECT id,name,duration_minutes AS "durationMinutes",enabled FROM public.services
+       WHERE tenant_id=$1 AND enabled=true ORDER BY id`, [context.tenantId]);
+    const session = await deps.pool.query<{ handling: string; aiState: string; presence: string }>(
+      `SELECT handling_state AS handling,ai_state AS "aiState",ai_presence AS presence FROM public.call_sessions
+       WHERE tenant_id=$1 AND call_id=$2`, [context.tenantId, context.callId]);
+    const s = session.rows[0];
+    const handling = s?.handling ?? 'OPEN';
+    const active = s?.aiState === 'ACTIVE' && s?.presence === 'CONNECTED';
+    const gate = await deps.pool.query<{ state: string }>(`SELECT state FROM public.booking_gates WHERE tenant_id=$1`, [context.tenantId]);
+    const gateOpen = (gate.rows[0]?.state ?? 'IDLE') === 'IDLE';
+    const newBookingAllowed = active && handling === 'OPEN' && c.mode === 'CALENDAR' && gateOpen;
+    return { status: 200, body: {
+      mode: c.mode, now: DateTime.now().setZone('Europe/Warsaw').toISO(), timezone: 'Europe/Warsaw',
+      config_version: c.configVersion,
+      services: services.rows.map((v) => ({ id: v.id, name: v.name, duration_minutes: v.durationMinutes, enabled: true })),
+      horizon_days: c.horizonDays, minimum_lead_minutes: c.minimumLead, handling_state: handling,
+      new_booking_allowed: newBookingAllowed, relay_token: null,
+    } };
+  });
+
+  // ---- POST /tools/bookings ----
+  handler('/tools/bookings', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+    // D-078: complete missing scan BEFORE any format check / external action / gate.
+    const missing = scanMissing('bookings', body);
+    if (missing.length > 0) toolsIncomplete(missing);
+    const req0 = parseBookingRequest(body); // strict schema/format phase
+    const req = { ...req0, contactPhoneRaw: normalizeContactPhone(req0.contactPhoneRaw) };
+
+    const flags = await readTenantFlags(deps.pool, context.tenantId);
+    if (flags === null) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    if (!contactCountryAllowed(req.contactPhoneRaw, flags.allowedCountries))
+      throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: 'contact_phone', code: 'INVALID_FORMAT' }] });
+
+    // slot token: signature/ownership/format first (403), expiry only safe lookup (STALE_SLOT)
+    const verification = deps.slotToken.verify(req.slotId, new Date());
+    if (verification.status === 'INVALID') throw new ToolError(403, 'FORBIDDEN');
+    const claims = verification.claims;
+    if (claims.tenantId !== context.tenantId || claims.callId !== context.callId) throw new ToolError(403, 'FORBIDDEN');
+
+    // R-05 §10: EXPIRED slot may only find an existing key; never insert.
+    // (Replay-only lookup is orchestrated in step 3; safe no-insert fallback.)
+    if (verification.status === 'EXPIRED') return { status: 200, body: { status: 'STALE_SLOT' } };
+    const content: CalendarEventContent = {
+      title: `${req.vehicle.make} ${req.vehicle.model}`.trim(), details: req.problemDescription,
+      customerName: req.clientName, contactPhone: req.contactPhoneRaw, vehicle: req.vehicle,
+    };
+
+    const permit = await deps.permitProvider();
+    const result = await deps.dispatchBooking.execute({
+      trusted: { tenantId: context.tenantId, callId: context.callId },
+      slot: { serviceId: claims.serviceId, startAt: claims.startAt, endAt: claims.endAt, configVersion: claims.configVersion },
+      content,
+    }, permit);
+
+    switch (result.status) {
+      case 'COMPLETED': return { status: 200, body: { status: 'BOOKED', notification_status: 'PENDING' } };
+      case 'OPERATION_REPLAY':
+        return replayResult(result);
+      case 'STALE_SLOT': return { status: 200, body: { status: 'STALE_SLOT' } };
+      case 'FAILED':
+        // FAILED SLOT_CONFLICT/STALE_SLOT/CALENDAR.../REJECTED map to safe statuses
+        if (result.resultCode === 'SLOT_CONFLICT') return { status: 200, body: { status: 'SLOT_CONFLICT' } };
+        // CALENDAR_UNAVAILABLE_BEFORE_CREATE needs relay_token (step 3); proven no-effect, not silent.
+        if (result.resultCode === 'CALENDAR_UNAVAILABLE_BEFORE_CREATE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+        return { status: 200, body: { status: 'BOOKING_FAILED' } };
+      case 'UNCERTAIN': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      case 'PENDING_VERIFICATION': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      case 'CALL_ALREADY_HANDLED': return { status: 200, body: { status: 'CALL_ALREADY_HANDLED' } };
+      case 'CALL_NOT_ACTIVE': throw new ToolError(409, 'CALL_NOT_ACTIVE');
+      case 'CALL_CONTEXT_EXPIRED': throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+      case 'TENANT_NOT_SERVICEABLE': throw new ToolError(409, 'TENANT_NOT_SERVICEABLE');
+      case 'SERVICE_NOT_FOUND': throw new ToolError(404, 'SERVICE_NOT_FOUND');
+      case 'NOT_DISPATCHED': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+    }
+  });
+
+  // ---- POST /tools/relay ----
+  handler('/tools/relay', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+    // D-078: full missing scan first; missing intent is NOT added to missing list.
+    const missing = scanMissing('relay', body);
+    if (missing.length > 0) toolsIncomplete(missing);
+    const req0 = parseRelayRequest(body);
+    const req = { ...req0, contactPhoneRaw: normalizeContactPhone(req0.contactPhoneRaw) };
+
+    const flags = await readTenantFlags(deps.pool, context.tenantId);
+    if (flags === null) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    if (!contactCountryAllowed(req.contactPhoneRaw, flags.allowedCountries))
+      throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: 'contact_phone', code: 'INVALID_FORMAT' }] });
+
+    // Canonical reason order (step-1 subset; CALENDAR_UNAVAILABLE/UNKNOWN_SERVICE/NO_SLOTS
+    // require relay_token + proven checks — step 3).
+    let reason: string;
+    if (req.intent === 'RESCHEDULE_REQUEST') reason = 'RESCHEDULE_REQUEST';
+    else if (req.intent === 'CANCEL_REQUEST') reason = 'CANCEL_REQUEST';
+    else if (flags.mode === 'RELAY') reason = 'WORKSHOP_RELAY_MODE';
+    else if (flags.gateState === 'RECOVERY_REQUIRED') reason = 'CALENDAR_RECOVERY_REQUIRED';
+    else throw new ToolError(409, 'RELAY_CONTEXT_REQUIRED'); // step 3: proven reason + relay_token
+
+    const preferredText = req.preferredTime.kind === 'REQUEST' ? req.preferredTime.text : null;
+    const rendered = renderRelay({ intent: req.intent, reason, clientName: req.clientName,
+      contactPhone: req.contactPhoneRaw, vehicleMake: req.vehicle.make, vehicleModel: req.vehicle.model,
+      problemDescription: req.problemDescription, preferredTimeText: preferredText });
+    // SMS renderer length guard (R-05 §9): conservative both limits; no silent truncation; no dispatch.
+    const codePoints = [...rendered].length; const utf16 = rendered.length;
+    if (codePoints > SMS_MAX_CODE_POINTS || utf16 > SMS_MAX_UTF16)
+      throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: '$', code: 'MESSAGE_TOO_LONG' }] });
+
+    const permit = await deps.permitProvider();
+    const result = await deps.dispatchRelay.execute({ trusted: { tenantId: context.tenantId, callId: context.callId }, body: rendered }, permit);
+
+    switch (result.status) {
+      case 'COMPLETED': return { status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', reason, visit_confirmed: false } };
+      case 'OPERATION_REPLAY':
+        return replayResult(result);
+      case 'FAILED': return { status: 200, body: { status: 'RELAY_FAILED' } };
+      // UNKNOWN is NOT RELAY_FAILED; never retry blindly.
+      case 'UNCERTAIN': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      case 'PENDING_VERIFICATION': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      case 'CALL_ALREADY_HANDLED': return { status: 200, body: { status: 'CALL_ALREADY_HANDLED' } };
+      case 'CALL_NOT_ACTIVE': throw new ToolError(409, 'CALL_NOT_ACTIVE');
+      case 'CALL_CONTEXT_EXPIRED': throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+      case 'TENANT_NOT_SERVICEABLE': throw new ToolError(409, 'TENANT_NOT_SERVICEABLE');
+      case 'NOT_DISPATCHED': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+      default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+    }
+  });
+
+  return router;
+}

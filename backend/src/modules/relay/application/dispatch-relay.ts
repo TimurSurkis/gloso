@@ -28,7 +28,8 @@ export type DispatchRelayResult =
   | { readonly status: 'FAILED'; readonly operationId: string; readonly resultCode: 'REJECTED_NO_EFFECT' | 'NOT_SENT' }
   | { readonly status: 'UNCERTAIN'; readonly operationId: string }
   | { readonly status: 'NOT_DISPATCHED'; readonly operationId: string | null; readonly reason: string }
-  | { readonly status: ClaimResult['status'] };
+  | (Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>)
+  | { readonly status: Exclude<ClaimResult['status'], 'OPERATION_REPLAY'> };
 
 export const RELAY_MAX_ATTEMPTS = 3;
 export const RELAY_RETRY_DELAYS_MS = [1_000, 3_000] as const;
@@ -44,7 +45,7 @@ export class DispatchRelay {
 
   async execute(input: DispatchRelayInput, permit: EncryptionPermit): Promise<DispatchRelayResult> {
     const claim = await this.claimOperation.execute(input.trusted, { kind: 'RELAY_SMS' });
-    if (claim.status !== 'CLAIMED') return { status: claim.status };
+    if (claim.status !== 'CLAIMED') return claim;
     if (claim.operationKind !== 'RELAY_SMS') return { status: 'NOT_DISPATCHED', operationId: claim.operationId, reason: 'DEPENDENCY_UNAVAILABLE' };
 
     const operationId = claim.operationId;

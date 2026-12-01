@@ -8,6 +8,12 @@ Provider IDs не берутся из LLM.
 `PgCallLifecycleRepository` атомарно фиксирует session/usage/audit/gate/alerts.
 Нет Express/Drizzle/SDK в domain/application.
 
+`CallContextResolver` port + `PgCallContextResolver` (DB-backed server-side session binding, fail-closed;
+поверх уже проверенного транспорта; НИКОГДА не доверяет `tenant_id`/`call_id`/`agent_id` из LLM JSON);
+реальный production transport verifier (подписи провайдера) — V-02, не реализован; `LocalMockCallContextResolver`
+только local-test. `domain/tool-request.ts` — чистый `INCOMPLETE_REQUEST`/D-078 missing-first scan + strict schema;
+`application/tool-phone.ts` — E.164/+48/allowed-country (D-019).
+
 `domain/admission.ts` и `application/admit-call.ts` реализуют внутренний новый
 допуск: сначала tenant-specific readiness/holiday coverage, затем под общим
 tenant lock повторная проверка lifecycle/config/pause/pilot/gates/usage.

@@ -61,6 +61,10 @@ describe('DispatchRelay end-to-end on isolated PostgreSQL + external mock provid
       expect(sends).toBe(3);
       expect(delays).toEqual([1_000, 3_000]);
       expect(await d.session(t)).toMatchObject({ handling_state: 'OPEN' });
+      const alerts = (await d.alerts(t.tenantId)).filter((a) => a.category === 'SMS_FAILURE');
+      expect(alerts).toHaveLength(1); // one logical signal on final NOT_SENT
+      expect(alerts[0]).toMatchObject({ code: 'SMS_NOT_SENT', requires_review: true });
+      expect((await d.operation((result as { operationId: string }).operationId)).sms_alert_recorded).toBe(true);
     });
   });
 
@@ -73,6 +77,10 @@ describe('DispatchRelay end-to-end on isolated PostgreSQL + external mock provid
       const result = await dispatch.execute({ trusted: d.context(t), body: 'x' }, d.permit);
       expect(result).toMatchObject({ status: 'FAILED', resultCode: 'REJECTED_NO_EFFECT' });
       expect(sends).toBe(1);
+      const alerts = (await d.alerts(t.tenantId)).filter((a) => a.category === 'SMS_FAILURE');
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ code: 'SMS_REJECTED', requires_review: true });
+      expect((await d.operation((result as { operationId: string }).operationId)).sms_alert_recorded).toBe(true);
     });
   });
 });

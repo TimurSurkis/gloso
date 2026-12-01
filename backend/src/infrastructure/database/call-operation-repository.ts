@@ -8,7 +8,7 @@ import { CallLifecycleError } from '../../modules/calls/domain/lifecycle.js';
 import type { CallState } from '../../modules/calls/domain/lifecycle.js';
 import { OperationError, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
 import type { ClaimResult, FinalizeResult, NotificationStatus, OperationClaim, OperationResultCode,
-  OperationStatus, PrimaryOperationKind } from '../../modules/calls/domain/operation.js';
+  OperationStatus, OperationOutcomeInput, PrimaryOperationKind } from '../../modules/calls/domain/operation.js';
 import type { AuthorizeRequest, FinalizeRequest, OperationRepository } from '../../modules/calls/application/manage-operation.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
@@ -31,7 +31,7 @@ interface ConfigRow extends Record<string, unknown> {
 interface OperationRow extends Record<string, unknown> {
   operationId: string; kind: string; status: string; resultCode: string | null;
   ownerToken: string | null; ownerVersion: string; dispatchState: string; dispatchAttempt: number;
-  expiryText: string; callId: string;
+  expiryText: string; callId: string; smsAlertRecorded: boolean;
 }
 
 
@@ -240,12 +240,24 @@ export class PgCallOperationRepository implements OperationRepository {
         const audit = await this.audits.synchronize(tx, trusted.tenantId, session, state, state, projection, permit);
 
         const resultCode = request.outcome.status === 'UNCERTAIN' ? null : request.outcome.resultCode;
+        // SMS_FAILURE (R-06 §6): one logical signal per SMS operation on
+        // terminal failure / UNKNOWN / NOT_SENT; atomic with sms_alert_recorded.
+        // SMS failure never rolls back an already-committed Calendar visit and
+        // opens no second Relay; no PII, no call/operation id in the alert.
+        const smsFailure = kind === 'BOOKING' ? null : smsFailureCode(request.outcome);
+        const emitSmsAlert = smsFailure !== null && !operation.smsAlertRecorded;
         const updated = await tx.execute(sql`UPDATE public.operations SET status=${request.outcome.status},
-          result_code=${resultCode},owner_version=owner_version+1
+          result_code=${resultCode},owner_version=owner_version+1${emitSmsAlert ? sql`,sms_alert_recorded=true` : sql``}
           WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND operation_id=${operation.operationId}
             AND owner_token=${request.ownerToken} AND owner_version=${request.ownerVersion}
             AND status='PENDING' AND expires_at>clock_timestamp()`);
         if (updated.rowCount !== 1) return { status: 'OWNER_MISMATCH' };
+        if (emitSmsAlert) {
+          await tx.execute(sql`INSERT INTO public.technical_alerts
+            (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
+            VALUES (${randomUUID()},${trusted.tenantId},'SMS_FAILURE',${smsFailure},true,
+              ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
+        }
 
         const handling = request.outcome.status === 'COMPLETED' ? 'HANDLED'
           : request.outcome.status === 'UNCERTAIN' ? 'UNCERTAIN' : 'OPEN';
@@ -336,12 +348,20 @@ async function findOperation(tx: TenantTransaction, tenantId: string, digest: Bu
   return result.rows[0] ?? null;
 }
 
+function smsFailureCode(outcome: OperationOutcomeInput): 'SMS_REJECTED' | 'SMS_OUTCOME_UNKNOWN' | 'SMS_NOT_SENT' | null {
+  if (outcome.status === 'UNCERTAIN') return 'SMS_OUTCOME_UNKNOWN';
+  if (outcome.status !== 'FAILED') return null;
+  if (outcome.resultCode === 'NOT_SENT') return 'SMS_NOT_SENT';
+  return 'SMS_REJECTED';
+}
+
 async function readOperation(tx: TenantTransaction, trusted: { tenantId: string; callId: string },
   operationId: string, cutoff: string): Promise<OperationRow | null> {
   const result = await tx.execute<OperationRow>(sql`SELECT operation_id AS "operationId",kind,status,
     result_code AS "resultCode",owner_token AS "ownerToken",owner_version::text AS "ownerVersion",
     dispatch_state AS "dispatchState",dispatch_attempt AS "dispatchAttempt",expires_at::text AS "expiryText",
-    call_id AS "callId" FROM public.operations WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId}
+    call_id AS "callId",sms_alert_recorded AS "smsAlertRecorded"
+    FROM public.operations WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId}
       AND operation_id=${operationId} AND expires_at>${cutoff}::timestamptz`);
   return result.rows[0] ?? null;
 }

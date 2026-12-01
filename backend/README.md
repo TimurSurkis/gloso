@@ -325,8 +325,8 @@ SQL-транзакций**, максимум один insert/одна отпра
 `/__mock__/*` control plane, `MOCK_TERMINAL`, production отклоняется) переживает
 рестарт backend. `LocalMockCallContextResolver` — local-only verified transport
 (Bearer 64-hex + `X-Test-Call-Id`, production отклоняется). Реальные
-Google/Twilio адаптеры заблокированы V-02…V-06; SMS_FAILURE, HTTP Tools,
-offboarding Admin ещё нет (read-only автосверка recovery реализована);
+Google/Twilio адаптеры заблокированы V-02…V-06; HTTP Tools,
+offboarding Admin ещё нет (read-only автосверка recovery и `SMS_FAILURE`/`sms_alert_recorded` реализованы);
 `NoDispatchAdapterLocalReadiness` остаётся fail-closed.
 
 ### Единственная первичная операция разговора
@@ -599,7 +599,7 @@ NEVER_AUTHORIZED + старый CAS не проходит, consumed/wrong check 
 Read-only автосверка `ReconcileRecovery` после `UNKNOWN` (сразу/+1s/+3s + один restart-pass,
 только достаточные доказательства, без второго insert). Это не live Google evidence и не A-/V-приёмка.
 
-Далее — SMS_FAILURE/sms_alert_recorded, HTTP Tools + реальный `CallContextResolver`,
+Далее — HTTP Tools + реальный `CallContextResolver`,
 offboarding Admin и остальные use cases.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,

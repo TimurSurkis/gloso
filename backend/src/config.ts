@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 const token = z.string().regex(/^[0-9a-f]{64}$/);
+const mockProviderUrl = z.string().regex(/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/)
+  .refine((value) => Number(value.slice('http://127.0.0.1:'.length)) <= 65_535);
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PROVIDER_MODE: z.literal('mock'),
@@ -9,6 +11,7 @@ const environmentSchema = z.object({
     .transform(Number).pipe(z.number().int().min(0).max(65_535)),
   ADMIN_API_TOKEN: token,
   ADMIN_API_PREVIOUS_TOKEN: token.optional(),
+  MOCK_PROVIDER_URL: mockProviderUrl.optional(),
 });
 
 export class ConfigurationError extends Error {
@@ -24,6 +27,8 @@ export interface RuntimeConfig {
   readonly host: '127.0.0.1';
   readonly port: number;
   readonly adminTokens: readonly string[];
+  /** Local external mock control plane; absent means a fail-closed Calendar. */
+  readonly mockProviderUrl?: string;
 }
 
 export function assertLocalRuntime(environment: string, providerMode: string): void {
@@ -51,5 +56,6 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     host: value.HTTP_HOST,
     port: value.HTTP_PORT,
     adminTokens: Object.freeze(adminTokens),
+    ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),
   });
 }

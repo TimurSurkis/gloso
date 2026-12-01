@@ -325,8 +325,9 @@ SQL-транзакций**, максимум один insert/одна отпра
 `/__mock__/*` control plane, `MOCK_TERMINAL`, production отклоняется) переживает
 рестарт backend. `LocalMockCallContextResolver` — local-only verified transport
 (Bearer 64-hex + `X-Test-Call-Id`, production отклоняется). Реальные
-Google/Twilio адаптеры заблокированы V-02…V-06; `recovery/*`, SMS_FAILURE,
-HTTP Tools ещё нет; `NoDispatchAdapterLocalReadiness` остаётся fail-closed.
+Google/Twilio адаптеры заблокированы V-02…V-06; SMS_FAILURE, HTTP Tools,
+read-only автосверка recovery и offboarding Admin ещё нет;
+`NoDispatchAdapterLocalReadiness` остаётся fail-closed.
 
 ### Единственная первичная операция разговора
 
@@ -350,7 +351,35 @@ calendar/profile. Ключ BOOKING — только call/service/UTC start/end �
 финала — `REPLAY`; другой ключ при `IN_PROGRESS/UNCERTAIN` —
 `PENDING_VERIFICATION`; после `HANDLED` — `CALL_ALREADY_HANDLED`; `FAILED`
 освобождает возможность для другого слота, но не повторяет тот же ключ.
-Провайдерский HTTP здесь не выполняется, dispatch adapter отсутствует.
+Провайдерский HTTP здесь не выполняется; dispatch и recovery — отдельные use cases ниже.
+
+### Recovery check/resolve для зависшей BOOKING
+
+`CheckRecovery`/`ResolveRecovery` + `PgBookingRecoveryRepository` реализуют R-03
+поверх `booking_recovery_checks`. `check` под общим tenant lock сверяет
+`owner_version`/`operation_id`; живой lease даёт `OPERATION_IN_PROGRESS` без
+отмены чужого запроса, потерянный lease отзывает owner (PREPARED → сразу
+`NEVER_AUTHORIZED`, AUTHORIZED → `UNCERTAIN` + `RECOVERY_REQUIRED` + один alert),
+затем **вне SQL-транзакции** выполняется ровно один read-only `inspectEvent`.
+Наблюдение (`MATCHED`/`NEVER_AUTHORIZED`/`TERMINAL_NO_CREATE`/`NOT_FOUND`/
+`MISMATCH`/`UNAVAILABLE`) сохраняется одной строкой с `valid_until = min(now+5m,
+operation expiry)`; более сильное доказательство не понижается, исходная
+identity не пересоздаётся. `NOT_FOUND`/`MISMATCH`/`UNAVAILABLE` не дают
+eligible outcome и не освобождают gate.
+
+`resolve` требует привязанный `RECOVERY_REQUIRED`, точные gate/operation/check
+версии, живые operation/session/check и совпадение observation → outcome с
+dispatch shape (`NEVER_AUTHORIZED` только при отозванном `PREPARED/0`;
+`MATCHED`/`TERMINAL_NO_CREATE` только при `AUTHORIZED/1`). Успех:
+`COMPLETED/BOOKED` + `HANDLED` + живой `BOOKING_CREATED`;
+`CONFIRMED_NOT_CREATED`: `FAILED/REJECTED_NO_EFFECT` + `OPEN` без primary ref +
+`ERROR`, где применимо. Gate освобождается в `IDLE`, check удаляется, пишется
+`RECOVERY_RESOLVED` admin action; повторный resolve — `409`. Истёкшие ссылки
+дают минимальный `RECOVERY_REQUIRED` и `409 RECOVERY_REFERENCES_EXPIRED` без
+поиска в Calendar. Admin DTO — strict 2 KiB body, версии decimal strings,
+отдельный лимит 10 recovery-запросов/минуту на tenant; тело Admin не содержит
+event id/evidence — наблюдение формирует только сервер, а без
+`MOCK_PROVIDER_URL` Calendar fail-closed.
 
 ### Внутреннее создание tenant и администрирование пилота
 
@@ -455,9 +484,9 @@ TTL map; X-Forwarded-For не доверяется. No-store/нет ETag/304/COR
 заголовков, 405/Allow без автоматического HEAD для GET tenant.
 
 Synthetic verifier принимает лишь явно перечисленные mock profiles/тестовый номер/
-mock-agent-*/mock-calendar-*@example.invalid и fixture verdict. В composition нет
-dispatch-capable provider adapters, поэтому это не реальное assignment/reuse proof
-и не stateful mock с surviving effects; перед появлением dispatch его нужно заменить.
+mock-agent-*/mock-calendar-*@example.invalid и fixture verdict. Это по-прежнему не
+реальное assignment/reuse proof: dispatch-capable `HttpCalendarPort`/`HttpSmsPort`
+говорят только с локальным mock control plane и не проверяют владение ресурсом.
 Production, произвольные реальные ресурсы и скрытые тестовые полномочия запрещены.
 
 ## Структура
@@ -473,10 +502,11 @@ Production, произвольные реальные ресурсы и скры
 - `drizzle/`: SQL, snapshot, journal и ожидаемый catalog fingerprint.
 - `src/modules/audit/{domain,application}/`: narrow projection/ошибки/порты, без SDK/SQL.
 - `src/modules/calls/{domain,application}/`: monotone lifecycle, внутренний ApplyAiFacts и AI admission/durable refusal.
+- `src/modules/bookings/{domain,application}/`: Calendar-порт, dispatch/recovery rules и use cases.
 - `src/modules/access/domain/`: округление проверенных AI-seconds, без биллинга/возврата.
 - `src/modules/tenants/{domain,application}/`: настройки/полнота, create/read/mutate, canonical daily intervals и strict DTO.
 - `src/modules/access/application/`: внутренние activate/pause, tenant status и admission blockers/readiness.
-- Остальные module boundaries обозначены README; их бизнес-use cases ещё не написаны.
+- `src/modules/relay/` и `src/modules/notifications/`: пока только границы/README, business use cases не написаны.
 - `tests/`: unit/HTTP/architecture и isolated PostgreSQL/migration/schema fixtures.
 
 Import cycles/domain dependencies проверяются тестом каркаса; это не проверка
@@ -502,7 +532,7 @@ Import cycles/domain dependencies проверяются тестом карка
 
 ## Проверено и что дальше
 
-30.11.2026: **411 unit/HTTP/architecture/toolchain tests + 173 integration tests**,
+01.12.2026: **419 unit/HTTP/architecture/toolchain tests + 179 integration tests**,
 typecheck/build. Чистый npm ci проверен на предыдущем milestone; зависимости
 не менялись. Полный npm audit — 0 известных vulnerabilities на момент проверки.
 Это не A-01–A-35/V-приёмка целиком.
@@ -559,11 +589,18 @@ SLOT_CONFLICT, CALENDAR_UNAVAILABLE_BEFORE_CREATE, REJECTED_NO_CREATE→
 REJECTED_NO_EFFECT, UNKNOWN→UNCERTAIN без resend/gate-освобождения, SMS retry
 max 3 (1s/3s) только transient, permanent/UNKNOWN без retry, relay без PII,
 provider state переживает рестарт backend. Это не live Google/Twilio (V-*),
-не recovery check/resolve и не два HTTP backend в acceptance-прогоне.
+не два HTTP backend в acceptance-прогоне.
 
-Далее — recovery/offboarding и остальные Admin use cases, recovery check/resolve
-с booking_recovery_checks + read-only автосверка, SMS_FAILURE, HTTP Tools и
-полный SMS renderer.
+Recovery check/resolve проверены на реальном PostgreSQL + внешнем HTTP mock
+provider: IDLE/NOT_REQUIRED, MATCHED → positive resolve без
+второго insert, NOT_FOUND не даёт negative resolve, lost PREPARED lease →
+NEVER_AUTHORIZED + старый CAS не проходит, consumed/wrong check и stale version
+дают 409, истёкшие ссылки чистятся в минимальный gate без Calendar lookup.
+Это не автосверка 0/1/3s, не live Google evidence и не A-/V-приёмка.
+
+Далее — read-only автосверка recovery (0/1/3s + один проход после рестарта),
+SMS_FAILURE/sms_alert_recorded, HTTP Tools + реальный `CallContextResolver`,
+offboarding Admin и остальные use cases.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,
 rollback history/draft, tombstones/старый key, pause-CAS и lost create/activation

@@ -23,7 +23,7 @@ async function listen(ready = true) {
   const config = testConfig(); const report = vi.fn();
   const actions: AdminActions = { create: vi.fn(), read: vi.fn(), activate: vi.fn(), setPaused: vi.fn(), patch: vi.fn(),
     replaceServices: vi.fn(), replaceSchedule: vi.fn(), operations: vi.fn(), audits: vi.fn(),
-    status: vi.fn<AdminActions['status']>(async () => validStatus) };
+    status: vi.fn<AdminActions['status']>(async () => validStatus), recoveryCheck: vi.fn(), recoveryResolve: vi.fn() };
   const server = createHttpServer(createApp({ config, isReady: () => ready, reportInternalError: report, admin: actions }));
   servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); if (address === null || typeof address === 'string') throw new Error('TEST_ADDRESS');

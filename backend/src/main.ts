@@ -30,6 +30,11 @@ import { ReadTenantStatus } from './modules/access/application/tenant-status.js'
 import { PgTenantStatusRepository } from './infrastructure/database/tenant-status-repository.js';
 import { NoDispatchAdapterLocalReadiness } from './infrastructure/local-readiness.js';
 import { PolishHolidayCalendar } from './infrastructure/polish-holidays.js';
+import { PgBookingRecoveryRepository } from './infrastructure/database/booking-recovery-repository.js';
+import { CheckRecovery, ResolveRecovery } from './modules/bookings/application/recover-booking.js';
+import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
+import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
+import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -56,12 +61,21 @@ try {
     const records = new ReadAdminRecords(new PgAdminRecordsRepository(adminPool, new AesGcmAuditCodec(keys), new HmacAdminCursor(keys)));
     const status = new ReadTenantStatus(new PgTenantStatusRepository(adminPool),
       new NoDispatchAdapterLocalReadiness(config), new PolishHolidayCalendar());
+    const codec = new AesGcmAuditCodec(keys);
+    const calendar = config.mockProviderUrl === undefined ? new UnconfiguredCalendarPort()
+      : new HttpCalendarPort(config.mockProviderUrl);
+    const recoveryRepository = new PgBookingRecoveryRepository(adminPool, codec);
+    const recoveryCheck = new CheckRecovery(recoveryRepository, calendar);
+    const recoveryResolve = new ResolveRecovery(recoveryRepository);
+    const budget = new AuditBudgetStore(adminPool);
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       status: (id) => status.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
       patch: (id, body) => mutate.patch(id, body), replaceServices: (id, body) => mutate.replaceServices(id, body),
       replaceSchedule: (id, body) => mutate.replaceSchedule(id, body),
-      operations: (id, query) => records.execute('operations', id, query), audits: (id, query) => records.execute('audits', id, query) };
+      operations: (id, query) => records.execute('operations', id, query), audits: (id, query) => records.execute('audits', id, query),
+      recoveryCheck: (id, body) => recoveryCheck.execute(id, body),
+      recoveryResolve: async (id, body) => recoveryResolve.execute(id, body, await budget.reserve(keys.writerId('audit'), 1)) };
   }
   const startup = new StartupCoordinator();
   const server = createHttpServer(createApp({

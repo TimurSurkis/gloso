@@ -8,8 +8,13 @@ import { tenantViewSchema } from '../modules/tenants/application/tenant-view.js'
 import { TenantAdminError } from '../modules/tenants/domain/tenant.js';
 import { TenantInputError } from '../modules/tenants/application/input-error.js';
 import { readAdminJson, readAdminListQuery, rejectAdminQuery, TransportError } from './admin-transport.js';
+import { RecoveryRateLimits } from './admin-transport.js';
 import { auditPageSchema, operationPageSchema } from '../shared/application/admin-records.js';
 import { tenantStatusSchema } from '../modules/access/application/tenant-status.js';
+import { RecoveryError } from '../modules/bookings/domain/recovery.js';
+import type { RecoveryGateView } from '../modules/bookings/domain/recovery.js';
+import { recoveryCheckDtoSchema, recoveryResolveDtoSchema } from '../modules/bookings/application/recover-booking.js';
+import type { RecoveryCheckResult, RecoveryResolved } from '../modules/bookings/domain/recovery.js';
 
 export interface AdminActions {
   create(header: unknown, body: unknown): Promise<TenantCreated>;
@@ -22,6 +27,8 @@ export interface AdminActions {
   operations(id: unknown, query: unknown): Promise<unknown>;
   audits(id: unknown, query: unknown): Promise<unknown>;
   status(id: unknown): Promise<unknown>;
+  recoveryCheck(id: unknown, body: unknown): Promise<RecoveryCheckResult>;
+  recoveryResolve(id: unknown, body: unknown): Promise<RecoveryResolved>;
 }
 const createdSchema = z.object({ status: z.enum(['CREATED', 'CREATE_REPLAY']), tenant_id: tenantIdSchema }).strict();
 const pauseSchema = z.object({ tenant_id: tenantIdSchema, config_version: expectedVersionSchema, paused: z.boolean() }).strict();
@@ -37,8 +44,34 @@ function output<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
+class RateLimitError extends Error {
+  constructor(readonly retry: number) { super('RATE_LIMITED'); this.name = 'RateLimitError'; }
+}
+
+function recoveryGateDto(gate: RecoveryGateView) {
+  return { state: gate.state, owner_version: gate.ownerVersion, operation_id: gate.operationId };
+}
+
+function recoveryCheckDto(result: RecoveryCheckResult): unknown {
+  if (result.status === 'NOT_REQUIRED') return { status: result.status,
+    gate: recoveryGateDto(result.gate), check: null };
+  return { status: result.status, gate: recoveryGateDto(result.gate),
+    check: { check_id: result.check.checkId, observation: result.check.observation,
+      eligible_outcome: result.check.eligibleOutcome, valid_until: result.check.validUntil } };
+}
+
 function respondError(response: Response, error: unknown, report: () => void): void {
   if (response.headersSent || response.destroyed) return;
+  if (error instanceof RateLimitError) {
+    response.set('Retry-After', String(error.retry)).set('Connection', 'close').status(429).json({ code: 'RATE_LIMITED' }); return;
+  }
+  if (error instanceof RecoveryError) {
+    const status = error.code === 'INVALID_REQUEST' ? 400 : error.code === 'TENANT_NOT_FOUND' ? 404
+      : error.code === 'DEPENDENCY_UNAVAILABLE' ? 503 : 409;
+    const body = error.gate === undefined ? { code: error.code }
+      : { code: error.code, gate: recoveryGateDto(error.gate) };
+    response.status(status).json(body); return;
+  }
   if (error instanceof TransportError) {
     response.set('Connection', 'close').status(error.status).json(error.code === 'INVALID_REQUEST'
       ? { code: error.code, invalid_fields: [{ field: error.field, code: error.fieldCode }] } : { code: error.code }); return;
@@ -59,6 +92,7 @@ function respondError(response: Response, error: unknown, report: () => void): v
 
 export function adminRoutes(actions: AdminActions, isReady: () => boolean, report: () => void): Router {
   const router = Router({ caseSensitive: true, strict: true });
+  const recoveryLimits = new RecoveryRateLimits();
   const route = (path: string, method: string | readonly string[], bodyLimit: number | null,
     run: (request: Request, body: unknown) => Promise<{ status: number; body: unknown }>, list = false) => {
     router.all(path, async (request, response) => {
@@ -110,6 +144,19 @@ export function adminRoutes(actions: AdminActions, isReady: () => boolean, repor
   route('/tenants/:id/admission', 'PUT', 2048, async (request, body) => {
     const result = await actions.setPaused(request.params['id'], body);
     return { status: 200, body: output(pauseSchema, { tenant_id: result.tenantId, config_version: result.configVersion, paused: result.paused }) };
+  });
+  route('/tenants/:id/recovery/check', 'POST', 2048, async (request, body) => {
+    const retry = recoveryLimits.take(String(request.params['id']));
+    if (retry !== null) throw new RateLimitError(retry);
+    const result = await actions.recoveryCheck(request.params['id'], body);
+    return { status: 200, body: output(recoveryCheckDtoSchema, recoveryCheckDto(result)) };
+  });
+  route('/tenants/:id/recovery/resolve', 'POST', 2048, async (request, body) => {
+    const retry = recoveryLimits.take(String(request.params['id']));
+    if (retry !== null) throw new RateLimitError(retry);
+    const result = await actions.recoveryResolve(request.params['id'], body);
+    return { status: 200, body: output(recoveryResolveDtoSchema, { status: result.status,
+      operation_id: result.operationId, outcome: result.outcome, gate: recoveryGateDto(result.gate) }) };
   });
   return router;
 }

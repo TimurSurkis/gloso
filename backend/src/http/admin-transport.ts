@@ -125,3 +125,22 @@ export class AdminRateLimits {
     bucket.count += 1; return null;
   }
 }
+
+/** R-03 §10 local fuse: 10 recovery requests/minute per tenant, per process.
+ * Not a cross-process guarantee and not an admission decision. */
+export class RecoveryRateLimits {
+  private readonly buckets = new Map<string, { count: number; until: number }>();
+  constructor(private readonly now = () => performance.now()) {}
+  take(tenantId: string): number | null {
+    const now = this.now();
+    for (const [key, bucket] of this.buckets) if (bucket.until <= now) this.buckets.delete(key);
+    let bucket = this.buckets.get(tenantId);
+    if (bucket === undefined) {
+      if (this.buckets.size >= 1024) return 60;
+      bucket = { count: 0, until: now + 60_000 };
+      this.buckets.set(tenantId, bucket);
+    }
+    if (bucket.count >= 10) return Math.max(1, Math.min(60, Math.ceil((bucket.until - now) / 1000)));
+    bucket.count += 1; return null;
+  }
+}

@@ -32,10 +32,9 @@ export function readLocalAdminFixtures(env: NodeJS.ProcessEnv, config: RuntimeCo
   } catch { throw new ConfigurationError('CONFIGURATION_INVALID'); }
 }
 
-/** Static, synthetic LOCAL fixture only: no AI/Calendar/SMS adapter exists in
- * this composition, therefore it cannot create delayed provider effects. This
- * is NOT a real assignment/reuse proof and must be replaced with the stateful
- * mock control plane before adding dispatch-capable provider adapters.
+/** Static, synthetic LOCAL fixture only: it verifies fixture assignments, not a
+ * live provider. This is NOT a real assignment/reuse proof and does not make a
+ * mock control plane a production provider.
  */
 export class LocalFixtureAssignmentVerifier implements ResourceAssignmentVerifier {
   private readonly resources: ReadonlyMap<string, LocalAdminFixtures['resources'][number]>;

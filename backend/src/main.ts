@@ -32,6 +32,7 @@ import { NoDispatchAdapterLocalReadiness } from './infrastructure/local-readines
 import { PolishHolidayCalendar } from './infrastructure/polish-holidays.js';
 import { PgBookingRecoveryRepository } from './infrastructure/database/booking-recovery-repository.js';
 import { CheckRecovery, ResolveRecovery } from './modules/bookings/application/recover-booking.js';
+import { ReconcileRecovery } from './modules/bookings/application/reconcile-recovery.js';
 import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
 import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
 import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
@@ -52,6 +53,7 @@ try {
   const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
     : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
   let admin: AdminActions | undefined;
+  let reconciler: ReconcileRecovery | undefined;
   if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
     const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
@@ -68,6 +70,8 @@ try {
     const recoveryCheck = new CheckRecovery(recoveryRepository, calendar);
     const recoveryResolve = new ResolveRecovery(recoveryRepository);
     const budget = new AuditBudgetStore(adminPool);
+    const permitProvider = () => budget.reserve(keys.writerId('audit'), 1);
+    reconciler = new ReconcileRecovery(recoveryCheck, recoveryResolve, recoveryRepository, permitProvider);
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       status: (id) => status.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),
@@ -129,6 +133,9 @@ try {
         log('MAINTENANCE_FAILED'); process.exitCode = 1; stop();
       });
       maintenance.start();
+      // One read-only restart pass over unexpired unfinished operations; no
+      // periodic re-polling, never a second insert. Safe when nothing is set.
+      await reconciler?.restartPass();
       if (startup.isReady()) log('SERVER_READY');
     }).catch(() => {
       if (stopping) return;

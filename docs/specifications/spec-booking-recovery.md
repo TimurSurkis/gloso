@@ -5,7 +5,14 @@
 Реализация 01.12.2026: локальный backend содержит `recovery/check`/`resolve`,
 one-shot `booking_recovery_checks`, lease-loss revocation, evidence/dispatch-shape
 checks и атомарный `RECOVERY_RESOLVED`; проверено на PostgreSQL + внешнем mock
-provider. Это не live Google evidence, не автосверка 0/1/3s и не A-/V-приёмка.
+provider. Это не live Google evidence и не A-/V-приёмка.
+
+Автосверка 01.12.2026: `ReconcileRecovery` (read-only) после `UNKNOWN` делает до трёх безопасных чтений
+сразу / +1s / +3s в памяти и применяет только достаточные доказательства той же таблицы правил через общий
+`check`→`resolve`; после рестарта один проход `listUnfinished` неистёкших незавершённых BOOKING-операций
+(`restartPass` на старте HTTP-сервера), BUSY с живым lease — проверка на окончание lease, без отмены прав;
+повторный insert не выполняется, бесконечного polling нет. Подключено в `DispatchBooking` (fire-and-forget
+`afterUnknown`) и `main`.
 
 Расширяет [контракт R-01/R-02](spec-call-operation-state.md), не заменяя его единственную первичную операцию и порядок locks. Внешнее fencing в Google не вводится; безопасность обеспечивается запретом второго dispatch и консервативным сохранением gate, когда окончательный отказ недоказуем.
 

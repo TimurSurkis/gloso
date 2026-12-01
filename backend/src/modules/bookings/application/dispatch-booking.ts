@@ -2,6 +2,7 @@ import type { EncryptionPermit } from '../../audit/application/ports.js';
 import type { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../calls/application/manage-operation.js';
 import type { ClaimResult, OperationOutcomeInput, TrustedOperationContext } from '../../calls/domain/operation.js';
 import type { CalendarEventContent, CalendarPort, CalendarTarget } from '../domain/calendar-port.js';
+import type { ReconcileRecovery } from './reconcile-recovery.js';
 import { CALENDAR_PROTOCOL } from '../domain/calendar-port.js';
 
 /**
@@ -47,6 +48,8 @@ export class DispatchBooking {
     private readonly authorizeOperation: AuthorizeOperation,
     private readonly finalizeOperation: FinalizeOperation,
     private readonly calendar: CalendarPort,
+    /** Optional read-only post-UNKNOWN reconciliation; never re-dispatches. */
+    private readonly reconcile?: ReconcileRecovery,
   ) {}
 
   async execute(input: DispatchBookingInput, permit: EncryptionPermit): Promise<DispatchBookingResult> {
@@ -99,7 +102,14 @@ export class DispatchBooking {
       created.status === 'CREATED' ? { status: 'COMPLETED', operationId }
         : created.status === 'REJECTED_NO_CREATE' ? { status: 'FAILED', operationId, resultCode: 'REJECTED_NO_EFFECT' }
           : { status: 'UNCERTAIN', operationId };
-    return this.finalize(input.trusted, claim.ownerToken, authorized.ownerVersion, operationId, permit, outcome, result);
+    const finalized = await this.finalize(input.trusted, claim.ownerToken, authorized.ownerVersion, operationId, permit, outcome, result);
+    // Proven-safe UNKNOWN on the single mutating call: bounded in-memory
+    // read-only reconciliation (0/1s/3s). Never a second insert; never blocks
+    // the caller; never throws. A restart pass covers anything left over.
+    if (finalized.status === 'UNCERTAIN' && created.status === 'UNKNOWN' && this.reconcile !== undefined) {
+      void this.reconcile.afterUnknown(input.trusted.tenantId, operationId).catch(() => {});
+    }
+    return finalized;
   }
 
   private async finalize(trusted: TrustedOperationContext, ownerToken: string, ownerVersion: string,

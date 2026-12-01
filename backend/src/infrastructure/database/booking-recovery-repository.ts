@@ -9,7 +9,7 @@ import type { CallState } from '../../modules/calls/domain/lifecycle.js';
 import { eligibleOutcome, sufficientEvidence } from '../../modules/bookings/domain/recovery.js';
 import type { RecoveryCheckView, RecoveryEvidenceSource, RecoveryGateView, RecoveryObservation } from '../../modules/bookings/domain/recovery.js';
 import type { RecoveryBeginResult, RecoveryCheckInput, RecoveryFinishResult, RecoveryInspection,
-  RecoveryRepository, RecoveryResolveInput, RecoveryResolveRepositoryResult } from '../../modules/bookings/application/recover-booking.js';
+  RecoveryRepository, RecoveryResolveInput, RecoveryResolveRepositoryResult, RecoveryUnfinished } from '../../modules/bookings/application/recover-booking.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
@@ -170,6 +170,36 @@ export class PgBookingRecoveryRepository implements RecoveryRepository {
         return { status: 'CHECKED', gate: gateView(gate), check: written };
       });
     } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
+  }
+
+  async currentGate(tenantId: string): Promise<RecoveryGateView | null> {
+    if (!this.#available) return null;
+    try {
+      return await poolTransaction(this.pool, async (tx) => {
+        const { cutoff } = await databaseTime(tx);
+        const gate = await readGate(tx, tenantId, cutoff);
+        return gate === null ? null : gateView(gate);
+      });
+    } catch { return null; }
+  }
+
+  async listUnfinished(): Promise<readonly RecoveryUnfinished[]> {
+    if (!this.#available) return [];
+    try {
+      const { rows } = await this.pool.query<RecoveryUnfinished>(`SELECT g.tenant_id AS "tenantId",
+        g.call_id AS "callId",g.operation_id AS "operationId",g.state AS "gateState",
+        g.owner_version::text AS "ownerVersion",
+        to_char(g.lease_until AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "leaseUntil",
+        to_char(g.operation_expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "operationExpiresAt"
+        FROM public.booking_gates g
+        JOIN public.operations o ON o.tenant_id=g.tenant_id AND o.call_id=g.call_id AND o.operation_id=g.operation_id
+        WHERE g.operation_kind='BOOKING' AND o.kind='BOOKING'
+          AND g.operation_expires_at > clock_timestamp() AND o.expires_at > clock_timestamp()
+          AND o.status IN ('PENDING','UNCERTAIN')
+          AND g.state IN ('BUSY','RECOVERY_REQUIRED')
+        ORDER BY g.tenant_id,g.operation_id`);
+      return rows;
+    } catch { return []; }
   }
 
   async resolve(tenantId: string, input: RecoveryResolveInput,

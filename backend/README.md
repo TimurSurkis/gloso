@@ -326,7 +326,7 @@ SQL-транзакций**, максимум один insert/одна отпра
 рестарт backend. `LocalMockCallContextResolver` — local-only verified transport
 (Bearer 64-hex + `X-Test-Call-Id`, production отклоняется). Реальные
 Google/Twilio адаптеры заблокированы V-02…V-06; SMS_FAILURE, HTTP Tools,
-read-only автосверка recovery и offboarding Admin ещё нет;
+offboarding Admin ещё нет (read-only автосверка recovery реализована);
 `NoDispatchAdapterLocalReadiness` остаётся fail-closed.
 
 ### Единственная первичная операция разговора
@@ -596,10 +596,10 @@ provider: IDLE/NOT_REQUIRED, MATCHED → positive resolve без
 второго insert, NOT_FOUND не даёт negative resolve, lost PREPARED lease →
 NEVER_AUTHORIZED + старый CAS не проходит, consumed/wrong check и stale version
 дают 409, истёкшие ссылки чистятся в минимальный gate без Calendar lookup.
-Это не автосверка 0/1/3s, не live Google evidence и не A-/V-приёмка.
+Read-only автосверка `ReconcileRecovery` после `UNKNOWN` (сразу/+1s/+3s + один restart-pass,
+только достаточные доказательства, без второго insert). Это не live Google evidence и не A-/V-приёмка.
 
-Далее — read-only автосверка recovery (0/1/3s + один проход после рестарта),
-SMS_FAILURE/sms_alert_recorded, HTTP Tools + реальный `CallContextResolver`,
+Далее — SMS_FAILURE/sms_alert_recorded, HTTP Tools + реальный `CallContextResolver`,
 offboarding Admin и остальные use cases.
 Для нового участка проверены strict config/key parsing, DST D-076, два отдельных
 процесса создания/активации под реальными lock barriers, binding UNIQUE loser,

@@ -1,7 +1,9 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { describe, expect, it } from 'vitest';
+import { vi } from 'vitest';
 import { DispatchBooking } from '../../src/modules/bookings/application/dispatch-booking.js';
+import type { ReconcileRecovery } from '../../src/modules/bookings/application/reconcile-recovery.js';
 import type { CalendarEventContent } from '../../src/modules/bookings/domain/calendar-port.js';
 import { HttpCalendarPort } from '../../src/infrastructure/http-calendar-port.js';
 import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
@@ -95,6 +97,30 @@ describe('DispatchBooking end-to-end on isolated PostgreSQL + external mock prov
         expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED', operation_id: id });
         expect((await d.alerts(t.tenantId)).map((a) => a.code)).toEqual(['CALENDAR_OUTCOME_UNKNOWN']);
         // no second insert on retry path: provider still has no event
+        expect((await (await fetch(`${base}/__mock__/state`)).json() as { createdEventCount: number }).createdEventCount).toBe(0);
+      } finally { server.close(); }
+    });
+  });
+
+  it('UNKNOWN triggers read-only auto reconciliation after UNKNOWN without a second insert', async () => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      try {
+        const t = await d.makeTenant();
+        await fetch(`${base}/__mock__/next-create`, { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ profileRef: 'mock', outcome: 'UNKNOWN' }) });
+        const afterUnknown = vi.fn(async () => []);
+        const dispatch = new DispatchBooking(d.claim, d.authorize, d.finalize, new HttpCalendarPort(base),
+          { afterUnknown } as unknown as ReconcileRecovery);
+        const result = await dispatch.execute({ trusted: d.context(t),
+          slot: { serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, content }, d.permit);
+        expect(result).toMatchObject({ status: 'UNCERTAIN' });
+        const id = (result as { operationId: string }).operationId;
+        // fire-and-forget; let microtasks flush
+        await new Promise((r) => setTimeout(r, 10));
+        expect(afterUnknown).toHaveBeenCalledTimes(1);
+        expect(afterUnknown).toHaveBeenCalledWith(t.tenantId, id);
+        // no second insert issued
         expect((await (await fetch(`${base}/__mock__/state`)).json() as { createdEventCount: number }).createdEventCount).toBe(0);
       } finally { server.close(); }
     });

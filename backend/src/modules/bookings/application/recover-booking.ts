@@ -56,6 +56,18 @@ export type RecoveryFinishResult =
   | { readonly status: 'TENANT_NOT_FOUND' }
   | { readonly status: 'DEPENDENCY_UNAVAILABLE' };
 
+/** One unexpired unfinished BOOKING operation on a recovery gate, for the
+ * read-only post-restart reconciliation pass. Contains no PII. */
+export interface RecoveryUnfinished {
+  readonly tenantId: string;
+  readonly callId: string;
+  readonly operationId: string;
+  readonly gateState: 'BUSY' | 'RECOVERY_REQUIRED';
+  readonly ownerVersion: string;
+  readonly leaseUntil: string | null;
+  readonly operationExpiresAt: string;
+}
+
 export type RecoveryResolveRepositoryResult =
   | RecoveryResolved
   | { readonly status: 'REFUSED'; readonly code: 'RECOVERY_VERSION_CONFLICT' | 'RECOVERY_REFERENCES_EXPIRED'
@@ -69,6 +81,10 @@ export interface RecoveryRepository {
   finishCheck(tenantId: string, inspection: RecoveryInspection,
     observation: RecoveryCheckView['observation']): Promise<RecoveryFinishResult>;
   resolve(tenantId: string, input: RecoveryResolveInput, permit: EncryptionPermit): Promise<RecoveryResolveRepositoryResult>;
+  /** Non-locking hint read of the current safe gate projection. */
+  currentGate(tenantId: string): Promise<RecoveryGateView | null>;
+  /** One snapshot of unexpired unfinished BOOKING operations (restart pass). */
+  listUnfinished(): Promise<readonly RecoveryUnfinished[]>;
 }
 
 const checkSchema = z.object({ owner_version: expectedVersionSchema,

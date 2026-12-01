@@ -39,8 +39,17 @@ gate в `IDLE`, удаляет проверку и пишет `RECOVERY_RESOLVED
 дают минимальный `RECOVERY_REQUIRED` и `RECOVERY_REFERENCES_EXPIRED`.
 Admin routes имеют отдельный лимит 10 запросов/минуту на tenant.
 
-Живой Google Calendar adapter остаётся заблокирован V-02..V-06. Read-only
-автосверка после UNKNOWN (сразу/1s/3s и один проход после рестарта), приём
-`TERMINAL_NO_CREATE`/`MOCK_TERMINAL` и `DISPATCH_RESPONSE` evidence ещё не
-реализованы; `DISPATCH_REVOKED`/`EVENT_READ` уже поддержаны. Перенос/удаление
-не добавляются.
+Read-only автосверка после UNKNOWN 01.12.2026: `application/reconcile-recovery.ts`
+`ReconcileRecovery` — до трёх безопасных чтений сразу/+1s/+3s в памяти после
+`UNKNOWN` (fire-and-forget из `DispatchBooking`, без блокировки вызывающего), один
+restart-pass неистёкших незавершённых BOOKING-операций (`listUnfinished`,
+`restartPass` на старте `main`); BUSY с ещё живым lease — проверка на окончание
+lease, не отмена прав; применяет только достаточные доказательства той же таблицы
+правил через общий `check`→`resolve`, `NOT_FOUND`/`MISMATCH`/`UNAVAILABLE`
+сохраняют gate, технический сигнал не дублируется, бесконечного polling нет, второй
+insert не выполняется; `RECOVERY_VERSION_CONFLICT` устаревшего наблюдения отбрасывается.
+
+Живой Google Calendar adapter остаётся заблокирован V-02..V-06. `DISPATCH_REVOKED`/
+`EVENT_READ` evidence поддержаны; `TERMINAL_NO_CREATE`/`DISPATCH_RESPONSE`/`MOCK_TERMINAL`
+допускаются правилами `sufficientEvidence`, но источники `DISPATCH_RESPONSE`/`MOCK_TERMINAL`
+ещё не производятся (mock `MOCK_TERMINAL` не для Admin). Перенос/удаление не добавляются.

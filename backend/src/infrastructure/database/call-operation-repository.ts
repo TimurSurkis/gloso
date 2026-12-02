@@ -7,8 +7,8 @@ import type { OperationOutcome } from '../../modules/audit/domain/outcome.js';
 import { CallLifecycleError } from '../../modules/calls/domain/lifecycle.js';
 import type { CallState } from '../../modules/calls/domain/lifecycle.js';
 import { OperationError, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
-import type { ClaimResult, FinalizeResult, NotificationStatus, OperationClaim, OperationResultCode,
-  OperationStatus, OperationOutcomeInput, PrimaryOperationKind } from '../../modules/calls/domain/operation.js';
+import type { ClaimResult, FinalizeResult, NotificationStatus, OperationClaim, OperationKind, OperationResultCode,
+  OperationStatus, OperationOutcomeInput } from '../../modules/calls/domain/operation.js';
 import type { AuthorizeRequest, FinalizeRequest, OperationRepository, ReplayLookupResult } from '../../modules/calls/application/manage-operation.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
@@ -39,7 +39,8 @@ function operationCollision(error: unknown): boolean {
   for (let depth = 0; depth < 3 && typeof error === 'object' && error !== null; depth += 1) {
     const value = error as { code?: unknown; constraint?: unknown; cause?: unknown };
     if (value.code === '23505' && (value.constraint === 'operation_key_identity'
-      || value.constraint === 'one_primary_claim_per_call')) return true;
+      || value.constraint === 'one_primary_claim_per_call'
+      || value.constraint === 'one_notification_per_booking')) return true;
     error = value.cause;
   }
   return false;
@@ -74,6 +75,7 @@ export class PgCallOperationRepository implements OperationRepository {
   }
 
   async claim(trusted: { tenantId: string; callId: string }, claim: OperationClaim): Promise<ClaimResult> {
+    if (claim.kind === 'BOOKING_SMS') return this.claimBookingSms(trusted, claim);
     if (!this.#available) return { status: 'DEPENDENCY_UNAVAILABLE' };
     try {
       return await poolTransaction<ClaimResult>(this.pool, async (tx) => {
@@ -159,6 +161,67 @@ export class PgCallOperationRepository implements OperationRepository {
     }
   }
 
+  /**
+   * Child `BOOKING_SMS` claim (R-01 §6/§7): only one notification per confirmed
+   * parent BOOKING of the same tenant/call. It never changes session handling,
+   * the primary reference or the booking gate. The recipient/profile are pinned
+   * in the returned claim so a later config change cannot redirect the send.
+   */
+  private async claimBookingSms(trusted: { tenantId: string; callId: string },
+    claim: { readonly kind: 'BOOKING_SMS'; readonly parentOperationId: string }): Promise<ClaimResult> {
+    if (!this.#available) return { status: 'DEPENDENCY_UNAVAILABLE' };
+    try {
+      return await poolTransaction<ClaimResult>(this.pool, async (tx) => {
+        await lockTenantRows(tx, trusted.tenantId);
+        const { cutoff } = await databaseTime(tx);
+        const session = await readSession(tx, trusted, cutoff);
+        if (session === null) return { status: 'CALL_CONTEXT_EXPIRED' };
+        let digest: Buffer;
+        try {
+          digest = createHmac('sha256', this.keys.key('idempotency', session.keyId))
+            .update(operationKeyMaterial('BOOKING_SMS', trusted.callId, claim), 'utf8').digest();
+        } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
+
+        // Same stable key returns the original child, never a second send.
+        const existing = await findOperation(tx, trusted.tenantId, digest, cutoff);
+        if (existing !== null) return replay(tx, trusted.tenantId, existing, cutoff);
+
+        // Parent must be a COMPLETED BOOKING of this same tenant/call and live.
+        const parent = (await tx.execute<{ operationId: string }>(sql`SELECT operation_id AS "operationId"
+          FROM public.operations WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId}
+            AND operation_id=${claim.parentOperationId} AND kind='BOOKING' AND status='COMPLETED'
+            AND result_code='BOOKED' AND expires_at>${cutoff}::timestamptz`)).rows[0];
+        if (parent === undefined) return { status: 'PARENT_NOT_ELIGIBLE' };
+
+        // One notification per booking; also enforced by the partial unique index.
+        const child = await findChildByParent(tx, trusted.tenantId, trusted.callId,
+          claim.parentOperationId, cutoff);
+        if (child !== null) return replay(tx, trusted.tenantId, child, cutoff);
+
+        const config = await readConfig(tx, trusted.tenantId, cutoff);
+        if (config === null || config.lifecycle !== 'CONFIGURED') return { status: 'TENANT_NOT_SERVICEABLE' };
+        if (config.smsProfileRef === null) return { status: 'TENANT_NOT_SERVICEABLE' };
+
+        const operationId = randomUUID();
+        const ownerToken = randomUUID();
+        await tx.execute(sql`INSERT INTO public.operations
+          (operation_id,tenant_id,call_id,kind,operation_key,status,parent_operation_id,parent_kind,
+           provider_profile_ref,calendar_ref,external_ref,owner_token,dispatch_state,first_seen_at,expires_at)
+          VALUES (${operationId},${trusted.tenantId},${trusted.callId},'BOOKING_SMS',${digest},'PENDING',
+            ${claim.parentOperationId},'BOOKING',${config.smsProfileRef},NULL,NULL,${ownerToken},'PREPARED',
+            ${cutoff}::timestamptz,${session.expiryText}::timestamptz)`);
+        return { status: 'CLAIMED', operationId, ownerToken, ownerVersion: '0',
+          expiresAt: new Date(session.expiryText), operationKind: 'BOOKING_SMS',
+          providerProfileRef: config.smsProfileRef, calendarRef: null, externalRef: null,
+          smsRecipient: config.employeePhone };
+      });
+    } catch (error: unknown) {
+      if (error instanceof OperationError) throw error;
+      if (operationCollision(error)) return this.replayAfterCollision(trusted, claim);
+      return { status: 'DEPENDENCY_UNAVAILABLE' };
+    }
+  }
+
   /** Read-only replay lookup: same stable key, never a new PENDING intent. */
   async lookup(trusted: { tenantId: string; callId: string }, claim: OperationClaim): Promise<ReplayLookupResult | null> {
     if (!this.#available) return { status: 'DEPENDENCY_UNAVAILABLE' };
@@ -231,7 +294,7 @@ export class PgCallOperationRepository implements OperationRepository {
         const { cutoff } = await databaseTime(tx);
         const operation = await readOperation(tx, trusted, request.operationId, cutoff);
         if (operation === null) return { status: 'EXPIRED' };
-        const kind = operation.kind as PrimaryOperationKind;
+        const kind = operation.kind as OperationKind;
         if (!validOutcome(kind, request.outcome)) return { status: 'INVALID_TRANSITION' };
         if (operation.status !== 'PENDING') {
           const same = operation.status === request.outcome.status
@@ -331,8 +394,13 @@ export class PgCallOperationRepository implements OperationRepository {
         const digest = createHmac('sha256', this.keys.key('idempotency', session.keyId))
           .update(operationKeyMaterial(claim.kind, trusted.callId, claim), 'utf8').digest();
         const existing = await findOperation(tx, trusted.tenantId, digest, cutoff);
-        return existing === null ? { status: 'DEPENDENCY_UNAVAILABLE' as const }
-          : replay(tx, trusted.tenantId, existing, cutoff);
+        if (existing !== null) return replay(tx, trusted.tenantId, existing, cutoff);
+        if (claim.kind === 'BOOKING_SMS') {
+          const child = await findChildByParent(tx, trusted.tenantId, trusted.callId,
+            claim.parentOperationId, cutoff);
+          if (child !== null) return replay(tx, trusted.tenantId, child, cutoff);
+        }
+        return { status: 'DEPENDENCY_UNAVAILABLE' as const };
       });
     } catch { return { status: 'DEPENDENCY_UNAVAILABLE' as const }; }
   }
@@ -368,6 +436,18 @@ async function findOperation(tx: TenantTransaction, tenantId: string, digest: Bu
   return result.rows[0] ?? null;
 }
 
+/** Existing child notification of a parent BOOKING, if any (live row only). */
+async function findChildByParent(tx: TenantTransaction, tenantId: string, callId: string,
+  parentOperationId: string, cutoff: string): Promise<OperationRow | null> {
+  const result = await tx.execute<OperationRow>(sql`SELECT operation_id AS "operationId",kind,status,
+    result_code AS "resultCode",owner_token AS "ownerToken",owner_version::text AS "ownerVersion",
+    dispatch_state AS "dispatchState",dispatch_attempt AS "dispatchAttempt",expires_at::text AS "expiryText",
+    call_id AS "callId",sms_alert_recorded AS "smsAlertRecorded" FROM public.operations
+    WHERE tenant_id=${tenantId} AND call_id=${callId} AND parent_operation_id=${parentOperationId}
+      AND kind='BOOKING_SMS' AND expires_at>${cutoff}::timestamptz`);
+  return result.rows[0] ?? null;
+}
+
 function smsFailureCode(outcome: OperationOutcomeInput): 'SMS_REJECTED' | 'SMS_OUTCOME_UNKNOWN' | 'SMS_NOT_SENT' | null {
   if (outcome.status === 'UNCERTAIN') return 'SMS_OUTCOME_UNKNOWN';
   if (outcome.status !== 'FAILED') return null;
@@ -387,7 +467,7 @@ async function readOperation(tx: TenantTransaction, trusted: { tenantId: string;
 }
 
 async function replay(tx: TenantTransaction, tenantId: string, row: OperationRow, cutoff: string): Promise<Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>> {
-  const kind = row.kind as PrimaryOperationKind;
+  const kind = row.kind as OperationKind;
   let notification: NotificationStatus | null = null;
   if (kind === 'BOOKING' && row.status === 'COMPLETED') {
     const child = (await tx.execute<{ status: string; resultCode: string | null }>(sql`SELECT status,

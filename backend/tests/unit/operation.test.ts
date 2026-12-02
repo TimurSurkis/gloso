@@ -40,9 +40,24 @@ describe('operation key material and outcome matrix', () => {
     expect(operationKeyMaterial('RELAY_SMS', callId, { kind: 'RELAY_SMS' })).not.toBe(first);
   });
 
+  it('derives a booking-SMS key only from the confirmed parent id', () => {
+    const parent = randomUUID();
+    const child = { kind: 'BOOKING_SMS' as const, parentOperationId: parent };
+    const first = operationKeyMaterial('BOOKING_SMS', callId, child);
+    expect(operationKeyMaterial('BOOKING_SMS', callId, { ...child })).toBe(first);
+    expect(first).toContain(parent);
+    expect(first).not.toContain(callId);
+    expect(first).not.toContain(serviceId);
+    expect(operationKeyMaterial('BOOKING_SMS', callId, { kind: 'BOOKING_SMS', parentOperationId: randomUUID() }))
+      .not.toBe(first);
+  });
+
   it('rejects mixed kind/claim pairs instead of inventing a key', () => {
     expect(() => operationKeyMaterial('RELAY_SMS', callId, booking)).toThrow(OperationError);
     expect(() => operationKeyMaterial('BOOKING', callId, { kind: 'RELAY_SMS' })).toThrow(OperationError);
+    expect(() => operationKeyMaterial('BOOKING_SMS', callId, booking)).toThrow(OperationError);
+    expect(() => operationKeyMaterial('BOOKING', callId, { kind: 'BOOKING_SMS', parentOperationId: randomUUID() }))
+      .toThrow(OperationError);
   });
 
   it('accepts only whole-minute UTC-second booking visits up to one day', () => {
@@ -54,6 +69,8 @@ describe('operation key material and outcome matrix', () => {
     expect(validOperationClaim({ ...booking, configVersion: '01' })).toBe(false);
     expect(validOperationClaim({ ...booking, serviceId: 'not-a-uuid' })).toBe(false);
     expect(validOperationClaim({ kind: 'RELAY_SMS' })).toBe(true);
+    expect(validOperationClaim({ kind: 'BOOKING_SMS', parentOperationId: randomUUID() })).toBe(true);
+    expect(validOperationClaim({ kind: 'BOOKING_SMS', parentOperationId: 'not-a-uuid' })).toBe(false);
   });
 
   it('keeps success and failure codes separated per operation kind', () => {
@@ -61,9 +78,12 @@ describe('operation key material and outcome matrix', () => {
     expect(validOutcome('BOOKING', { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' })).toBe(false);
     expect(validOutcome('RELAY_SMS', { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' })).toBe(true);
     expect(validOutcome('RELAY_SMS', { status: 'COMPLETED', resultCode: 'BOOKED' })).toBe(false);
+    expect(validOutcome('BOOKING_SMS', { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' })).toBe(true);
+    expect(validOutcome('BOOKING_SMS', { status: 'COMPLETED', resultCode: 'BOOKED' })).toBe(false);
     expect(validOutcome('BOOKING', { status: 'FAILED', resultCode: 'SLOT_CONFLICT' })).toBe(true);
     expect(validOutcome('BOOKING', { status: 'FAILED', resultCode: 'NOT_SENT' })).toBe(false);
     expect(validOutcome('RELAY_SMS', { status: 'FAILED', resultCode: 'NOT_SENT' })).toBe(true);
+    expect(validOutcome('BOOKING_SMS', { status: 'FAILED', resultCode: 'NOT_SENT' })).toBe(true);
     expect(validOutcome('RELAY_SMS', { status: 'FAILED', resultCode: null })).toBe(true);
     expect(validOutcome('BOOKING', { status: 'UNCERTAIN' })).toBe(true);
   });
@@ -77,6 +97,8 @@ describe('operation use cases validate trusted input before the repository', () 
       [context, null], [context, { ...booking, kind: 'OTHER' }], [context, { ...booking, extra: 1 }],
       [context, { ...booking, startAt: '2026-12-01T09:00:00Z' }], [context, { ...booking, configVersion: '07' }],
       [context, { ...booking, startAt: new Date('2026-12-01T09:00:00.500Z') }],
+      [context, { kind: 'BOOKING_SMS' }], [context, { kind: 'BOOKING_SMS', parentOperationId: 'nope' }],
+      [context, { kind: 'BOOKING_SMS', parentOperationId: randomUUID(), extra: 1 }],
     ] as const) {
       await expect(useCase.execute(badContext, badClaim)).rejects.toMatchObject({ code: 'OPERATION_INVALID' });
     }
@@ -88,6 +110,9 @@ describe('operation use cases validate trusted input before the repository', () 
     await expect(useCase.execute(context, booking)).resolves.toEqual(claimed);
     expect(operations.claim).toHaveBeenCalledWith(context, booking);
     await expect(useCase.execute(context, { kind: 'RELAY_SMS' })).resolves.toEqual(claimed);
+    const child = { kind: 'BOOKING_SMS' as const, parentOperationId: randomUUID() };
+    await expect(useCase.execute(context, child)).resolves.toEqual(claimed);
+    expect(operations.claim).toHaveBeenCalledWith(context, child);
   });
 
   it('validates authorize owner fields and optional config version', async () => {

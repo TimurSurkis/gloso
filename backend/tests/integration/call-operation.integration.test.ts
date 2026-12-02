@@ -77,6 +77,84 @@ describe('single primary operation protocol on isolated PostgreSQL', () => {
     });
   });
 
+  it('claims one BOOKING_SMS only for a completed same-call booking and replays it', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant();
+      const parent = await d.claim.execute(d.context(tenant), d.booking(tenant));
+      if (parent.status !== 'CLAIMED') throw new Error('unreachable');
+      const childClaim = { kind: 'BOOKING_SMS' as const, parentOperationId: parent.operationId };
+
+      // Parent is still PENDING: no child row, no session/gate change.
+      expect(await d.claim.execute(d.context(tenant), childClaim)).toEqual({ status: 'PARENT_NOT_ELIGIBLE' });
+      expect(await d.operations(tenant)).toHaveLength(1);
+
+      const authorized = await d.authorize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parent.ownerVersion, configVersion: tenant.configVersion });
+      if (authorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: authorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+      const sessionBefore = await d.session(tenant);
+      const gateBefore = await d.bookingGate(tenant.tenantId);
+
+      const claimed = await d.claim.execute(d.context(tenant), childClaim);
+      expect(claimed).toMatchObject({ status: 'CLAIMED', operationKind: 'BOOKING_SMS', ownerVersion: '0',
+        providerProfileRef: 'mock', calendarRef: null, externalRef: null, smsRecipient: '+15005550099' });
+      if (claimed.status !== 'CLAIMED') throw new Error('unreachable');
+      const child = await d.operation(claimed.operationId);
+      expect(child).toMatchObject({ tenant_id: tenant.tenantId, call_id: tenant.callId, kind: 'BOOKING_SMS',
+        parent_operation_id: parent.operationId, parent_kind: 'BOOKING', status: 'PENDING',
+        dispatch_state: 'PREPARED', dispatch_attempt: 0, provider_profile_ref: 'mock',
+        calendar_ref: null, external_ref: null, owner_token: claimed.ownerToken });
+      // The child notification never changes the primary session or booking gate.
+      expect(await d.session(tenant)).toEqual(sessionBefore);
+      expect(await d.bookingGate(tenant.tenantId)).toEqual(gateBefore);
+
+      expect(await d.claim.execute(d.context(tenant), childClaim)).toEqual({ status: 'OPERATION_REPLAY',
+        operationId: claimed.operationId, operationKind: 'BOOKING_SMS', operationStatus: 'PENDING',
+        resultCode: null, notificationStatus: null });
+      expect(await d.operations(tenant)).toHaveLength(2);
+    });
+  });
+
+  it('refuses a BOOKING_SMS child for a foreign, relay or offboarding parent', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant();
+      const foreign = await d.makeTenant();
+      const foreignParent = await d.claim.execute(d.context(foreign), d.booking(foreign));
+      if (foreignParent.status !== 'CLAIMED') throw new Error('unreachable');
+      expect(await d.claim.execute(d.context(tenant), { kind: 'BOOKING_SMS',
+        parentOperationId: foreignParent.operationId })).toEqual({ status: 'PARENT_NOT_ELIGIBLE' });
+
+      const relayTenant = await d.makeTenant();
+      const relay = await d.claim.execute(d.context(relayTenant), { kind: 'RELAY_SMS' });
+      if (relay.status !== 'CLAIMED') throw new Error('unreachable');
+      const relayAuthorized = await d.authorize.execute(d.context(relayTenant), { operationId: relay.operationId,
+        ownerToken: relay.ownerToken, ownerVersion: relay.ownerVersion });
+      if (relayAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(relayTenant), { operationId: relay.operationId,
+        ownerToken: relay.ownerToken, ownerVersion: relayAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' } }, d.permit);
+      expect(await d.claim.execute(d.context(relayTenant), { kind: 'BOOKING_SMS',
+        parentOperationId: relay.operationId })).toEqual({ status: 'PARENT_NOT_ELIGIBLE' });
+
+      const offboarding = await d.makeTenant();
+      const offParent = await d.claim.execute(d.context(offboarding), d.booking(offboarding));
+      if (offParent.status !== 'CLAIMED') throw new Error('unreachable');
+      const offAuthorized = await d.authorize.execute(d.context(offboarding), { operationId: offParent.operationId,
+        ownerToken: offParent.ownerToken, ownerVersion: offParent.ownerVersion,
+        configVersion: offboarding.configVersion });
+      if (offAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(offboarding), { operationId: offParent.operationId,
+        ownerToken: offParent.ownerToken, ownerVersion: offAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+      await d.client.query(`UPDATE tenant_config SET lifecycle='OFFBOARDING',offboarded_at=now(),
+        erase_after=now()+interval '336 hours' WHERE tenant_id=$1`, [offboarding.tenantId]);
+      expect(await d.claim.execute(d.context(offboarding), { kind: 'BOOKING_SMS',
+        parentOperationId: offParent.operationId })).toEqual({ status: 'TENANT_NOT_SERVICEABLE' });
+    });
+  });
+
   it('returns CALL_ALREADY_HANDLED for any new key after a completed operation', async () => {
     await withOperationFixture(async (d) => {
       const tenant = await d.makeTenant();

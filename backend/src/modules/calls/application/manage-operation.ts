@@ -17,7 +17,8 @@ const contextSchema = z.object({ tenantId: tenantIdSchema, callId: tenantIdSchem
 const bookingClaimSchema = z.object({ kind: z.literal('BOOKING'), serviceId: tenantIdSchema,
   startAt: z.date(), endAt: z.date(), configVersion: expectedVersionSchema }).strict();
 const relayClaimSchema = z.object({ kind: z.literal('RELAY_SMS') }).strict();
-const claimSchema = z.union([bookingClaimSchema, relayClaimSchema]);
+const bookingSmsClaimSchema = z.object({ kind: z.literal('BOOKING_SMS'), parentOperationId: tenantIdSchema }).strict();
+const claimSchema = z.union([bookingClaimSchema, relayClaimSchema, bookingSmsClaimSchema]);
 const authorizeSchema = z.object({ operationId: tenantIdSchema, ownerToken: tenantIdSchema,
   ownerVersion: expectedVersionSchema, configVersion: expectedVersionSchema.optional() }).strict();
 const resultCodeSchema = z.enum(['BOOKED', 'SLOT_CONFLICT', 'STALE_SLOT', 'CALENDAR_UNAVAILABLE_BEFORE_CREATE',
@@ -114,7 +115,8 @@ export class FinalizeOperation {
     const value = parsed.data as FinalizeRequest;
     // The kind is only known inside the repository; the caller still supplies a
     // closed outcome shape here so no arbitrary success code reaches SQL.
-    if (!validOutcome('BOOKING', value.outcome) && !validOutcome('RELAY_SMS', value.outcome))
+    if (!validOutcome('BOOKING', value.outcome) && !validOutcome('RELAY_SMS', value.outcome)
+      && !validOutcome('BOOKING_SMS', value.outcome))
       throw new OperationError('OPERATION_INVALID');
     return this.operations.finalize(trusted, value, permit);
   }

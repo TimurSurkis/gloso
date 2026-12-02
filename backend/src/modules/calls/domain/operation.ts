@@ -10,6 +10,9 @@
  */
 
 export type PrimaryOperationKind = 'BOOKING' | 'RELAY_SMS';
+/** `BOOKING_SMS` is a child notification of a confirmed BOOKING, never a second
+ * primary opportunity for the conversation. */
+export type OperationKind = PrimaryOperationKind | 'BOOKING_SMS';
 export type OperationStatus = 'PENDING' | 'COMPLETED' | 'FAILED' | 'UNCERTAIN';
 export type OperationResultCode = 'BOOKED' | 'SLOT_CONFLICT' | 'STALE_SLOT'
   | 'CALENDAR_UNAVAILABLE_BEFORE_CREATE' | 'ACCEPTED_BY_PROVIDER' | 'REJECTED_NO_EFFECT' | 'NOT_SENT'
@@ -23,11 +26,13 @@ export interface TrustedOperationContext {
 }
 
 /** Booking claims carry the verified slot facts; Relay has one logical key per
- * conversation regardless of intent or message text. */
+ * conversation regardless of intent or message text. A booking-SMS child key
+ * is only its confirmed parent booking. */
 export type OperationClaim =
   | { readonly kind: 'BOOKING'; readonly serviceId: string; readonly startAt: Date; readonly endAt: Date;
       readonly configVersion: string }
-  | { readonly kind: 'RELAY_SMS' };
+  | { readonly kind: 'RELAY_SMS' }
+  | { readonly kind: 'BOOKING_SMS'; readonly parentOperationId: string };
 
 export const OPERATION_KEY_DOMAIN = 'gloso:operation:v1';
 /** Engineering lease default from R-03 §9; it only triggers reconciliation. */
@@ -44,12 +49,17 @@ export class OperationError extends Error {
 
 /** Canonical, compact material for the idempotency HMAC. Booking uses only
  * call/service/UTC bounds from the verified slot claims; Relay uses the call
- * and its kind. Neither includes the token string, TTL or personal content. */
-export function operationKeyMaterial(kind: PrimaryOperationKind, callId: string, claim: OperationClaim): string {
+ * and its kind; the child booking SMS uses only its parent booking id. Neither
+ * includes the token string, TTL or personal content. */
+export function operationKeyMaterial(kind: OperationKind, callId: string, claim: OperationClaim): string {
   if (kind === 'BOOKING') {
     if (claim.kind !== 'BOOKING') throw new OperationError('OPERATION_INVALID');
     return JSON.stringify([OPERATION_KEY_DOMAIN, 'BOOKING', callId, claim.serviceId,
       claim.startAt.toISOString(), claim.endAt.toISOString()]);
+  }
+  if (kind === 'BOOKING_SMS') {
+    if (claim.kind !== 'BOOKING_SMS') throw new OperationError('OPERATION_INVALID');
+    return JSON.stringify([OPERATION_KEY_DOMAIN, 'BOOKING_SMS', claim.parentOperationId]);
   }
   if (claim.kind !== 'RELAY_SMS') throw new OperationError('OPERATION_INVALID');
   return JSON.stringify([OPERATION_KEY_DOMAIN, 'RELAY_SMS', callId]);
@@ -59,6 +69,7 @@ export function operationKeyMaterial(kind: PrimaryOperationKind, callId: string,
  * the slot token; no rounding to the slot grid is applied here. */
 export function validOperationClaim(claim: OperationClaim): boolean {
   if (claim.kind === 'RELAY_SMS') return true;
+  if (claim.kind === 'BOOKING_SMS') return uuidPattern.test(claim.parentOperationId);
   const duration = claim.endAt.getTime() - claim.startAt.getTime();
   return uuidPattern.test(claim.serviceId) && versionPattern.test(claim.configVersion)
     && BigInt(claim.configVersion) <= MAX_VERSION
@@ -76,7 +87,7 @@ const bookingFailures: readonly OperationResultCode[] = ['SLOT_CONFLICT', 'STALE
   'CALENDAR_UNAVAILABLE_BEFORE_CREATE', 'REJECTED_NO_EFFECT'];
 const smsFailures: readonly OperationResultCode[] = ['REJECTED_NO_EFFECT', 'NOT_SENT'];
 
-export function validOutcome(kind: PrimaryOperationKind, outcome: OperationOutcomeInput): boolean {
+export function validOutcome(kind: OperationKind, outcome: OperationOutcomeInput): boolean {
   if (outcome.status === 'COMPLETED')
     return kind === 'BOOKING' ? outcome.resultCode === 'BOOKED' : outcome.resultCode === 'ACCEPTED_BY_PROVIDER';
   if (outcome.status === 'UNCERTAIN') return true;
@@ -86,11 +97,11 @@ export function validOutcome(kind: PrimaryOperationKind, outcome: OperationOutco
 
 export type ClaimResult =
   | { readonly status: 'CLAIMED'; readonly operationId: string; readonly ownerToken: string;
-      readonly ownerVersion: string; readonly expiresAt: Date; readonly operationKind: PrimaryOperationKind;
+      readonly ownerVersion: string; readonly expiresAt: Date; readonly operationKind: OperationKind;
       readonly providerProfileRef: string; readonly calendarRef: string | null; readonly externalRef: string | null;
       readonly smsRecipient: string | null }
   | { readonly status: 'OPERATION_REPLAY'; readonly operationId: string;
-      readonly operationKind: PrimaryOperationKind; readonly operationStatus: OperationStatus;
+      readonly operationKind: OperationKind; readonly operationStatus: OperationStatus;
       readonly resultCode: OperationResultCode | null; readonly notificationStatus: NotificationStatus | null }
   | { readonly status: 'CALL_ALREADY_HANDLED' }
   | { readonly status: 'PENDING_VERIFICATION' }
@@ -99,6 +110,9 @@ export type ClaimResult =
   | { readonly status: 'TENANT_NOT_SERVICEABLE' }
   | { readonly status: 'SERVICE_NOT_FOUND' }
   | { readonly status: 'STALE_SLOT' }
+  /** A booking-SMS child may only be claimed for a COMPLETED BOOKING of the
+   * same tenant/call; foreign, missing or unfinished parents are refused. */
+  | { readonly status: 'PARENT_NOT_ELIGIBLE' }
   | { readonly status: 'DEPENDENCY_UNAVAILABLE' };
 
 export type AuthorizeResult =

@@ -33,7 +33,8 @@ export type SlotTokenVerification =
   | { readonly status: 'INVALID' };
 
 export interface SlotTokenCodec {
-  issue(claims: SlotClaims, now: Date): string;
+  /** `maxExpiresAt` clamps expiry (call expiry); default TTL 15 minutes. */
+  issue(claims: SlotClaims, now: Date, maxExpiresAt?: Date): string;
   verify(token: string, now: Date): SlotTokenVerification;
 }
 

@@ -1,5 +1,5 @@
 import type { EncryptionPermit } from '../../audit/application/ports.js';
-import type { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../calls/application/manage-operation.js';
+import type { AuthorizeOperation, ClaimOperation, FinalizeOperation, ReplayLookupResult } from '../../calls/application/manage-operation.js';
 import type { ClaimResult, OperationOutcomeInput, TrustedOperationContext } from '../../calls/domain/operation.js';
 import type { CalendarEventContent, CalendarPort, CalendarTarget } from '../domain/calendar-port.js';
 import type { ReconcileRecovery } from './reconcile-recovery.js';
@@ -52,6 +52,12 @@ export class DispatchBooking {
     /** Optional read-only post-UNKNOWN reconciliation; never re-dispatches. */
     private readonly reconcile?: ReconcileRecovery,
   ) {}
+
+  /** Read-only replay lookup for an expired signed slot; never inserts. */
+  lookup(trusted: TrustedOperationContext, slot: VerifiedSlotFacts): Promise<ReplayLookupResult | null> {
+    return this.claimOperation.lookup(trusted, { kind: 'BOOKING', serviceId: slot.serviceId,
+      startAt: slot.startAt, endAt: slot.endAt, configVersion: slot.configVersion });
+  }
 
   async execute(input: DispatchBookingInput, permit: EncryptionPermit): Promise<DispatchBookingResult> {
     const claim = await this.claimOperation.execute(input.trusted, { kind: 'BOOKING',

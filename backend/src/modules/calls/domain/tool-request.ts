@@ -36,6 +36,14 @@ export type PreferredTime =
   | { readonly kind: 'ANY' }
   | { readonly kind: 'REQUEST'; readonly text: string };
 
+export interface AvailabilityRequest {
+  /** `null` means the catalogue service is not identified: UNKNOWN_SERVICE. */
+  readonly serviceId: string | null;
+  readonly rangeStart: Date;
+  readonly rangeEnd: Date;
+  readonly limit: number;
+}
+
 export interface BookingRequest extends ToolRequestCommon { readonly slotId: string }
 export interface RelayRequest extends ToolRequestCommon {
   readonly preferredTime: PreferredTime;
@@ -128,6 +136,77 @@ function parseCommon(obj: Record<string, unknown>): ToolRequestCommon {
   };
 }
 
+const TOKEN = /^[a-z][a-z0-9_-]{0,63}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const INSTANT = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,3})?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+const MAX_RANGE_MS = 367 * 24 * 60 * 60 * 1000;
+
+/**
+ * Strict RFC3339 instant with an explicit offset/Z, excluding `-00:00`.
+ * Pure domain parser (no timezone library); invalid calendar dates are rejected
+ * rather than normalized. Returns UTC `Date` or `null`.
+ */
+export function parseRfc3339Instant(value: string): Date | null {
+  const match = INSTANT.exec(value);
+  if (match === null || value.endsWith('-00:00')) return null;
+  const year = Number(match[1]); const month = Number(match[2]); const day = Number(match[3]);
+  const hour = Number(match[4]); const minute = Number(match[5]); const second = Number(match[6]);
+  const fraction = match[7];
+  const zone = match[8]!;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  let offsetMinutes = 0;
+  if (zone !== 'Z') {
+    const sign = zone[0] === '+' ? 1 : -1;
+    const offsetHours = Number(zone.slice(1, 3)); const offsetMins = Number(zone.slice(4, 6));
+    if (offsetHours > 23 || offsetMins > 59) return null;
+    offsetMinutes = sign * (offsetHours * 60 + offsetMins);
+  }
+  const millis = fraction === undefined ? 0 : Number((fraction.slice(1) + '000').slice(0, 3));
+  const local = new Date(0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second, millis);
+  if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month - 1 || local.getUTCDate() !== day
+    || local.getUTCHours() !== hour || local.getUTCMinutes() !== minute || local.getUTCSeconds() !== second) return null;
+  return new Date(local.getTime() - offsetMinutes * 60_000);
+}
+
+function instantField(value: unknown, field: string): Date {
+  if (value === undefined || value === null) throw new ToolRequestInvalid(field, 'REQUIRED');
+  if (typeof value !== 'string') throw new ToolRequestInvalid(field, 'INVALID_TYPE');
+  const parsed = parseRfc3339Instant(value);
+  if (parsed === null) throw new ToolRequestInvalid(field, 'INVALID_FORMAT');
+  return parsed;
+}
+
+/** Strict AvailabilityRequest schema. Caller identity is never read here. */
+export function parseAvailabilityRequest(body: unknown): AvailabilityRequest {
+  if (!isPlainObject(body)) throw new ToolRequestInvalid('$', 'INVALID_TYPE');
+  unknownKeys(body, ['service_id', 'range_start', 'range_end', 'limit']);
+
+  const rawService = body['service_id'];
+  let serviceId: string | null;
+  if (rawService === undefined) throw new ToolRequestInvalid('service_id', 'REQUIRED');
+  if (rawService === null) serviceId = null;
+  else if (typeof rawService !== 'string') throw new ToolRequestInvalid('service_id', 'INVALID_TYPE');
+  else if (!UUID.test(rawService)) throw new ToolRequestInvalid('service_id', 'INVALID_FORMAT');
+  else serviceId = rawService;
+
+  const rangeStart = instantField(body['range_start'], 'range_start');
+  const rangeEnd = instantField(body['range_end'], 'range_end');
+  const span = rangeEnd.getTime() - rangeStart.getTime();
+  if (span <= 0 || span > MAX_RANGE_MS) throw new ToolRequestInvalid('range_end', 'OUT_OF_RANGE');
+
+  const rawLimit = body['limit'];
+  let limit = 5;
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== 'number') throw new ToolRequestInvalid('limit', 'INVALID_TYPE');
+    if (!Number.isInteger(rawLimit)) throw new ToolRequestInvalid('limit', 'INVALID_FORMAT');
+    if (rawLimit < 1 || rawLimit > 20) throw new ToolRequestInvalid('limit', 'OUT_OF_RANGE');
+    limit = rawLimit;
+  }
+  return { serviceId, rangeStart, rangeEnd, limit };
+}
+
 /** Strict schema phase. Call AFTER `scanMissing` returned empty. */
 export function parseBookingRequest(body: unknown): BookingRequest {
   if (!isPlainObject(body)) throw new ToolRequestInvalid('$', 'INVALID_TYPE');
@@ -144,7 +223,11 @@ export function parseRelayRequest(body: unknown): RelayRequest {
   if (typeof intent !== 'string') throw new ToolRequestInvalid('intent', 'REQUIRED');
   if (!(INTENTS as readonly string[]).includes(intent)) throw new ToolRequestInvalid('intent', 'INVALID_FORMAT');
   const relayToken = body['relay_token'];
-  if (relayToken !== undefined && relayToken !== null && typeof relayToken !== 'string') throw new ToolRequestInvalid('relay_token', 'INVALID_TYPE');
+  if (relayToken !== undefined && relayToken !== null) {
+    if (typeof relayToken !== 'string') throw new ToolRequestInvalid('relay_token', 'INVALID_TYPE');
+    if (relayToken.length > 2048) throw new ToolRequestInvalid('relay_token', 'TOO_LONG');
+    if (!TOKEN.test(relayToken)) throw new ToolRequestInvalid('relay_token', 'INVALID_FORMAT');
+  }
   return { ...parseCommon(body), preferredTime: preferred, intent: intent as RelayIntent, relayToken: relayToken ?? null };
 }
 

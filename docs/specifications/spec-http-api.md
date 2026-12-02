@@ -9,8 +9,12 @@ services/schedule replacement, activate/pause, operations/audits)
 Это не весь R-05: остальные Admin/provider routes остаются не подключёнными.
 Реализация 30.11.2026 (Option A, шаг 1): HTTP Tools `POST /tools/context`, `POST /tools/bookings`, `POST /tools/relay`
 + `INCOMPLETE_REQUEST` (D-078) + `PgCallContextResolver` (server-side binding, V-02 production blocked; local-mock transport
-non-production `TOOLS_MOCK_TOKEN`+`X-Test-Call-Id`); trusted context only. `/tools/availability`, `relay_token`/`gloso:relay:v1`,
-`BOOKING_SMS`, SMS renderer, `RELAY_*`-основания `CALENDAR_*`/`UNKNOWN_SERVICE`/`NO_SLOTS`, production-live V-02 — шаг 3/блокеры.
+non-production `TOOLS_MOCK_TOKEN`+`X-Test-Call-Id`); trusted context only.
+Реализация 02.12.2026 (Option A, шаг 3a): `POST /tools/availability`, `relay_token`/`gloso:relay:v1`,
+`RELAY_*`-основания `CALENDAR_UNAVAILABLE`/`UNKNOWN_SERVICE`/`NO_SLOTS` (с подписанным proof, без доверия словам LLM),
+replay-lookup до проверки свежести proof для `/tools/relay` и истёкшего слота `/tools/bookings`,
+`CALENDAR_UNAVAILABLE_BEFORE_CREATE` с relay_token, clamp expiry slot/relay token к expiry сессии. `BOOKING_SMS`,
+полный Unicode/segment SMS renderer, production-live V-02 — по-прежнему шаг 3/блокеры.
 
 ## 1. Общие правила
 

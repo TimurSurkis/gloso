@@ -9,7 +9,7 @@ import type { CallState } from '../../modules/calls/domain/lifecycle.js';
 import { OperationError, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
 import type { ClaimResult, FinalizeResult, NotificationStatus, OperationClaim, OperationResultCode,
   OperationStatus, OperationOutcomeInput, PrimaryOperationKind } from '../../modules/calls/domain/operation.js';
-import type { AuthorizeRequest, FinalizeRequest, OperationRepository } from '../../modules/calls/application/manage-operation.js';
+import type { AuthorizeRequest, FinalizeRequest, OperationRepository, ReplayLookupResult } from '../../modules/calls/application/manage-operation.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
@@ -157,6 +157,26 @@ export class PgCallOperationRepository implements OperationRepository {
       if (operationCollision(error)) return this.replayAfterCollision(trusted, claim);
       return { status: 'DEPENDENCY_UNAVAILABLE' };
     }
+  }
+
+  /** Read-only replay lookup: same stable key, never a new PENDING intent. */
+  async lookup(trusted: { tenantId: string; callId: string }, claim: OperationClaim): Promise<ReplayLookupResult | null> {
+    if (!this.#available) return { status: 'DEPENDENCY_UNAVAILABLE' };
+    try {
+      return await poolTransaction<ReplayLookupResult | null>(this.pool, async (tx) => {
+        await lockTenantRows(tx, trusted.tenantId);
+        const { cutoff } = await databaseTime(tx);
+        const session = await readSession(tx, trusted, cutoff);
+        if (session === null) return { status: 'CALL_CONTEXT_EXPIRED' };
+        let digest: Buffer;
+        try {
+          digest = createHmac('sha256', this.keys.key('idempotency', session.keyId))
+            .update(operationKeyMaterial(claim.kind, trusted.callId, claim), 'utf8').digest();
+        } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
+        const existing = await findOperation(tx, trusted.tenantId, digest, cutoff);
+        return existing === null ? null : replay(tx, trusted.tenantId, existing, cutoff);
+      });
+    } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
   }
 
   async authorize(trusted: { tenantId: string; callId: string }, request: AuthorizeRequest) {
@@ -366,7 +386,7 @@ async function readOperation(tx: TenantTransaction, trusted: { tenantId: string;
   return result.rows[0] ?? null;
 }
 
-async function replay(tx: TenantTransaction, tenantId: string, row: OperationRow, cutoff: string): Promise<ClaimResult> {
+async function replay(tx: TenantTransaction, tenantId: string, row: OperationRow, cutoff: string): Promise<Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>> {
   const kind = row.kind as PrimaryOperationKind;
   let notification: NotificationStatus | null = null;
   if (kind === 'BOOKING' && row.status === 'COMPLETED') {

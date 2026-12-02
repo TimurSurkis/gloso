@@ -45,8 +45,10 @@ describe('relay_token gloso:relay:v1', () => {
   it('tampering any field/signature/kid, non-canonical base64, dup keys, unknown reason => INVALID', () => {
     const token = codec.issue(claims(), now);
     const [kid, enc, sig] = token.split('.') as [string, string, string];
-    expect(codec.verify(`${kid}.${enc}.${sig.slice(0, -1)}A`, now).status).toBe('INVALID');
-    expect(codec.verify(`${kid}.${enc.slice(0, -1)}A.${sig}`, now).status).toBe('INVALID');
+    // Flip the final character to a different one (deterministic tamper).
+    const flip = (value: string): string => `${value.slice(0, -1)}${value.endsWith('A') ? 'B' : 'A'}`;
+    expect(codec.verify(`${kid}.${enc}.${flip(sig)}`, now).status).toBe('INVALID');
+    expect(codec.verify(`${kid}.${flip(enc)}.${sig}`, now).status).toBe('INVALID');
     expect(codec.verify(`nope.${enc}.${sig}`, now).status).toBe('INVALID');
     expect(codec.verify(token + 'x', now).status).toBe('INVALID');
     expect(codec.verify('a.b', now).status).toBe('INVALID');

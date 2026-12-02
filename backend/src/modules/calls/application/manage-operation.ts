@@ -50,7 +50,18 @@ export interface OperationRepository {
   /** `permit` is pre-reserved before the tenant transaction, exactly like the
    * lifecycle adapter; an unused reservation is not refunded. */
   finalize(trusted: TrustedOperationContext, request: FinalizeRequest, permit: EncryptionPermit): Promise<FinalizeResult>;
+  /**
+   * Read-only replay lookup under the tenant lock. Never inserts an operation
+   * intent; used to find an existing stable operation key before freshness
+   * checks of a signed relay/slot proof (R-05 §10/§11).
+   */
+  lookup?(trusted: TrustedOperationContext, claim: OperationClaim): Promise<ReplayLookupResult | null>;
 }
+
+export type ReplayLookupResult =
+  | Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>
+  | { readonly status: 'DEPENDENCY_UNAVAILABLE' }
+  | { readonly status: 'CALL_CONTEXT_EXPIRED' };
 
 function parseContext(context: unknown): TrustedOperationContext {
   const parsed = contextSchema.safeParse(context);
@@ -68,6 +79,17 @@ export class ClaimOperation {
     const value = parsed.data as OperationClaim;
     if (!validOperationClaim(value)) throw new OperationError('OPERATION_INVALID');
     return this.operations.claim(trusted, value);
+  }
+
+  /** Read-only replay lookup; no new operation intent is created. */
+  async lookup(context: unknown, claim: unknown): Promise<ReplayLookupResult | null> {
+    const trusted = parseContext(context);
+    const parsed = claimSchema.safeParse(claim);
+    if (!parsed.success) throw new OperationError('OPERATION_INVALID');
+    const value = parsed.data as OperationClaim;
+    if (!validOperationClaim(value)) throw new OperationError('OPERATION_INVALID');
+    if (this.operations.lookup === undefined) return null;
+    return this.operations.lookup(trusted, value);
   }
 }
 

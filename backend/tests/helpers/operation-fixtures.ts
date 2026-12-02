@@ -20,6 +20,12 @@ export interface OperationTenantOptions {
   serviceEnabled?: boolean;
   serviceDuration?: number;
   configVersion?: bigint;
+  schedule?: unknown;
+  minimumLeadMinutes?: number;
+  horizonDays?: number;
+  slotStepMinutes?: number;
+  bufferMinutes?: number;
+  closeOnPublicHolidays?: boolean;
 }
 
 export async function withOperationFixture(run: (data: Awaited<ReturnType<typeof operationFixture>>) => Promise<void>) {
@@ -60,7 +66,11 @@ async function operationFixture(fixture: TemporaryDatabase) {
       calendarRef: mode === 'CALENDAR' ? `operation-calendar-${n}@example.invalid` : null,
       calendarProfileRef: mode === 'CALENDAR' ? 'mock' : null,
       employeePhone: '+15005550099', smsProfileRef: 'mock', maxAiSeconds: 180,
-      schedule: { schema_version: 1, weekly: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] }, exceptions: [] },
+      minimumLeadMinutes: options.minimumLeadMinutes ?? 60, horizonDays: options.horizonDays ?? 14,
+      slotStepMinutes: options.slotStepMinutes ?? 30, bufferMinutes: options.bufferMinutes ?? 0,
+      closeOnPublicHolidays: options.closeOnPublicHolidays ?? true,
+      schedule: options.schedule ?? { schema_version: 1,
+        weekly: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] }, exceptions: [] },
       lifecycle: offboarding ? 'OFFBOARDING' : 'CONFIGURED',
       offboardedAt: offboarding ? now : null, eraseAfter: offboarding ? new Date(now.getTime() + 336 * 3_600_000) : null,
       createdAt: now, updatedAt: now });

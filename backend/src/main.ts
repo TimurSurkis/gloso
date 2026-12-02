@@ -42,6 +42,7 @@ import { ClaimOperation, AuthorizeOperation, FinalizeOperation } from './modules
 import { DispatchBooking } from './modules/bookings/application/dispatch-booking.js';
 import { DispatchRelay } from './modules/relay/application/dispatch-relay.js';
 import { HmacSlotToken } from './infrastructure/slot-token.js';
+import { HmacRelayToken } from './infrastructure/relay-token.js';
 import { HttpSmsPort } from './infrastructure/http-sms-port.js';
 import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
 import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
@@ -96,8 +97,9 @@ try {
     const resolver = new PgCallContextResolver(adminPool,
       localMockTransportVerifier(process.env['TOOLS_MOCK_TOKEN'] ?? ''));
     tools = { pool: adminPool, resolver, dispatchBooking, dispatchRelay,
-      slotToken: new HmacSlotToken(keys), permitProvider,
-      isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
+      slotToken: new HmacSlotToken(keys), relayToken: new HmacRelayToken(keys),
+      calendar, holidays: new PolishHolidayCalendar(),
+      permitProvider, isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       status: (id) => status.execute(id),
       activate: (id, body) => pilot.activate(id, body), setPaused: (id, body) => pilot.setPaused(id, body),

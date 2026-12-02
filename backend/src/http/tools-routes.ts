@@ -4,15 +4,22 @@ import { strictJson } from './admin-transport.js';
 import { DateTime } from 'luxon';
 import type { Pool } from 'pg';
 import type { CallContext, CallContextResolver, TransportCredentials } from '../modules/calls/domain/call-context.js';
-import { ToolRequestInvalid, parseBookingRequest, parseRelayRequest, scanMissing }
+import { ToolRequestInvalid, parseAvailabilityRequest, parseBookingRequest, parseRelayRequest, scanMissing }
   from '../modules/calls/domain/tool-request.js';
 import { contactCountryAllowed, normalizeContactPhone } from '../modules/calls/application/tool-phone.js';
 import type { EncryptionPermit } from '../modules/audit/application/ports.js';
 import type { DispatchBooking } from '../modules/bookings/application/dispatch-booking.js';
 import type { DispatchRelay } from '../modules/relay/application/dispatch-relay.js';
-import type { CalendarEventContent } from '../modules/bookings/domain/calendar-port.js';
+import type { CalendarEventContent, CalendarPort } from '../modules/bookings/domain/calendar-port.js';
 import type { SlotTokenCodec } from '../modules/scheduling/domain/slot-token.js';
 import type { OperationStatus, OperationResultCode, NotificationStatus } from '../modules/calls/domain/operation.js';
+import type { RelayReason, RelayTokenCodec } from '../modules/relay/domain/relay-token.js';
+import type { HolidayCalendar } from '../modules/scheduling/domain/holiday-calendar.js';
+import { HolidayCoverageUnavailable } from '../modules/scheduling/domain/holiday-calendar.js';
+import type { Schedule } from '../modules/scheduling/domain/schedule.js';
+import { InvalidScheduleInput, SCHEDULING_TIMEZONE } from '../modules/scheduling/domain/schedule.js';
+import { findAvailableSlots } from '../modules/scheduling/application/find-slots.js';
+import { scheduleInputSchema } from '../modules/tenants/application/configuration-input.js';
 
 /**
  * HTTP Tools (R-05 §4/§10/§12, D-078). POST only. Trusted context comes ONLY
@@ -38,11 +45,16 @@ export interface ToolsDependencies {
   readonly dispatchBooking: DispatchBooking;
   readonly dispatchRelay: DispatchRelay;
   readonly slotToken: SlotTokenCodec;
+  readonly relayToken: RelayTokenCodec;
+  readonly calendar: CalendarPort;
+  readonly holidays: HolidayCalendar;
   readonly permitProvider: () => Promise<EncryptionPermit>;
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
   /** Memory-only SMS body renderer for a single relay request. */
   readonly renderRelayBody?: (input: RelayBodyInput) => string;
+  /** Test seam only; production uses the real clock. */
+  readonly now?: () => Date;
 }
 
 export interface RelayBodyInput {
@@ -151,6 +163,59 @@ async function readTenantFlags(pool: Pool, tenantId: string): Promise<TenantFlag
     allowedCountries: c.allowedCountries, gateState: gate.rows[0]?.state ?? 'IDLE' };
 }
 
+interface SessionState extends Record<string, unknown> { handling: string; aiState: string; presence: string; expiresAt: Date }
+
+async function readSessionState(pool: Pool, tenantId: string, callId: string): Promise<SessionState | null> {
+  const result = await pool.query<SessionState>(
+    `SELECT handling_state AS handling,ai_state AS "aiState",ai_presence AS presence,expires_at AS "expiresAt"
+     FROM public.call_sessions WHERE tenant_id=$1 AND call_id=$2 AND expires_at>clock_timestamp()`,
+    [tenantId, callId]);
+  return result.rows[0] ?? null;
+}
+
+interface AvailabilityState extends SessionState {
+  mode: string; lifecycle: string; configVersion: string;
+  minimumLead: number; horizonDays: number; slotStep: number; buffer: number;
+  closeOnHolidays: boolean; schedule: unknown;
+  calendarRef: string | null; calendarProfileRef: string | null; gateState: string;
+}
+
+async function readAvailabilityState(pool: Pool, tenantId: string, callId: string): Promise<AvailabilityState | null> {
+  const result = await pool.query<AvailabilityState>(
+    `SELECT c.mode,c.lifecycle,c.config_version::text AS "configVersion",
+       c.minimum_lead_minutes AS "minimumLead",c.horizon_days AS "horizonDays",
+       c.slot_step_minutes AS "slotStep",c.buffer_minutes AS buffer,
+       c.close_on_public_holidays AS "closeOnHolidays",c.schedule,
+       c.calendar_ref AS "calendarRef",c.calendar_profile_ref AS "calendarProfileRef",
+       s.handling_state AS handling,s.ai_state AS "aiState",s.ai_presence AS presence,
+       s.expires_at AS "expiresAt",COALESCE(g.state,'IDLE') AS "gateState"
+     FROM public.tenant_config c
+     JOIN public.call_sessions s ON s.tenant_id=c.tenant_id AND s.call_id=$2 AND s.expires_at>clock_timestamp()
+     LEFT JOIN public.booking_gates g ON g.tenant_id=c.tenant_id
+     WHERE c.tenant_id=$1`, [tenantId, callId]);
+  return result.rows[0] ?? null;
+}
+
+function nowOf(deps: ToolsDependencies): Date { return deps.now?.() ?? new Date(); }
+
+function issueRelayToken(deps: ToolsDependencies, context: CallContext, configVersion: string,
+  reason: RelayReason, now: Date, sessionExpiry: Date): string {
+  try {
+    return deps.relayToken.issue({ tenantId: context.tenantId, callId: context.callId, configVersion, reason },
+      now, sessionExpiry);
+  } catch { throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE'); }
+}
+
+function relayRequired(reason: string, relayToken: string | null): { status: number; body: unknown } {
+  return { status: 200, body: { status: 'RELAY_REQUIRED', reason, relay_token: relayToken } };
+}
+
+function parseStoredSchedule(value: unknown): Schedule {
+  const parsed = scheduleInputSchema.safeParse(value);
+  if (!parsed.success) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+  return { weekly: parsed.data.weekly, exceptions: parsed.data.exceptions };
+}
+
 /** Minimal memory-only SMS body; full Unicode/segment renderer is step 3. */
 function defaultRenderRelayBody(i: RelayBodyInput): string {
   const lines = [
@@ -215,22 +280,129 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     const services = await deps.pool.query<{ id: string; name: string; durationMinutes: number; enabled: boolean }>(
       `SELECT id,name,duration_minutes AS "durationMinutes",enabled FROM public.services
        WHERE tenant_id=$1 AND enabled=true ORDER BY id`, [context.tenantId]);
-    const session = await deps.pool.query<{ handling: string; aiState: string; presence: string }>(
-      `SELECT handling_state AS handling,ai_state AS "aiState",ai_presence AS presence FROM public.call_sessions
-       WHERE tenant_id=$1 AND call_id=$2`, [context.tenantId, context.callId]);
+    const session = await deps.pool.query<{ handling: string; aiState: string; presence: string; expiresAt: Date }>(
+      `SELECT handling_state AS handling,ai_state AS "aiState",ai_presence AS presence,expires_at AS "expiresAt"
+       FROM public.call_sessions WHERE tenant_id=$1 AND call_id=$2 AND expires_at>clock_timestamp()`,
+      [context.tenantId, context.callId]);
     const s = session.rows[0];
-    const handling = s?.handling ?? 'OPEN';
-    const active = s?.aiState === 'ACTIVE' && s?.presence === 'CONNECTED';
+    if (s === undefined) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+    const handling = s.handling;
+    const active = s.aiState === 'ACTIVE' && s.presence === 'CONNECTED';
     const gate = await deps.pool.query<{ state: string }>(`SELECT state FROM public.booking_gates WHERE tenant_id=$1`, [context.tenantId]);
     const gateOpen = (gate.rows[0]?.state ?? 'IDLE') === 'IDLE';
     const newBookingAllowed = active && handling === 'OPEN' && c.mode === 'CALENDAR' && gateOpen;
+    // Context issues a signed UNKNOWN_SERVICE proof only for an empty enabled
+    // catalogue in CALENDAR with no higher-priority mode/recovery reason.
+    const now = nowOf(deps);
+    const relayToken = newBookingAllowed && services.rows.length === 0
+      ? issueRelayToken(deps, context, c.configVersion, 'UNKNOWN_SERVICE', now, s.expiresAt)
+      : null;
     return { status: 200, body: {
-      mode: c.mode, now: DateTime.now().setZone('Europe/Warsaw').toISO(), timezone: 'Europe/Warsaw',
+      mode: c.mode, now: DateTime.fromJSDate(now).setZone('Europe/Warsaw').toISO(), timezone: 'Europe/Warsaw',
       config_version: c.configVersion,
       services: services.rows.map((v) => ({ id: v.id, name: v.name, duration_minutes: v.durationMinutes, enabled: true })),
       horizon_days: c.horizonDays, minimum_lead_minutes: c.minimumLead, handling_state: handling,
-      new_booking_allowed: newBookingAllowed, relay_token: null,
+      new_booking_allowed: newBookingAllowed, relay_token: relayToken,
     } };
+  });
+
+  // ---- POST /tools/availability ----
+  handler('/tools/availability', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+    const req = parseAvailabilityRequest(body);
+    const state = await readAvailabilityState(deps.pool, context.tenantId, context.callId);
+    if (state === null) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+    if (state.lifecycle !== 'CONFIGURED') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    // Primary conversation capability is checked before any Relay reason.
+    if (state.handling === 'HANDLED') return { status: 200, body: { status: 'CALL_ALREADY_HANDLED' } };
+    if (state.handling !== 'OPEN') return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+    if (state.aiState !== 'ACTIVE' || state.presence !== 'CONNECTED')
+      return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+
+    const now = nowOf(deps);
+    if (state.mode === 'RELAY') return relayRequired('WORKSHOP_RELAY_MODE', null);
+    if (state.gateState === 'RECOVERY_REQUIRED') return relayRequired('CALENDAR_RECOVERY_REQUIRED', null);
+    if (state.gateState === 'BUSY') return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+
+    // service_id=null means the catalogue service is not identified. A foreign
+    // or missing non-null id is an indistinguishable 404; a disabled own
+    // service is UNKNOWN_SERVICE with a signed proof. No Calendar read here.
+    if (req.serviceId === null) {
+      return relayRequired('UNKNOWN_SERVICE',
+        issueRelayToken(deps, context, state.configVersion, 'UNKNOWN_SERVICE', now, state.expiresAt));
+    }
+    const serviceResult = await deps.pool.query<{ durationMinutes: number; enabled: boolean }>(
+      `SELECT duration_minutes AS "durationMinutes",enabled FROM public.services
+       WHERE tenant_id=$1 AND id=$2`, [context.tenantId, req.serviceId]);
+    const service = serviceResult.rows[0];
+    if (service === undefined) throw new ToolError(404, 'SERVICE_NOT_FOUND');
+    if (!service.enabled) {
+      return relayRequired('UNKNOWN_SERVICE',
+        issueRelayToken(deps, context, state.configVersion, 'UNKNOWN_SERVICE', now, state.expiresAt));
+    }
+    if (state.calendarRef === null || state.calendarProfileRef === null)
+      throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+
+    // Requested range must intersect the real bookable window (lead/horizon).
+    const rangeStart = req.rangeStart.getTime(); const rangeEnd = req.rangeEnd.getTime();
+    const localNow = DateTime.fromJSDate(now, { zone: SCHEDULING_TIMEZONE });
+    if (!localNow.isValid) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    const horizonEnd = localNow.startOf('day').plus({ days: state.horizonDays + 1 }).startOf('day').toMillis();
+    const leadMs = now.getTime() + state.minimumLead * 60_000;
+    const effectiveStart = Math.max(rangeStart, leadMs);
+    const effectiveEnd = Math.min(rangeEnd, horizonEnd);
+    if (effectiveStart >= effectiveEnd) {
+      const field = rangeEnd <= leadMs ? 'range_end' : 'range_start';
+      throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field, code: 'OUT_OF_RANGE' }] });
+    }
+
+    const schedule = parseStoredSchedule(state.schedule);
+    const bufferMs = state.buffer * 60_000;
+    let busy;
+    try {
+      busy = await deps.calendar.readBusy(
+        { calendarRef: state.calendarRef, profileRef: state.calendarProfileRef },
+        new Date(effectiveStart - bufferMs), new Date(effectiveEnd + bufferMs));
+    } catch { busy = { status: 'UNAVAILABLE' as const }; }
+    if (busy.status === 'UNAVAILABLE') {
+      return relayRequired('CALENDAR_UNAVAILABLE',
+        issueRelayToken(deps, context, state.configVersion, 'CALENDAR_UNAVAILABLE', now, state.expiresAt));
+    }
+
+    let found;
+    try {
+      found = findAvailableSlots({
+        now, schedule, holidays: deps.holidays, closeOnPublicHolidays: state.closeOnHolidays,
+        minimumLeadMinutes: state.minimumLead, horizonDays: state.horizonDays,
+        slotStepMinutes: state.slotStep, bufferMinutes: state.buffer,
+        durationMinutes: service.durationMinutes,
+        busy: busy.busy.map((value) => ({ start: value.startAt, end: value.endAt })),
+      });
+    } catch (error: unknown) {
+      if (error instanceof HolidayCoverageUnavailable || error instanceof InvalidScheduleInput)
+        throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+      throw error;
+    }
+
+    const candidates = found.status === 'AVAILABLE'
+      ? found.slots.filter((slot) => slot.start.getTime() >= rangeStart && slot.end.getTime() <= rangeEnd)
+      : [];
+    if (candidates.length === 0) {
+      return { status: 200, body: { status: 'NO_SLOTS',
+        relay_token: issueRelayToken(deps, context, state.configVersion, 'NO_SLOTS', now, state.expiresAt) } };
+    }
+    const selected = candidates.slice(0, req.limit);
+    const truncated = candidates.length > req.limit;
+    let slots;
+    try {
+      slots = selected.map((slot) => ({
+        slot_id: deps.slotToken.issue({ tenantId: context.tenantId, callId: context.callId,
+          serviceId: req.serviceId!, startAt: slot.start, endAt: slot.end, configVersion: state.configVersion },
+          now, state.expiresAt),
+        start_at: slot.start.toISOString(), end_at: slot.end.toISOString(),
+      }));
+    } catch { throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE'); }
+    return { status: 200, body: { status: 'SLOTS_AVAILABLE', slots, truncated,
+      next_range_start: truncated ? candidates[req.limit]!.start.toISOString() : null } };
   });
 
   // ---- POST /tools/bookings ----
@@ -247,14 +419,21 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
       throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: 'contact_phone', code: 'INVALID_FORMAT' }] });
 
     // slot token: signature/ownership/format first (403), expiry only safe lookup (STALE_SLOT)
-    const verification = deps.slotToken.verify(req.slotId, new Date());
+    const now = nowOf(deps);
+    const verification = deps.slotToken.verify(req.slotId, now);
     if (verification.status === 'INVALID') throw new ToolError(403, 'FORBIDDEN');
     const claims = verification.claims;
     if (claims.tenantId !== context.tenantId || claims.callId !== context.callId) throw new ToolError(403, 'FORBIDDEN');
 
     // R-05 §10: EXPIRED slot may only find an existing key; never insert.
-    // (Replay-only lookup is orchestrated in step 3; safe no-insert fallback.)
-    if (verification.status === 'EXPIRED') return { status: 200, body: { status: 'STALE_SLOT' } };
+    if (verification.status === 'EXPIRED') {
+      const lookup = await deps.dispatchBooking.lookup({ tenantId: context.tenantId, callId: context.callId },
+        { serviceId: claims.serviceId, startAt: claims.startAt, endAt: claims.endAt, configVersion: claims.configVersion });
+      if (lookup?.status === 'DEPENDENCY_UNAVAILABLE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+      if (lookup?.status === 'CALL_CONTEXT_EXPIRED') throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+      if (lookup?.status === 'OPERATION_REPLAY') return replayResult(lookup);
+      return { status: 200, body: { status: 'STALE_SLOT' } };
+    }
     const content: CalendarEventContent = {
       title: `${req.vehicle.make} ${req.vehicle.model}`.trim(), details: req.problemDescription,
       customerName: req.clientName, contactPhone: req.contactPhoneRaw, vehicle: req.vehicle,
@@ -275,8 +454,14 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
       case 'FAILED':
         // FAILED SLOT_CONFLICT/STALE_SLOT/CALENDAR.../REJECTED map to safe statuses
         if (result.resultCode === 'SLOT_CONFLICT') return { status: 200, body: { status: 'SLOT_CONFLICT' } };
-        // CALENDAR_UNAVAILABLE_BEFORE_CREATE needs relay_token (step 3); proven no-effect, not silent.
-        if (result.resultCode === 'CALENDAR_UNAVAILABLE_BEFORE_CREATE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+        // A proven no-effect Calendar read failure is not silent and carries a
+        // fresh signed CALENDAR_UNAVAILABLE proof for a Relay fallback.
+        if (result.resultCode === 'CALENDAR_UNAVAILABLE_BEFORE_CREATE') {
+          const session = await readSessionState(deps.pool, context.tenantId, context.callId);
+          if (session === null) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+          return { status: 200, body: { status: 'CALENDAR_UNAVAILABLE_BEFORE_CREATE',
+            relay_token: issueRelayToken(deps, context, flags.configVersion, 'CALENDAR_UNAVAILABLE', now, session.expiresAt) } };
+        }
         return { status: 200, body: { status: 'BOOKING_FAILED' } };
       case 'UNCERTAIN': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
       case 'PENDING_VERIFICATION': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
@@ -303,14 +488,48 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     if (!contactCountryAllowed(req.contactPhoneRaw, flags.allowedCountries))
       throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: 'contact_phone', code: 'INVALID_FORMAT' }] });
 
-    // Canonical reason order (step-1 subset; CALENDAR_UNAVAILABLE/UNKNOWN_SERVICE/NO_SLOTS
-    // require relay_token + proven checks — step 3).
+    const now = nowOf(deps);
+    // R-05 §9/§10: a present token is authenticated (signature/ownership) before
+    // any stable-key lookup, so tampered/foreign proofs are always 403. Freshness
+    // (expiry/config_version) is checked only after lookup finds no operation.
+    let proof: ReturnType<typeof deps.relayToken.verify> | null = null;
+    if (req.relayToken !== null) {
+      proof = deps.relayToken.verify(req.relayToken, now);
+      if (proof.status === 'INVALID') throw new ToolError(403, 'FORBIDDEN');
+      if (proof.claims.tenantId !== context.tenantId || proof.claims.callId !== context.callId)
+        throw new ToolError(403, 'FORBIDDEN');
+    }
+
+    // R-05 §10: an existing stable RELAY key is found before any freshness
+    // check, so a repeat with a stale/missing proof still returns the original
+    // technical result. Lookup never creates an operation intent.
+    const lookup = await deps.dispatchRelay.lookup({ tenantId: context.tenantId, callId: context.callId });
+    if (lookup?.status === 'DEPENDENCY_UNAVAILABLE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
+    if (lookup?.status === 'CALL_CONTEXT_EXPIRED') throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+    if (lookup?.status === 'OPERATION_REPLAY') return replayResult(lookup);
+
+    const session = await readSessionState(deps.pool, context.tenantId, context.callId);
+    if (session === null) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
+    if (session.handling === 'HANDLED') return { status: 200, body: { status: 'CALL_ALREADY_HANDLED' } };
+    if (session.handling !== 'OPEN') return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+    if (session.aiState !== 'ACTIVE' || session.presence !== 'CONNECTED') throw new ToolError(409, 'CALL_NOT_ACTIVE');
+
+    // Canonical reason order (R-05 §9): intent -> mode -> recovery -> signed
+    // dynamic proof. The last three reasons are never synthesized from text.
     let reason: string;
     if (req.intent === 'RESCHEDULE_REQUEST') reason = 'RESCHEDULE_REQUEST';
     else if (req.intent === 'CANCEL_REQUEST') reason = 'CANCEL_REQUEST';
     else if (flags.mode === 'RELAY') reason = 'WORKSHOP_RELAY_MODE';
     else if (flags.gateState === 'RECOVERY_REQUIRED') reason = 'CALENDAR_RECOVERY_REQUIRED';
-    else throw new ToolError(409, 'RELAY_CONTEXT_REQUIRED'); // step 3: proven reason + relay_token
+    else if (flags.gateState === 'BUSY') return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
+    else {
+      if (proof === null) throw new ToolError(409, 'RELAY_CONTEXT_REQUIRED');
+      // A config change invalidates the prior reason; a fresh availability proof
+      // is required. A stale token is not a new classification.
+      if (proof.claims.configVersion !== flags.configVersion) throw new ToolError(409, 'RELAY_CONTEXT_REQUIRED');
+      if (proof.status === 'EXPIRED') throw new ToolError(409, 'RELAY_CONTEXT_REQUIRED');
+      reason = proof.claims.reason;
+    }
 
     const preferredText = req.preferredTime.kind === 'REQUEST' ? req.preferredTime.text : null;
     const rendered = renderRelay({ intent: req.intent, reason, clientName: req.clientName,

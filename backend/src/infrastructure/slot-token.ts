@@ -34,13 +34,18 @@ export class HmacSlotToken implements SlotTokenCodec {
     return createHmac('sha256', this.keys.key('slot', id)).update(`gloso:slot:v1:${id}.${encoded}`, 'utf8').digest();
   }
 
-  issue(claims: SlotClaims, now: Date): string {
+  issue(claims: SlotClaims, now: Date, maxExpiresAt?: Date): string {
     try {
       if (!validSlotClaims(claims) || !Number.isFinite(now.getTime())) throw new SlotTokenError('INVALID_SLOT_CLAIMS');
       const seconds = Math.floor(now.getTime() / 1000);
+      let expiresAt = seconds + SLOT_TOKEN_TTL_SECONDS;
+      if (maxExpiresAt !== undefined) {
+        if (!Number.isFinite(maxExpiresAt.getTime())) throw new SlotTokenError('INVALID_SLOT_CLAIMS');
+        expiresAt = Math.min(expiresAt, Math.floor(maxExpiresAt.getTime() / 1000)); // not beyond call expiry
+      }
       const payload = payloadSchema.parse({ version: 1, tenant_id: claims.tenantId, call_id: claims.callId,
         service_id: claims.serviceId, start_at: claims.startAt.getTime() / 1000, end_at: claims.endAt.getTime() / 1000,
-        config_version: claims.configVersion, issued_at: seconds, expires_at: seconds + SLOT_TOKEN_TTL_SECONDS });
+        config_version: claims.configVersion, issued_at: seconds, expires_at: expiresAt });
       if (payload.expires_at <= payload.issued_at) throw new SlotTokenError('DEPENDENCY_UNAVAILABLE');
       const id = this.keys.writerId('slot');
       const encoded = Buffer.from(canonical(payload)).toString('base64url');

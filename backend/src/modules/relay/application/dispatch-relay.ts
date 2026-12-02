@@ -1,5 +1,5 @@
 import type { EncryptionPermit } from '../../audit/application/ports.js';
-import type { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../calls/application/manage-operation.js';
+import type { AuthorizeOperation, ClaimOperation, FinalizeOperation, ReplayLookupResult } from '../../calls/application/manage-operation.js';
 import type { ClaimResult, OperationOutcomeInput, TrustedOperationContext } from '../../calls/domain/operation.js';
 import type { SmsPort, SmsSendResult } from '../domain/sms-port.js';
 
@@ -42,6 +42,11 @@ export class DispatchRelay {
     private readonly sms: SmsPort,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => { setTimeout(r, ms); }),
   ) {}
+
+  /** Read-only replay lookup; no operation intent and no SMS. */
+  lookup(trusted: TrustedOperationContext): Promise<ReplayLookupResult | null> {
+    return this.claimOperation.lookup(trusted, { kind: 'RELAY_SMS' });
+  }
 
   async execute(input: DispatchRelayInput, permit: EncryptionPermit): Promise<DispatchRelayResult> {
     const claim = await this.claimOperation.execute(input.trusted, { kind: 'RELAY_SMS' });

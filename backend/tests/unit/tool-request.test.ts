@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ToolRequestInvalid, parseBookingRequest, parseRelayRequest, scanMissing } from '../../src/modules/calls/domain/tool-request.js';
+import { ToolRequestInvalid, parseAvailabilityRequest, parseBookingRequest, parseRelayRequest, scanMissing }
+  from '../../src/modules/calls/domain/tool-request.js';
 import { contactCountryAllowed, normalizeContactPhone } from '../../src/modules/calls/application/tool-phone.js';
 
 const vehicle = { make: 'Fiat', model: 'Panda' };
@@ -62,5 +63,40 @@ describe('strict schema phase (after complete request)', () => {
   it('never echoes personal values in errors', () => {
     try { parseBookingRequest({ ...common, slot_id: 'x'.repeat(10), problem_description: 'x'.repeat(900) }); expect.unreachable(); }
     catch (e) { expect((e as ToolRequestInvalid).message).not.toContain('xxx'); expect((e as ToolRequestInvalid).field).toBe('problem_description'); }
+  });
+});
+
+describe('availability request (R-05 §4)', () => {
+  const range = { range_start: '2026-12-02T09:00:00Z', range_end: '2026-12-02T12:00:00Z' };
+  it('accepts null service and defaults limit to 5', () => {
+    const parsed = parseAvailabilityRequest({ service_id: null, ...range });
+    expect(parsed.serviceId).toBeNull();
+    expect(parsed.limit).toBe(5);
+    expect(parsed.rangeStart.toISOString()).toBe('2026-12-02T09:00:00.000Z');
+  });
+  it('accepts an explicit offset and 1..20 limit', () => {
+    const parsed = parseAvailabilityRequest({ service_id: crypto.randomUUID(),
+      range_start: '2026-12-02T10:00:00+01:00', range_end: '2026-12-02T12:00:00+01:00', limit: 20 });
+    expect(parsed.rangeStart.toISOString()).toBe('2026-12-02T09:00:00.000Z');
+    expect(parsed.limit).toBe(20);
+  });
+  it('requires service_id/range, rejects unknown keys and bad instants', () => {
+    expect(() => parseAvailabilityRequest({ ...range })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null, range_start: range.range_start })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null, ...range, tenant_id: 'x' })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null,
+      range_start: '2026-12-02T09:00:00', range_end: range.range_end })).toThrow(ToolRequestInvalid); // no offset
+    expect(() => parseAvailabilityRequest({ service_id: null,
+      range_start: '2026-12-02T09:00:00-00:00', range_end: range.range_end })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null,
+      range_start: '2026-02-30T09:00:00Z', range_end: range.range_end })).toThrow(ToolRequestInvalid);
+  });
+  it('rejects end<=start, >367d and limit out of range', () => {
+    expect(() => parseAvailabilityRequest({ service_id: null, range_start: range.range_end, range_end: range.range_start }))
+      .toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null,
+      range_start: '2026-01-01T00:00:00Z', range_end: '2027-01-03T00:00:01Z' })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null, ...range, limit: 0 })).toThrow(ToolRequestInvalid);
+    expect(() => parseAvailabilityRequest({ service_id: null, ...range, limit: 21 })).toThrow(ToolRequestInvalid);
   });
 });

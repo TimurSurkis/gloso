@@ -102,12 +102,12 @@ describe('retention under tenant locks, without side effects or fabricated outco
     });
   });
 
-  it('preserves not-yet-due offboarding and refuses inconsistent due erasure with a live call', async () => {
+  it('preserves a live call before the erasure deadline and refuses inconsistent due erasure', async () => {
     await withRetentionDatabase(async (client, data) => {
       const tenant = await data.tenant({ lifecycle: 'OFFBOARDING', offboardedAt: data.at(-1), eraseAfter: data.at(13) });
+      await data.call(tenant, { firstSeenAt: data.at(-1), expiresAt: data.at(6) });
       await cleanupTenant(client, tenant);
       expect((await client.query('SELECT count(*)::int AS n FROM tenant_config')).rows).toEqual([{ n: 1 }]);
-      await data.call(tenant, { firstSeenAt: data.at(-1), expiresAt: data.at(6) });
       await client.query('UPDATE tenant_config SET offboarded_at=$1,erase_after=$2', [data.at(-15), data.at(-1)]);
       await expect(cleanupTenant(client, tenant)).rejects.toThrow(/^RETENTION_FAILED$/);
       expect((await client.query('SELECT count(*)::int AS n FROM tenant_config')).rows).toEqual([{ n: 1 }]);

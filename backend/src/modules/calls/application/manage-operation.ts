@@ -21,6 +21,10 @@ const bookingSmsClaimSchema = z.object({ kind: z.literal('BOOKING_SMS'), parentO
 const claimSchema = z.union([bookingClaimSchema, relayClaimSchema, bookingSmsClaimSchema]);
 const authorizeSchema = z.object({ operationId: tenantIdSchema, ownerToken: tenantIdSchema,
   ownerVersion: expectedVersionSchema, configVersion: expectedVersionSchema.optional() }).strict();
+const smsRetrySchema = authorizeSchema.omit({ configVersion: true }).extend({
+  dispatchAttempt: z.union([z.literal(1), z.literal(2)]),
+  previousOutcome: z.literal('REJECTED_TRANSIENT_NO_ACCEPT'),
+});
 const resultCodeSchema = z.enum(['BOOKED', 'SLOT_CONFLICT', 'STALE_SLOT', 'CALENDAR_UNAVAILABLE_BEFORE_CREATE',
   'ACCEPTED_BY_PROVIDER', 'REJECTED_NO_EFFECT', 'NOT_SENT', 'PENDING_VERIFICATION']);
 const outcomeSchema = z.discriminatedUnion('status', [
@@ -45,9 +49,12 @@ export interface FinalizeRequest {
   readonly outcome: OperationOutcomeInput;
 }
 
+export type SmsRetryRequest = z.infer<typeof smsRetrySchema>;
+
 export interface OperationRepository {
   claim(trusted: TrustedOperationContext, claim: OperationClaim): Promise<ClaimResult>;
   authorize(trusted: TrustedOperationContext, request: AuthorizeRequest): Promise<AuthorizeResult>;
+  authorizeSmsRetry(trusted: TrustedOperationContext, request: SmsRetryRequest): Promise<AuthorizeResult>;
   /** `permit` is pre-reserved before the tenant transaction, exactly like the
    * lifecycle adapter; an unused reservation is not refunded. */
   finalize(trusted: TrustedOperationContext, request: FinalizeRequest, permit: EncryptionPermit): Promise<FinalizeResult>;
@@ -102,6 +109,13 @@ export class AuthorizeOperation {
     const parsed = authorizeSchema.safeParse(request);
     if (!parsed.success) throw new OperationError('OPERATION_INVALID');
     return this.operations.authorize(trusted, parsed.data);
+  }
+
+  async retrySms(context: unknown, request: unknown): Promise<AuthorizeResult> {
+    const trusted = parseContext(context);
+    const parsed = smsRetrySchema.safeParse(request);
+    if (!parsed.success) throw new OperationError('OPERATION_INVALID');
+    return this.operations.authorizeSmsRetry(trusted, parsed.data);
   }
 }
 

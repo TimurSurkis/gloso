@@ -1,7 +1,8 @@
 import type { EncryptionPermit } from '../../audit/application/ports.js';
 import type { AuthorizeOperation, ClaimOperation, FinalizeOperation, ReplayLookupResult } from '../../calls/application/manage-operation.js';
 import type { ClaimResult, OperationOutcomeInput, TrustedOperationContext } from '../../calls/domain/operation.js';
-import type { SmsPort, SmsSendResult } from '../domain/sms-port.js';
+import type { SmsPort } from '../domain/sms-port.js';
+import { sendSmsWithRetry } from './send-sms-with-retry.js';
 
 /**
  * DispatchRelay (R-01 §6, R-02, D-028..D-031, D-058). One logical RELAY_SMS
@@ -30,9 +31,6 @@ export type DispatchRelayResult =
   | { readonly status: 'NOT_DISPATCHED'; readonly operationId: string | null; readonly reason: string }
   | (Extract<ClaimResult, { status: 'OPERATION_REPLAY' }>)
   | { readonly status: Exclude<ClaimResult['status'], 'OPERATION_REPLAY'> };
-
-export const RELAY_MAX_ATTEMPTS = 3;
-export const RELAY_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 
 export class DispatchRelay {
   constructor(
@@ -66,26 +64,14 @@ export class DispatchRelay {
       return { status: 'NOT_DISPATCHED', operationId, reason: authorized.status === 'NOT_AUTHORIZED'
         ? `NOT_AUTHORIZED:${authorized.reason}` : authorized.status };
 
-    // Limited in-memory retry; only proven transient no-accept; never blind.
-    let result: SmsSendResult;
-    let attempt = 0;
-    for (;;) {
-      attempt += 1;
-      try { result = await this.sms.send({ recipient, senderProfileRef: claim.providerProfileRef, body: input.body }); }
-      catch { result = { status: 'UNKNOWN' }; }
-      if (result.status !== 'REJECTED_TRANSIENT_NO_ACCEPT' || attempt >= RELAY_MAX_ATTEMPTS) break;
-      await this.sleep(RELAY_RETRY_DELAYS_MS[attempt - 1] ?? 3_000);
-    }
-
-    const outcome: OperationOutcomeInput =
-      result.status === 'ACCEPTED' ? { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' }
-        : result.status === 'UNKNOWN' ? { status: 'UNCERTAIN' }
-          : { status: 'FAILED', resultCode: result.status === 'REJECTED_PERMANENT_NO_ACCEPT' ? 'REJECTED_NO_EFFECT' : 'NOT_SENT' };
+    const { outcome, ownerVersion } = await sendSmsWithRetry(this.sms,
+      { recipient, senderProfileRef: claim.providerProfileRef, body: input.body },
+      this.authorizeOperation, input.trusted, claim.ownerToken, authorized, this.sleep);
     const dispatchResult: DispatchRelayResult =
-      result.status === 'ACCEPTED' ? { status: 'COMPLETED', operationId }
-        : result.status === 'UNKNOWN' ? { status: 'UNCERTAIN', operationId }
-          : { status: 'FAILED', operationId, resultCode: result.status === 'REJECTED_PERMANENT_NO_ACCEPT' ? 'REJECTED_NO_EFFECT' : 'NOT_SENT' };
-    return this.finalize(input.trusted, claim.ownerToken, authorized.ownerVersion, operationId, permit, outcome, dispatchResult);
+      outcome.status === 'COMPLETED' ? { status: 'COMPLETED', operationId }
+        : outcome.status === 'UNCERTAIN' ? { status: 'UNCERTAIN', operationId }
+          : { status: 'FAILED', operationId, resultCode: outcome.resultCode === 'REJECTED_NO_EFFECT' ? 'REJECTED_NO_EFFECT' : 'NOT_SENT' };
+    return this.finalize(input.trusted, claim.ownerToken, ownerVersion, operationId, permit, outcome, dispatchResult);
   }
 
   private async finalize(trusted: TrustedOperationContext, ownerToken: string, ownerVersion: string,

@@ -469,6 +469,27 @@ TenantView проверяется **внутри** этой транзакции
 отвергает overlap/duplicates/ночные интервалы; конец 24:00 разрешён. Это ещё не
 UTC/DST расчёт свободных слотов и не HolidayCalendar.
 
+### Операторский оффбординг мастерской
+
+В `backend/` с экспортированными настройками локальной БД
+(`LOCAL_DATABASE_URL`, `LOCAL_CONFIRM_DATABASE`, `PROVIDER_MODE=mock`) и текущим
+`LOCAL_KEYRING_JSON`:
+
+```bash
+npm run tenant:offboard -- --tenant-id <uuid> --expected-config-version <decimal>
+```
+
+Возьмите `config_version` из текущей конфигурации мастерской. Команда выдаёт
+только UUID, код и, для `OFFBOARDING`, исходные сроки. Повтор до стирания
+возвращает те же сроки. `CONFIG_VERSION_CONFLICT` и `TENANT_NOT_FOUND`
+завершаются с кодом выхода 1, `OFFBOARDING` и `ALREADY_ERASED` — с 0.
+
+Новые допуски, бронирования, Relay и ещё не авторизованные повторы SMS
+блокируются сразу. Уже авторизованные запросы и учёт разговора продолжаются в
+исходном окне. Стартовая и периодическая очистка удаляют конфигурацию и
+привязки БД после истечения операционных окон, сохраняя UUID для живого аудита.
+Внешняя отвязка в Twilio, ElevenLabs и Google выполняется оператором отдельно.
+
 ### Ручной opt-in Admin HTTP
 
 В [.env.example](.env.example) — новые LOCAL_ADMIN_API/LOCAL_ADMIN_FIXTURES_JSON;

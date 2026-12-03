@@ -59,7 +59,8 @@ export async function cleanupTenant(client: Client, tenantId: string): Promise<v
       await tx.execute(sql`DELETE FROM public.tenant_create_keys WHERE tenant_id=${tenantId} AND expires_at<=${cutoff}::timestamptz`);
 
       const erasure = await tx.execute(sql`SELECT tenant_id FROM public.tenant_config WHERE tenant_id=${tenantId}
-        AND lifecycle='OFFBOARDING' AND erase_after<=${cutoff}::timestamptz`);
+        AND lifecycle='OFFBOARDING' AND (erase_after<=${cutoff}::timestamptz
+          OR NOT EXISTS(SELECT 1 FROM public.call_sessions WHERE tenant_id=${tenantId}))`);
       if (erasure.rowCount === 1) {
         // By contract no new calls are admitted in OFFBOARDING. At 14 days all
         // original 7-day windows must have elapsed. An inconsistent live row
@@ -107,7 +108,9 @@ export async function cleanupExpiredData(client: Client): Promise<void> {
         UNION SELECT tenant_id FROM public.admin_actions WHERE expires_at<=clock_timestamp()
         UNION SELECT tenant_id FROM public.technical_alerts WHERE expires_at<=clock_timestamp()
         UNION SELECT tenant_id FROM public.tenant_create_keys WHERE tenant_id IS NOT NULL AND expires_at<=clock_timestamp()
-        UNION SELECT tenant_id FROM public.tenant_config WHERE lifecycle='OFFBOARDING' AND erase_after<=clock_timestamp()
+         UNION SELECT tenant_id FROM public.tenant_config c WHERE lifecycle='OFFBOARDING'
+           AND (erase_after<=clock_timestamp() OR NOT EXISTS(
+             SELECT 1 FROM public.call_sessions s WHERE s.tenant_id=c.tenant_id))
         UNION SELECT id FROM public.tenants t WHERE
           NOT EXISTS(SELECT 1 FROM public.tenant_config WHERE tenant_id=t.id)
           AND NOT EXISTS(SELECT 1 FROM public.audit_logs WHERE tenant_id=t.id)

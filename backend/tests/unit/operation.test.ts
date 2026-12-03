@@ -21,6 +21,7 @@ function repository(): OperationRepository & { claim: ReturnType<typeof vi.fn>; 
   finalize: ReturnType<typeof vi.fn> } {
   return { claim: vi.fn(async () => claimed), authorize: vi.fn(async () => ({ status: 'AUTHORIZED' as const,
     operationId: randomUUID(), ownerVersion: '1', dispatchAttempt: 1 })),
+  authorizeSmsRetry: vi.fn(),
   finalize: vi.fn(async () => ({ status: 'APPLIED' as const, operationStatus: 'COMPLETED' as const,
     handlingState: 'HANDLED' as const })) };
 }

@@ -5,7 +5,8 @@ import { notificationStatusOf } from '../../calls/domain/operation.js';
 import type { CalendarEventContent, CalendarPort, CalendarTarget } from '../domain/calendar-port.js';
 import type { ReconcileRecovery } from './reconcile-recovery.js';
 import { CALENDAR_PROTOCOL } from '../domain/calendar-port.js';
-import type { SmsPort, SmsSendResult } from '../../relay/domain/sms-port.js';
+import type { SmsPort } from '../../relay/domain/sms-port.js';
+import { sendSmsWithRetry } from '../../relay/application/send-sms-with-retry.js';
 import type { BookingSmsInput, RenderedBookingSms } from './booking-sms.js';
 import { renderBookingSms } from './booking-sms.js';
 
@@ -55,8 +56,6 @@ export interface BookingNotificationOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-export const BOOKING_NOTIFICATION_MAX_ATTEMPTS = 3;
-export const BOOKING_NOTIFICATION_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 
 export class DispatchBooking {
   constructor(
@@ -172,26 +171,11 @@ export class DispatchBooking {
         ownerToken: claim.ownerToken, ownerVersion: claim.ownerVersion });
       if (authorized.status !== 'AUTHORIZED') return 'PENDING';
 
-      // Limited in-memory retry; only proven transient no-accept; never blind.
       const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
-      let result: SmsSendResult;
-      let attempt = 0;
-      for (;;) {
-        attempt += 1;
-        try {
-          result = await options.sms.send({ recipient, senderProfileRef: claim.providerProfileRef,
-            body: rendered.body });
-        } catch { result = { status: 'UNKNOWN' }; }
-        if (result.status !== 'REJECTED_TRANSIENT_NO_ACCEPT' || attempt >= BOOKING_NOTIFICATION_MAX_ATTEMPTS) break;
-        await sleep(BOOKING_NOTIFICATION_RETRY_DELAYS_MS[attempt - 1] ?? 3_000);
-      }
-
-      const notificationOutcome: OperationOutcomeInput =
-        result.status === 'ACCEPTED' ? { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' }
-          : result.status === 'UNKNOWN' ? { status: 'UNCERTAIN' }
-            : { status: 'FAILED', resultCode: result.status === 'REJECTED_PERMANENT_NO_ACCEPT'
-              ? 'REJECTED_NO_EFFECT' : 'NOT_SENT' };
-      const applied = await this.finalizeNotification(trusted, claim, authorized.ownerVersion, permit,
+      const { outcome: notificationOutcome, ownerVersion } = await sendSmsWithRetry(options.sms,
+        { recipient, senderProfileRef: claim.providerProfileRef, body: rendered.body },
+        this.authorizeOperation, trusted, claim.ownerToken, authorized, sleep);
+      const applied = await this.finalizeNotification(trusted, claim, ownerVersion, permit,
         notificationOutcome);
       if (!applied) return 'PENDING';
       const resultCode = notificationOutcome.status === 'UNCERTAIN' ? null : notificationOutcome.resultCode;

@@ -9,7 +9,7 @@ import type { CallState } from '../../modules/calls/domain/lifecycle.js';
 import { OperationError, notificationStatusOf, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
 import type { ClaimResult, FinalizeResult, HandlingState, NotificationStatus, OperationClaim, OperationKind,
   OperationResultCode, OperationStatus, OperationOutcomeInput } from '../../modules/calls/domain/operation.js';
-import type { AuthorizeRequest, FinalizeRequest, OperationRepository, ReplayLookupResult } from '../../modules/calls/application/manage-operation.js';
+import type { AuthorizeRequest, FinalizeRequest, OperationRepository, ReplayLookupResult, SmsRetryRequest } from '../../modules/calls/application/manage-operation.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
@@ -235,8 +235,17 @@ export class PgCallOperationRepository implements OperationRepository {
     } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
   }
 
-  async authorize(trusted: { tenantId: string; callId: string }, request: AuthorizeRequest) {
+  authorize(trusted: { tenantId: string; callId: string }, request: AuthorizeRequest) {
+    return this.authorizeAttempt(trusted, request, 0);
+  }
+
+  authorizeSmsRetry(trusted: { tenantId: string; callId: string }, request: SmsRetryRequest) {
+    return this.authorizeAttempt(trusted, request, request.dispatchAttempt);
+  }
+
+  private async authorizeAttempt(trusted: { tenantId: string; callId: string }, request: AuthorizeRequest, previousAttempt: number) {
     if (!this.#available) return { status: 'DEPENDENCY_UNAVAILABLE' as const };
+    const expectedState = previousAttempt === 0 ? 'PREPARED' : 'AUTHORIZED';
     try {
       return await poolTransaction(this.pool, async (tx) => {
         await lockTenantRows(tx, trusted.tenantId);
@@ -245,7 +254,8 @@ export class PgCallOperationRepository implements OperationRepository {
         if (operation === null) return { status: 'NOT_AUTHORIZED' as const, reason: 'EXPIRED' as const };
         if (operation.ownerToken !== request.ownerToken || operation.ownerVersion !== request.ownerVersion)
           return { status: 'NOT_AUTHORIZED' as const, reason: 'OWNER_MISMATCH' as const };
-        if (operation.status !== 'PENDING' || operation.dispatchState !== 'PREPARED')
+        if (operation.status !== 'PENDING' || operation.dispatchState !== expectedState
+          || (previousAttempt !== 0 && operation.kind === 'BOOKING'))
           return { status: 'NOT_AUTHORIZED' as const, reason: 'NOT_PREPARED' as const };
         const config = await readConfig(tx, trusted.tenantId, cutoff);
         if (config === null || config.lifecycle !== 'CONFIGURED')
@@ -263,10 +273,11 @@ export class PgCallOperationRepository implements OperationRepository {
             return { status: 'NOT_AUTHORIZED' as const, reason: 'GATE_NOT_HELD' as const };
         }
         const updated = await tx.execute<{ version: string; attempt: number }>(sql`UPDATE public.operations
-          SET dispatch_state='AUTHORIZED',dispatch_attempt=1,owner_version=owner_version+1
+          SET dispatch_state='AUTHORIZED',dispatch_attempt=dispatch_attempt+1,owner_version=owner_version+1
           WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND operation_id=${operation.operationId}
             AND owner_token=${request.ownerToken} AND owner_version=${request.ownerVersion}
-            AND status='PENDING' AND dispatch_state='PREPARED' AND expires_at>clock_timestamp()
+            AND status='PENDING' AND dispatch_state=${expectedState} AND dispatch_attempt=${previousAttempt}
+            AND dispatch_attempt<3 AND expires_at>clock_timestamp()
           RETURNING owner_version::text AS version,dispatch_attempt AS attempt`);
         if (updated.rows[0] === undefined) return { status: 'NOT_AUTHORIZED' as const, reason: 'OWNER_MISMATCH' as const };
         return { status: 'AUTHORIZED' as const, operationId: operation.operationId,
@@ -285,113 +296,119 @@ export class PgCallOperationRepository implements OperationRepository {
       return await poolTransaction<FinalizeResult>(this.pool, async (tx) => {
         await lockTenantRows(tx, trusted.tenantId);
         const { cutoff } = await databaseTime(tx);
-        const operation = await readOperation(tx, trusted, request.operationId, cutoff);
-        if (operation === null) return { status: 'EXPIRED' };
-        const kind = operation.kind as OperationKind;
-        // The child booking notification is never the conversation's primary
-        // operation: it settles only its own row and a safe SMS_FAILURE signal.
-        const notification = kind === 'BOOKING_SMS';
-        if (!validOutcome(kind, request.outcome)) return { status: 'INVALID_TRANSITION' };
-        if (operation.status !== 'PENDING') {
-          const same = operation.status === request.outcome.status
-            && (request.outcome.status === 'UNCERTAIN'
-              || operation.resultCode === request.outcome.resultCode);
-          return same ? { status: 'REPLAY' } : { status: 'OWNER_MISMATCH' };
-        }
-        if (operation.ownerToken !== request.ownerToken || operation.ownerVersion !== request.ownerVersion)
-          return { status: 'OWNER_MISMATCH' };
-        if (request.outcome.status === 'COMPLETED' && operation.dispatchState !== 'AUTHORIZED')
-          return { status: 'INVALID_TRANSITION' };
-
-        const session = await readSession(tx, trusted, cutoff);
-        if (session === null) return { status: 'EXPIRED' };
-        // Parent BOOKING owns the session's HANDLED state; the child must not
-        // borrow its primary claim, and it never rewrites handling below.
-        if (!notification && (session.handling !== 'IN_PROGRESS'
-          || session.primaryOperationId !== operation.operationId
-          || session.primaryOperationKind !== kind)) return { status: 'INVALID_TRANSITION' };
-
-        // Project the prospective outcome so an authenticated, live audit keeps
-        // BOOKING_CREATED/RELAY_SENT after a late operation completion. The
-        // child SMS result never changes the call audit outcome, so it does not
-        // resynchronise the audit row.
-        let deleteExpiredId: string | null = null;
-        if (!notification) {
-          const rows = (await tx.execute<{ operationId: string; kind: string; status: string }>(sql`SELECT
-            operation_id AS "operationId",kind,status FROM public.operations
-            WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND expires_at>${cutoff}::timestamptz`)).rows;
-          const projection: OperationOutcome[] = rows.map((row) => ({ kind: row.kind as OperationOutcome['kind'],
-            status: (row.operationId === operation.operationId ? request.outcome.status : row.status) as OperationStatus }));
-          const state = decodeState(session);
-          const audit = await this.audits.synchronize(tx, trusted.tenantId, session, state, state, projection, permit);
-          deleteExpiredId = audit.deleteExpiredId;
-        }
-
-        const resultCode = request.outcome.status === 'UNCERTAIN' ? null : request.outcome.resultCode;
-        // SMS_FAILURE (R-06 §6): one logical signal per SMS operation on
-        // terminal failure / UNKNOWN / NOT_SENT; atomic with sms_alert_recorded.
-        // SMS failure never rolls back an already-committed Calendar visit and
-        // opens no second Relay; no PII, no call/operation id in the alert.
-        const smsFailure = kind === 'BOOKING' ? null : smsFailureCode(request.outcome);
-        const emitSmsAlert = smsFailure !== null && !operation.smsAlertRecorded;
-        const updated = await tx.execute(sql`UPDATE public.operations SET status=${request.outcome.status},
-          result_code=${resultCode},owner_version=owner_version+1${emitSmsAlert ? sql`,sms_alert_recorded=true` : sql``}
-          WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND operation_id=${operation.operationId}
-            AND owner_token=${request.ownerToken} AND owner_version=${request.ownerVersion}
-            AND status='PENDING' AND expires_at>clock_timestamp()`);
-        if (updated.rowCount !== 1) return { status: 'OWNER_MISMATCH' };
-        if (emitSmsAlert) {
-          await tx.execute(sql`INSERT INTO public.technical_alerts
-            (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
-            VALUES (${randomUUID()},${trusted.tenantId},'SMS_FAILURE',${smsFailure},true,
-              ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
-        }
-
-        if (notification) {
-          return { status: 'APPLIED', operationStatus: request.outcome.status,
-            handlingState: session.handling as HandlingState };
-        }
-
-        const handling = request.outcome.status === 'COMPLETED' ? 'HANDLED'
-          : request.outcome.status === 'UNCERTAIN' ? 'UNCERTAIN' : 'OPEN';
-        const sessionUpdate = request.outcome.status === 'FAILED'
-          ? await tx.execute(sql`UPDATE public.call_sessions SET handling_state='OPEN',primary_operation_id=NULL,
-              primary_operation_kind=NULL,version=version+1 WHERE tenant_id=${trusted.tenantId}
-              AND call_id=${trusted.callId} AND handling_state='IN_PROGRESS'
-              AND primary_operation_id=${operation.operationId} AND primary_operation_kind=${kind}`)
-          : await tx.execute(sql`UPDATE public.call_sessions SET handling_state=${handling},version=version+1
-              WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND handling_state='IN_PROGRESS'
-              AND primary_operation_id=${operation.operationId} AND primary_operation_kind=${kind}`);
-        if (sessionUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
-
-        if (kind === 'BOOKING') {
-          if (request.outcome.status === 'UNCERTAIN') {
-            const gateUpdate = await tx.execute(sql`UPDATE public.booking_gates SET state='RECOVERY_REQUIRED',
-              owner_token=NULL,lease_until=NULL,recovery_alert_recorded=true,owner_version=owner_version+1
-              WHERE tenant_id=${trusted.tenantId} AND state='BUSY' AND call_id=${trusted.callId}
-                AND operation_id=${operation.operationId} AND owner_token=${request.ownerToken}`);
-            if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
-            await tx.execute(sql`INSERT INTO public.technical_alerts
-              (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
-              VALUES (${randomUUID()},${trusted.tenantId},'CALENDAR_RECOVERY_REQUIRED','CALENDAR_OUTCOME_UNKNOWN',true,
-                ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
-          } else {
-            const gateUpdate = await tx.execute(sql`UPDATE public.booking_gates SET state='IDLE',call_id=NULL,
-              operation_id=NULL,operation_kind=NULL,operation_expires_at=NULL,owner_token=NULL,lease_until=NULL,
-              recovery_alert_recorded=false,owner_version=owner_version+1
-              WHERE tenant_id=${trusted.tenantId} AND state='BUSY' AND call_id=${trusted.callId}
-                AND operation_id=${operation.operationId} AND owner_token=${request.ownerToken}`);
-            if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
-          }
-        }
-        if (deleteExpiredId !== null) await this.audits.deleteExpired(tx, trusted.tenantId, deleteExpiredId);
-        return { status: 'APPLIED', operationStatus: request.outcome.status, handlingState: handling };
+        return this.finalizeLocked(tx, trusted, request, permit, cutoff);
       });
     } catch (error: unknown) {
       if (error instanceof OperationError) throw error;
       if (error instanceof CallLifecycleError) throw error;
       return { status: 'DEPENDENCY_UNAVAILABLE' };
     }
+  }
+
+  /** Caller holds the tenant lock across the lifecycle change and cancellation. */
+  cancelPreparedLocked(tx: TenantTransaction, trusted: { tenantId: string; callId: string },
+    owner: Omit<FinalizeRequest, 'outcome'>, kind: string, permit: EncryptionPermit | undefined, cutoff: string) {
+    return this.finalizeLocked(tx, trusted, {
+      ...owner, outcome: { status: 'FAILED', resultCode: kind === 'BOOKING' ? 'REJECTED_NO_EFFECT' : 'NOT_SENT' },
+    }, permit, cutoff, true);
+  }
+
+  private async finalizeLocked(tx: TenantTransaction, trusted: { tenantId: string; callId: string },
+    request: FinalizeRequest, permit: EncryptionPermit | undefined, cutoff: string, revokeOwner = false): Promise<FinalizeResult> {
+    const operation = await readOperation(tx, trusted, request.operationId, cutoff);
+    if (operation === null) return { status: 'EXPIRED' };
+    const kind = operation.kind as OperationKind;
+    // The child settles only its own row and a safe SMS_FAILURE signal.
+    const notification = kind === 'BOOKING_SMS';
+    if (!validOutcome(kind, request.outcome)) return { status: 'INVALID_TRANSITION' };
+    if (operation.status !== 'PENDING') {
+      const same = operation.status === request.outcome.status
+        && (request.outcome.status === 'UNCERTAIN' || operation.resultCode === request.outcome.resultCode);
+      return same ? { status: 'REPLAY' } : { status: 'OWNER_MISMATCH' };
+    }
+    if (operation.ownerToken !== request.ownerToken || operation.ownerVersion !== request.ownerVersion)
+      return { status: 'OWNER_MISMATCH' };
+    if (revokeOwner && operation.dispatchState !== 'PREPARED') return { status: 'INVALID_TRANSITION' };
+    if (request.outcome.status === 'COMPLETED' && operation.dispatchState !== 'AUTHORIZED')
+      return { status: 'INVALID_TRANSITION' };
+
+    const session = await readSession(tx, trusted, cutoff);
+    if (session === null) return { status: 'EXPIRED' };
+    if (!notification && (session.handling !== 'IN_PROGRESS'
+      || session.primaryOperationId !== operation.operationId
+      || session.primaryOperationKind !== kind)) return { status: 'INVALID_TRANSITION' };
+
+    // Reproject only primary outcomes; the child cannot change the call audit.
+    let deleteExpiredId: string | null = null;
+    if (!notification) {
+      if (permit === undefined) throw new OperationError('OPERATION_FAILED');
+      const rows = (await tx.execute<{ operationId: string; kind: string; status: string }>(sql`SELECT
+        operation_id AS "operationId",kind,status FROM public.operations
+        WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND expires_at>${cutoff}::timestamptz`)).rows;
+      const projection: OperationOutcome[] = rows.map((row) => ({ kind: row.kind as OperationOutcome['kind'],
+        status: (row.operationId === operation.operationId ? request.outcome.status : row.status) as OperationStatus }));
+      const state = decodeState(session);
+      const audit = await this.audits.synchronize(tx, trusted.tenantId, session, state, state, projection, permit);
+      deleteExpiredId = audit.deleteExpiredId;
+    }
+
+    const resultCode = request.outcome.status === 'UNCERTAIN' ? null : request.outcome.resultCode;
+    const smsFailure = kind === 'BOOKING' ? null : smsFailureCode(request.outcome);
+    const emitSmsAlert = smsFailure !== null && !operation.smsAlertRecorded;
+    const expiryCheck = revokeOwner ? sql`${cutoff}::timestamptz` : sql`clock_timestamp()`;
+    const updated = await tx.execute(sql`UPDATE public.operations SET status=${request.outcome.status},
+      result_code=${resultCode},owner_version=owner_version+1${emitSmsAlert ? sql`,sms_alert_recorded=true` : sql``}
+      ${revokeOwner ? sql`,owner_token=NULL` : sql``}
+      WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND operation_id=${operation.operationId}
+        AND owner_token=${request.ownerToken} AND owner_version=${request.ownerVersion}
+        AND status='PENDING' AND expires_at>${expiryCheck}`);
+    if (updated.rowCount !== 1) return { status: 'OWNER_MISMATCH' };
+    if (emitSmsAlert) {
+      await tx.execute(sql`INSERT INTO public.technical_alerts
+        (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
+        VALUES (${randomUUID()},${trusted.tenantId},'SMS_FAILURE',${smsFailure},true,
+          ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
+    }
+
+    if (notification) {
+      return { status: 'APPLIED', operationStatus: request.outcome.status,
+        handlingState: session.handling as HandlingState };
+    }
+
+    const handling = request.outcome.status === 'COMPLETED' ? 'HANDLED'
+      : request.outcome.status === 'UNCERTAIN' ? 'UNCERTAIN' : 'OPEN';
+    const sessionUpdate = request.outcome.status === 'FAILED'
+      ? await tx.execute(sql`UPDATE public.call_sessions SET handling_state='OPEN',primary_operation_id=NULL,
+          primary_operation_kind=NULL,version=version+1 WHERE tenant_id=${trusted.tenantId}
+          AND call_id=${trusted.callId} AND handling_state='IN_PROGRESS'
+          AND primary_operation_id=${operation.operationId} AND primary_operation_kind=${kind}`)
+      : await tx.execute(sql`UPDATE public.call_sessions SET handling_state=${handling},version=version+1
+          WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND handling_state='IN_PROGRESS'
+          AND primary_operation_id=${operation.operationId} AND primary_operation_kind=${kind}`);
+    if (sessionUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
+
+    if (kind === 'BOOKING') {
+      if (request.outcome.status === 'UNCERTAIN') {
+        const gateUpdate = await tx.execute(sql`UPDATE public.booking_gates SET state='RECOVERY_REQUIRED',
+          owner_token=NULL,lease_until=NULL,recovery_alert_recorded=true,owner_version=owner_version+1
+          WHERE tenant_id=${trusted.tenantId} AND state='BUSY' AND call_id=${trusted.callId}
+            AND operation_id=${operation.operationId} AND owner_token=${request.ownerToken}`);
+        if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
+        await tx.execute(sql`INSERT INTO public.technical_alerts
+          (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
+          VALUES (${randomUUID()},${trusted.tenantId},'CALENDAR_RECOVERY_REQUIRED','CALENDAR_OUTCOME_UNKNOWN',true,
+            ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
+      } else {
+        const gateUpdate = await tx.execute(sql`UPDATE public.booking_gates SET state='IDLE',call_id=NULL,
+          operation_id=NULL,operation_kind=NULL,operation_expires_at=NULL,owner_token=NULL,lease_until=NULL,
+          recovery_alert_recorded=false,owner_version=owner_version+1
+          WHERE tenant_id=${trusted.tenantId} AND state='BUSY' AND call_id=${trusted.callId}
+            AND operation_id=${operation.operationId} AND owner_token=${request.ownerToken}`);
+        if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
+      }
+    }
+    if (deleteExpiredId !== null) await this.audits.deleteExpired(tx, trusted.tenantId, deleteExpiredId);
+    return { status: 'APPLIED', operationStatus: request.outcome.status, handlingState: handling };
   }
 
   private async replayAfterCollision(trusted: { tenantId: string; callId: string }, claim: OperationClaim) {

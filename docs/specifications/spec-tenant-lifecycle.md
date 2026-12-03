@@ -9,7 +9,9 @@ settings parser, атомарное создание нового UUID/default s
 activate/pause, ReadTenant/view schema и PATCH/services/schedule replacement.
 Семь локальных Admin операций доступны
 при явном opt-in: [ручная проверка](spec-local-admin-testing.md). Это не весь R-04:
-offboarding entry point и реальный assignment verifier не реализованы.
+реальный assignment verifier не реализован.
+Локальная [операторская команда](../../backend/README.md#операторский-оффбординг-мастерской)
+инициирует переход OFFBOARDING; очистка выполняется стартовой и периодической задачами.
 Version/principal/gate guards и атомарная history проверены на PostgreSQL,
 но это ещё не полный workflow R-03/внешний dispatch. Synthetic fixtures не подключают провайдеры;
 пилот не готов к AI.
@@ -177,7 +179,7 @@ Slot token связан с config_version. До создания намерен�
 
 ## 6. Оффбординг и стирание
 
-Прекращение обслуживания — внутренний application use case, вызываемый административной служебной командой (будущая реализация). Он не реализуется прямым SQL-редактированием или неописанным `DELETE /admin/tenants/:id`. Публичный маршрут/новые роли не добавляются этим контрактом.
+Прекращение обслуживания — внутренний application use case, вызываемый административной служебной командой. Он не реализуется прямым SQL-редактированием или неописанным `DELETE /admin/tenants/:id`. Публичный маршрут/новые роли не добавляются этим контрактом.
 
 Внутренний вход `beginOffboarding(tenantId, expectedConfigVersion)`: UUID и decimal bigint, без содержимого обращения. Служебная команда — `tenant:offboard --tenant-id <uuid> --expected-config-version <decimal>` через trusted operator entry point, не transport агента. Для CONFIGURED требуется ожидаемая версия; для уже OFFBOARDING повтор возвращает исходные сроки без мутации, для пустого якоря — `ALREADY_ERASED`, для отсутствующего UUID — `TENANT_NOT_FOUND`. Защищённый ответ содержит только UUID, фиксированный lifecycle-код и технические сроки, не snapshot конфигурации; логи — только module/безопасный код/разрешённая tenant-ссылка, без полного ответа и точных сроков. `eraseOffboardedTenant(tenantId)` — идемпотентная служебная очистка; до выполнения условий ниже не стирает строки и не считает ошибку внешней отвязки подтверждённым исходом Calendar.
 

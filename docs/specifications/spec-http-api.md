@@ -15,6 +15,12 @@ non-production `TOOLS_MOCK_TOKEN`+`X-Test-Call-Id`); trusted context only.
 replay-lookup до проверки свежести proof для `/tools/relay` и истёкшего слота `/tools/bookings`,
 `CALENDAR_UNAVAILABLE_BEFORE_CREATE` с relay_token, clamp expiry slot/relay token к expiry сессии. `BOOKING_SMS`,
 полный Unicode/segment SMS renderer, production-live V-02 — по-прежнему шаг 3/блокеры.
+Реализация 03.12.2026 (`BOOKING_SMS`, шаги 1–2 + dispatch/ответ): child-операция `BOOKING_SMS` (ключ только по
+`parent_operation_id`, claim лишь для `COMPLETED BOOKED` того же tenant/call, один child на booking), отдельный
+`finalize` child без изменения `handling_state`/gate родителя и с `SMS_FAILURE` на терминальный отказ/UNKNOWN,
+канонический renderer Calendar-подтверждения (Europe/Warsaw, бюджет 1600 code points/UTF-16), отправка после
+подтверждённого BOOKING (in-memory retry только transient no-accept) и `notification_status` в BOOKED/OPERATION_REPLAY
+из проекции child. Полный Unicode/segment renderer Twilio и production-live V-02 остаются открыты.
 
 ## 1. Общие правила
 

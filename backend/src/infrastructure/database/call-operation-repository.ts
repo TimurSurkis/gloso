@@ -6,9 +6,9 @@ import type { AuditCodec, EncryptionPermit } from '../../modules/audit/applicati
 import type { OperationOutcome } from '../../modules/audit/domain/outcome.js';
 import { CallLifecycleError } from '../../modules/calls/domain/lifecycle.js';
 import type { CallState } from '../../modules/calls/domain/lifecycle.js';
-import { OperationError, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
-import type { ClaimResult, FinalizeResult, NotificationStatus, OperationClaim, OperationKind, OperationResultCode,
-  OperationStatus, OperationOutcomeInput } from '../../modules/calls/domain/operation.js';
+import { OperationError, notificationStatusOf, operationKeyMaterial, validOutcome } from '../../modules/calls/domain/operation.js';
+import type { ClaimResult, FinalizeResult, HandlingState, NotificationStatus, OperationClaim, OperationKind,
+  OperationResultCode, OperationStatus, OperationOutcomeInput } from '../../modules/calls/domain/operation.js';
 import type { AuthorizeRequest, FinalizeRequest, OperationRepository, ReplayLookupResult } from '../../modules/calls/application/manage-operation.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
@@ -51,13 +51,6 @@ function decodeState(row: SessionRow): CallState {
     usageState: row.usageState as CallState['usageState'], chargedMinutes: row.chargedMinutes,
     startHour: row.startHour === null ? null : new Date(row.startHour),
     endHour: row.endHour === null ? null : new Date(row.endHour) };
-}
-
-function notificationStatus(status: string, resultCode: string | null): NotificationStatus {
-  if (status === 'PENDING') return 'PENDING';
-  if (status === 'COMPLETED') return 'ACCEPTED_BY_PROVIDER';
-  if (status === 'UNCERTAIN') return 'UNKNOWN';
-  return resultCode === 'NOT_SENT' ? 'NOT_SENT' : 'FAILED';
 }
 
 /**
@@ -295,6 +288,9 @@ export class PgCallOperationRepository implements OperationRepository {
         const operation = await readOperation(tx, trusted, request.operationId, cutoff);
         if (operation === null) return { status: 'EXPIRED' };
         const kind = operation.kind as OperationKind;
+        // The child booking notification is never the conversation's primary
+        // operation: it settles only its own row and a safe SMS_FAILURE signal.
+        const notification = kind === 'BOOKING_SMS';
         if (!validOutcome(kind, request.outcome)) return { status: 'INVALID_TRANSITION' };
         if (operation.status !== 'PENDING') {
           const same = operation.status === request.outcome.status
@@ -309,18 +305,27 @@ export class PgCallOperationRepository implements OperationRepository {
 
         const session = await readSession(tx, trusted, cutoff);
         if (session === null) return { status: 'EXPIRED' };
-        if (session.handling !== 'IN_PROGRESS' || session.primaryOperationId !== operation.operationId
-          || session.primaryOperationKind !== kind) return { status: 'INVALID_TRANSITION' };
+        // Parent BOOKING owns the session's HANDLED state; the child must not
+        // borrow its primary claim, and it never rewrites handling below.
+        if (!notification && (session.handling !== 'IN_PROGRESS'
+          || session.primaryOperationId !== operation.operationId
+          || session.primaryOperationKind !== kind)) return { status: 'INVALID_TRANSITION' };
 
         // Project the prospective outcome so an authenticated, live audit keeps
-        // BOOKING_CREATED/RELAY_SENT after a late operation completion.
-        const rows = (await tx.execute<{ operationId: string; kind: string; status: string }>(sql`SELECT
-          operation_id AS "operationId",kind,status FROM public.operations
-          WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND expires_at>${cutoff}::timestamptz`)).rows;
-        const projection: OperationOutcome[] = rows.map((row) => ({ kind: row.kind as OperationOutcome['kind'],
-          status: (row.operationId === operation.operationId ? request.outcome.status : row.status) as OperationStatus }));
-        const state = decodeState(session);
-        const audit = await this.audits.synchronize(tx, trusted.tenantId, session, state, state, projection, permit);
+        // BOOKING_CREATED/RELAY_SENT after a late operation completion. The
+        // child SMS result never changes the call audit outcome, so it does not
+        // resynchronise the audit row.
+        let deleteExpiredId: string | null = null;
+        if (!notification) {
+          const rows = (await tx.execute<{ operationId: string; kind: string; status: string }>(sql`SELECT
+            operation_id AS "operationId",kind,status FROM public.operations
+            WHERE tenant_id=${trusted.tenantId} AND call_id=${trusted.callId} AND expires_at>${cutoff}::timestamptz`)).rows;
+          const projection: OperationOutcome[] = rows.map((row) => ({ kind: row.kind as OperationOutcome['kind'],
+            status: (row.operationId === operation.operationId ? request.outcome.status : row.status) as OperationStatus }));
+          const state = decodeState(session);
+          const audit = await this.audits.synchronize(tx, trusted.tenantId, session, state, state, projection, permit);
+          deleteExpiredId = audit.deleteExpiredId;
+        }
 
         const resultCode = request.outcome.status === 'UNCERTAIN' ? null : request.outcome.resultCode;
         // SMS_FAILURE (R-06 §6): one logical signal per SMS operation on
@@ -340,6 +345,11 @@ export class PgCallOperationRepository implements OperationRepository {
             (alert_id,tenant_id,category,code,requires_review,first_seen_at,expires_at)
             VALUES (${randomUUID()},${trusted.tenantId},'SMS_FAILURE',${smsFailure},true,
               ${cutoff}::timestamptz,LEAST(${cutoff}::timestamptz+interval '168 hours',${operation.expiryText}::timestamptz))`);
+        }
+
+        if (notification) {
+          return { status: 'APPLIED', operationStatus: request.outcome.status,
+            handlingState: session.handling as HandlingState };
         }
 
         const handling = request.outcome.status === 'COMPLETED' ? 'HANDLED'
@@ -374,7 +384,7 @@ export class PgCallOperationRepository implements OperationRepository {
             if (gateUpdate.rowCount !== 1) throw new OperationError('OPERATION_FAILED');
           }
         }
-        if (audit.deleteExpiredId !== null) await this.audits.deleteExpired(tx, trusted.tenantId, audit.deleteExpiredId);
+        if (deleteExpiredId !== null) await this.audits.deleteExpired(tx, trusted.tenantId, deleteExpiredId);
         return { status: 'APPLIED', operationStatus: request.outcome.status, handlingState: handling };
       });
     } catch (error: unknown) {
@@ -473,7 +483,8 @@ async function replay(tx: TenantTransaction, tenantId: string, row: OperationRow
     const child = (await tx.execute<{ status: string; resultCode: string | null }>(sql`SELECT status,
       result_code AS "resultCode" FROM public.operations WHERE tenant_id=${tenantId}
       AND parent_operation_id=${row.operationId} AND expires_at>${cutoff}::timestamptz`)).rows[0];
-    notification = child === undefined ? 'UNKNOWN' : notificationStatus(child.status, child.resultCode);
+    notification = child === undefined ? 'UNKNOWN'
+      : notificationStatusOf(child.status as OperationStatus, child.resultCode as OperationResultCode | null);
   }
   return { status: 'OPERATION_REPLAY', operationId: row.operationId, operationKind: kind,
     operationStatus: row.status as OperationStatus, resultCode: row.resultCode as OperationResultCode | null,

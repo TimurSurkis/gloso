@@ -447,7 +447,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     }, permit);
 
     switch (result.status) {
-      case 'COMPLETED': return { status: 200, body: { status: 'BOOKED', notification_status: 'PENDING' } };
+      case 'COMPLETED': return { status: 200, body: { status: 'BOOKED', notification_status: result.notificationStatus } };
       case 'OPERATION_REPLAY':
         return replayResult(result);
       case 'STALE_SLOT': return { status: 200, body: { status: 'STALE_SLOT' } };

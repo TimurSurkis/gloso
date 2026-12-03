@@ -155,6 +155,150 @@ describe('single primary operation protocol on isolated PostgreSQL', () => {
     });
   });
 
+  it('finalizes a BOOKING_SMS child without touching session handling or the booking gate', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant();
+      const parent = await d.claim.execute(d.context(tenant), d.booking(tenant));
+      if (parent.status !== 'CLAIMED') throw new Error('unreachable');
+      const parentAuthorized = await d.authorize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parent.ownerVersion, configVersion: tenant.configVersion });
+      if (parentAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parentAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+      const sessionBefore = await d.session(tenant);
+      const gateBefore = await d.bookingGate(tenant.tenantId);
+
+      const child = await d.claim.execute(d.context(tenant), { kind: 'BOOKING_SMS',
+        parentOperationId: parent.operationId });
+      if (child.status !== 'CLAIMED') throw new Error('unreachable');
+      const authorized = await d.authorize.execute(d.context(tenant), { operationId: child.operationId,
+        ownerToken: child.ownerToken, ownerVersion: child.ownerVersion });
+      if (authorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+
+      const request = { operationId: child.operationId, ownerToken: child.ownerToken,
+        ownerVersion: authorized.ownerVersion,
+        outcome: { status: 'COMPLETED' as const, resultCode: 'ACCEPTED_BY_PROVIDER' as const } };
+      expect(await d.finalize.execute(d.context(tenant), request, d.permit))
+        .toEqual({ status: 'APPLIED', operationStatus: 'COMPLETED', handlingState: 'HANDLED' });
+      expect(await d.operation(child.operationId)).toMatchObject({ status: 'COMPLETED',
+        result_code: 'ACCEPTED_BY_PROVIDER', dispatch_state: 'AUTHORIZED', dispatch_attempt: 1,
+        sms_alert_recorded: false });
+      expect(await d.operation(parent.operationId)).toMatchObject({ status: 'COMPLETED', result_code: 'BOOKED' });
+      // The child never rewrites the parent's session/gate state or the audit outcome.
+      expect(await d.session(tenant)).toEqual(sessionBefore);
+      expect(await d.bookingGate(tenant.tenantId)).toEqual(gateBefore);
+      expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+      expect(await d.alerts(tenant.tenantId)).toHaveLength(0);
+
+      expect(await d.finalize.execute(d.context(tenant), request, d.permit)).toEqual({ status: 'REPLAY' });
+      expect(await d.alerts(tenant.tenantId)).toHaveLength(0);
+    });
+  });
+
+  it('records one SMS_FAILURE for a failed booking notification and keeps the visit', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant();
+      const parent = await d.claim.execute(d.context(tenant), d.booking(tenant));
+      if (parent.status !== 'CLAIMED') throw new Error('unreachable');
+      const parentAuthorized = await d.authorize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parent.ownerVersion, configVersion: tenant.configVersion });
+      if (parentAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parentAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+      const sessionBefore = await d.session(tenant);
+      const gateBefore = await d.bookingGate(tenant.tenantId);
+
+      const child = await d.claim.execute(d.context(tenant), { kind: 'BOOKING_SMS',
+        parentOperationId: parent.operationId });
+      if (child.status !== 'CLAIMED') throw new Error('unreachable');
+      const authorized = await d.authorize.execute(d.context(tenant), { operationId: child.operationId,
+        ownerToken: child.ownerToken, ownerVersion: child.ownerVersion });
+      if (authorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      const request = { operationId: child.operationId, ownerToken: child.ownerToken,
+        ownerVersion: authorized.ownerVersion,
+        outcome: { status: 'FAILED' as const, resultCode: 'NOT_SENT' as const } };
+      expect(await d.finalize.execute(d.context(tenant), request, d.permit))
+        .toEqual({ status: 'APPLIED', operationStatus: 'FAILED', handlingState: 'HANDLED' });
+      expect(await d.operation(child.operationId)).toMatchObject({ status: 'FAILED', result_code: 'NOT_SENT',
+        sms_alert_recorded: true });
+      // The confirmed visit stays booked and the notification failure is separate.
+      expect(await d.operation(parent.operationId)).toMatchObject({ status: 'COMPLETED', result_code: 'BOOKED' });
+      expect(await d.session(tenant)).toEqual(sessionBefore);
+      expect(await d.bookingGate(tenant.tenantId)).toEqual(gateBefore);
+      expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+      const alerts = await d.alerts(tenant.tenantId);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ category: 'SMS_FAILURE', code: 'SMS_NOT_SENT',
+        requires_review: true, state: 'READY', owner_token: null });
+      expect(new Date(alerts[0].expires_at).getTime())
+        .toBeLessThanOrEqual(new Date((await d.operation(child.operationId)).expires_at).getTime());
+
+      expect(await d.finalize.execute(d.context(tenant), request, d.permit)).toEqual({ status: 'REPLAY' });
+      expect(await d.alerts(tenant.tenantId)).toHaveLength(1);
+    });
+  });
+
+  it('keeps an unknown booking notification UNCERTAIN without holding the booking gate', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant();
+      const parent = await d.claim.execute(d.context(tenant), d.booking(tenant));
+      if (parent.status !== 'CLAIMED') throw new Error('unreachable');
+      const parentAuthorized = await d.authorize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parent.ownerVersion, configVersion: tenant.configVersion });
+      if (parentAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(tenant), { operationId: parent.operationId,
+        ownerToken: parent.ownerToken, ownerVersion: parentAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+
+      const child = await d.claim.execute(d.context(tenant), { kind: 'BOOKING_SMS',
+        parentOperationId: parent.operationId });
+      if (child.status !== 'CLAIMED') throw new Error('unreachable');
+      const authorized = await d.authorize.execute(d.context(tenant), { operationId: child.operationId,
+        ownerToken: child.ownerToken, ownerVersion: child.ownerVersion });
+      if (authorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      expect(await d.finalize.execute(d.context(tenant), { operationId: child.operationId,
+        ownerToken: child.ownerToken, ownerVersion: authorized.ownerVersion,
+        outcome: { status: 'UNCERTAIN' } }, d.permit))
+        .toEqual({ status: 'APPLIED', operationStatus: 'UNCERTAIN', handlingState: 'HANDLED' });
+      expect(await d.operation(child.operationId)).toMatchObject({ status: 'UNCERTAIN', result_code: null,
+        sms_alert_recorded: true });
+      expect(await d.session(tenant)).toMatchObject({ handling_state: 'HANDLED',
+        primary_operation_id: parent.operationId, primary_operation_kind: 'BOOKING' });
+      expect(await d.bookingGate(tenant.tenantId)).toMatchObject({ state: 'IDLE', call_id: null,
+        operation_id: null, recovery_alert_recorded: false });
+      const alerts = await d.alerts(tenant.tenantId);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ category: 'SMS_FAILURE', code: 'SMS_OUTCOME_UNKNOWN',
+        requires_review: true });
+      expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+    });
+  });
+
+  it('rejects a COMPLETED booking notification before authorization', async () => {
+    await withOperationFixture(async (d) => {
+      const booked = await d.makeTenant();
+      const booking = await d.claim.execute(d.context(booked), d.booking(booked));
+      if (booking.status !== 'CLAIMED') throw new Error('unreachable');
+      const bookingAuthorized = await d.authorize.execute(d.context(booked), { operationId: booking.operationId,
+        ownerToken: booking.ownerToken, ownerVersion: booking.ownerVersion,
+        configVersion: booked.configVersion });
+      if (bookingAuthorized.status !== 'AUTHORIZED') throw new Error('unreachable');
+      await d.finalize.execute(d.context(booked), { operationId: booking.operationId,
+        ownerToken: booking.ownerToken, ownerVersion: bookingAuthorized.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'BOOKED' } }, d.permit);
+      const child = await d.claim.execute(d.context(booked), { kind: 'BOOKING_SMS',
+        parentOperationId: booking.operationId });
+      if (child.status !== 'CLAIMED') throw new Error('unreachable');
+      expect(await d.finalize.execute(d.context(booked), { operationId: child.operationId,
+        ownerToken: child.ownerToken, ownerVersion: child.ownerVersion,
+        outcome: { status: 'COMPLETED', resultCode: 'ACCEPTED_BY_PROVIDER' } }, d.permit))
+        .toEqual({ status: 'INVALID_TRANSITION' });
+      expect(await d.operation(child.operationId)).toMatchObject({ status: 'PENDING', dispatch_state: 'PREPARED' });
+    });
+  });
+
   it('returns CALL_ALREADY_HANDLED for any new key after a completed operation', async () => {
     await withOperationFixture(async (d) => {
       const tenant = await d.makeTenant();

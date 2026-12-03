@@ -20,6 +20,17 @@ export type OperationResultCode = 'BOOKED' | 'SLOT_CONFLICT' | 'STALE_SLOT'
 export type NotificationStatus = 'PENDING' | 'ACCEPTED_BY_PROVIDER' | 'UNKNOWN' | 'NOT_SENT' | 'FAILED';
 export type HandlingState = 'OPEN' | 'IN_PROGRESS' | 'UNCERTAIN' | 'HANDLED';
 
+/** R-05 §9 notification projection for a BOOKING child: a missing/in-flight
+ * child is PENDING, COMPLETED means provider acceptance, UNKNOWN is never
+ * reported as a proven non-delivery, and only NOT_SENT is explicit. */
+export function notificationStatusOf(status: OperationStatus,
+  resultCode: OperationResultCode | null): NotificationStatus {
+  if (status === 'PENDING') return 'PENDING';
+  if (status === 'COMPLETED') return 'ACCEPTED_BY_PROVIDER';
+  if (status === 'UNCERTAIN') return 'UNKNOWN';
+  return resultCode === 'NOT_SENT' ? 'NOT_SENT' : 'FAILED';
+}
+
 export interface TrustedOperationContext {
   readonly tenantId: string;
   readonly callId: string;

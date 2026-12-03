@@ -27,7 +27,9 @@ const sms: SmsPort = { async send() { return { status: 'ACCEPTED' }; } };
 interface Ctx { tenantId: string; callId: string }
 
 async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: HmacSlotToken; permitProvider: () => Promise<any>;
-  calendar?: CalendarPort; holidays?: HolidayCalendar }): Promise<{ server: Server; base: string }> {
+  calendar?: CalendarPort; holidays?: HolidayCalendar;
+  notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }):
+  Promise<{ server: Server; base: string }> {
   const app = express();
   const usedCalendar = deps.calendar ?? calendar;
   // One repository instance, exactly like production: one pool listener.
@@ -37,7 +39,8 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
   const finalizeOperation = new FinalizeOperation(operations);
   app.use(toolsRoutes({
     pool: deps.pool, resolver: new PgCallContextResolver(deps.pool, localMockTransportVerifier(TOKEN)),
-    dispatchBooking: new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, usedCalendar),
+    dispatchBooking: new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, usedCalendar,
+      undefined, deps.notification),
     dispatchRelay: new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, sms),
     slotToken: deps.slotToken, relayToken: new HmacRelayToken(deps.keys),
     calendar: usedCalendar,
@@ -146,6 +149,27 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         // tampered slot => 403 FORBIDDEN
         const tampered = await call(base, '/tools/bookings', t, { ...REQ_COMMON, slot_id: slot + 'x' });
         expect(tampered.status).toBe(403);
+      } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('bookings: BOOKED and its replay carry the real accepted notification status', async () => {
+    await withOperationFixture(async (d) => {
+      const t = await d.makeTenant();
+      const slotToken = new HmacSlotToken(d.keys);
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken, permitProvider: async () => ({ keyId: 'current', consume() {} }),
+        notification: { sms } });
+      try {
+        const slot = slotToken.issue({ tenantId: t.tenantId, callId: t.callId, serviceId: t.serviceId,
+          startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+        const ok = await call(base, '/tools/bookings', t, { ...REQ_COMMON, slot_id: slot });
+        expect(ok.body).toMatchObject({ status: 'BOOKED', notification_status: 'ACCEPTED_BY_PROVIDER' });
+        const replay = await call(base, '/tools/bookings', t, { ...REQ_COMMON, slot_id: slot });
+        expect(replay.body).toMatchObject({ status: 'OPERATION_REPLAY', operation_kind: 'BOOKING',
+          notification_status: 'ACCEPTED_BY_PROVIDER' });
+        expect((await d.client.query("SELECT count(*)::int n FROM operations WHERE kind='BOOKING_SMS'")).rows[0].n).toBe(1);
+        expect(JSON.stringify(ok.body)).not.toContain('Jan');
       } finally { await new Promise<void>((r) => server.close(() => r())); }
     });
   });

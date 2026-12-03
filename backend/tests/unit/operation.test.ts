@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src/modules/calls/application/manage-operation.js';
 import type { OperationRepository } from '../../src/modules/calls/application/manage-operation.js';
-import { OperationError, operationKeyMaterial, validOperationClaim, validOutcome } from '../../src/modules/calls/domain/operation.js';
+import { OperationError, notificationStatusOf, operationKeyMaterial, validOperationClaim, validOutcome } from '../../src/modules/calls/domain/operation.js';
 import type { ClaimResult } from '../../src/modules/calls/domain/operation.js';
 import { testPermit } from '../helpers/keyring.js';
 
@@ -86,6 +86,15 @@ describe('operation key material and outcome matrix', () => {
     expect(validOutcome('BOOKING_SMS', { status: 'FAILED', resultCode: 'NOT_SENT' })).toBe(true);
     expect(validOutcome('RELAY_SMS', { status: 'FAILED', resultCode: null })).toBe(true);
     expect(validOutcome('BOOKING', { status: 'UNCERTAIN' })).toBe(true);
+  });
+
+  it('projects a child notification status without inventing delivery', () => {
+    expect(notificationStatusOf('PENDING', null)).toBe('PENDING');
+    expect(notificationStatusOf('COMPLETED', 'ACCEPTED_BY_PROVIDER')).toBe('ACCEPTED_BY_PROVIDER');
+    expect(notificationStatusOf('UNCERTAIN', null)).toBe('UNKNOWN');
+    expect(notificationStatusOf('FAILED', 'NOT_SENT')).toBe('NOT_SENT');
+    expect(notificationStatusOf('FAILED', 'REJECTED_NO_EFFECT')).toBe('FAILED');
+    expect(notificationStatusOf('FAILED', null)).toBe('FAILED');
   });
 });
 

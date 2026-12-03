@@ -90,8 +90,9 @@ try {
     const claimOperation = new ClaimOperation(operations);
     const authorizeOperation = new AuthorizeOperation(operations);
     const finalizeOperation = new FinalizeOperation(operations);
-    const dispatchBooking = new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, calendar, reconciler);
     const sms = config.mockProviderUrl === undefined ? new UnavailableSmsPort() : new HttpSmsPort(config.mockProviderUrl);
+    const dispatchBooking = new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, calendar,
+      reconciler, { sms });
     const dispatchRelay = new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, sms);
     // reconciler built above before dispatch; recreate dispatch order safety:
     const resolver = new PgCallContextResolver(adminPool,

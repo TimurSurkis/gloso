@@ -39,6 +39,8 @@ describe('phone normalization (D-019, no Caller-ID substitution)', () => {
   it('rejects empty/invalid', () => {
     expect(() => normalizeContactPhone(' ')).toThrow(ToolRequestInvalid);
     expect(() => normalizeContactPhone('not-a-phone')).toThrow(ToolRequestInvalid);
+    expect(() => normalizeContactPhone('Call +48500111222')).toThrow(ToolRequestInvalid);
+    expect(() => normalizeContactPhone('+48500111222 ext. 1')).toThrow(ToolRequestInvalid);
   });
   it('country allowlist', () => {
     expect(contactCountryAllowed('+48500111222', null)).toBe(true);
@@ -59,6 +61,15 @@ describe('strict schema phase (after complete request)', () => {
     const r = parseRelayRequest({ ...common, preferred_time: { kind: 'REQUEST', text: 'morning' }, intent: 'RESCHEDULE_REQUEST' });
     expect(r.intent).toBe('RESCHEDULE_REQUEST'); expect(r.preferredTime).toEqual({ kind: 'REQUEST', text: 'morning' });
     expect(r.relayToken).toBeNull();
+  });
+  it('counts valid Unicode code points and rejects controls in request fields', () => {
+    const name = '😀'.repeat(80);
+    expect(parseBookingRequest({ ...common, slot_id: 'test', client_name: name }).clientName).toBe(name);
+    expect(() => parseBookingRequest({ ...common, slot_id: 'test', client_name: `${name}a` })).toThrow('TOO_LONG');
+    expect(() => parseBookingRequest({ ...common, slot_id: 'test', problem_description: 'before\nafter' }))
+      .toThrow('INVALID_FORMAT');
+    expect(() => parseBookingRequest({ ...common, slot_id: 'test', client_name: 'name\uD800' }))
+      .toThrow('INVALID_FORMAT');
   });
   it('never echoes personal values in errors', () => {
     try { parseBookingRequest({ ...common, slot_id: 'x'.repeat(10), problem_description: 'x'.repeat(900) }); expect.unreachable(); }

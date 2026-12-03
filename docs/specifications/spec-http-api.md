@@ -20,7 +20,9 @@ replay-lookup до проверки свежести proof для `/tools/relay`
 `finalize` child без изменения `handling_state`/gate родителя и с `SMS_FAILURE` на терминальный отказ/UNKNOWN,
 канонический renderer Calendar-подтверждения (Europe/Warsaw, бюджет 1600 code points/UTF-16), отправка после
 подтверждённого BOOKING (in-memory retry только transient no-accept) и `notification_status` в BOOKED/OPERATION_REPLAY
-из проекции child. Полный Unicode/segment renderer Twilio и production-live V-02 остаются открыты.
+из проекции child. Calendar и Relay используют общий Body-бюджет и локальную
+оценку числа сегментов GSM-7/UCS-2 без Smart Encoding. Реальная сегментация и
+длина для выбранного отправителя остаются проверками V-05; production transport — V-02.
 
 ## 1. Общие правила
 

@@ -1,4 +1,6 @@
 import { DateTime } from 'luxon';
+import { checkSmsBody } from '../../relay/domain/sms-body.js';
+import type { RenderedSms } from '../../relay/domain/sms-body.js';
 import type { CalendarEventContent } from '../domain/calendar-port.js';
 
 /**
@@ -8,14 +10,9 @@ import type { CalendarEventContent } from '../domain/calendar-port.js';
  * mandatory request fields (name, contact, vehicle, problem) plus the confirmed
  * Europe/Warsaw visit interval.
  *
- * The first release checks both code points and UTF-16 units against the Twilio
- * body budget. A too-long body is a safe non-send (`NOT_SENT`), never a reason
- * to cancel the already confirmed visit. Real Twilio Unicode/segment rules stay
- * an external validation item.
+ * A body beyond the shared SMS budget is a safe non-send (`NOT_SENT`).
  */
 
-export const BOOKING_SMS_MAX_CODE_POINTS = 1600;
-export const BOOKING_SMS_MAX_UTF16_UNITS = 1600;
 const TIMEZONE = 'Europe/Warsaw';
 
 export interface BookingSmsInput {
@@ -37,7 +34,7 @@ function interval(startAt: Date, endAt: Date): string {
     : `${start.toFormat('dd.MM.yyyy HH:mm')}-${end.toFormat('dd.MM.yyyy HH:mm')}`;
 }
 
-export function renderBookingSms(input: BookingSmsInput): RenderedBookingSms {
+export function renderBookingSms(input: BookingSmsInput): RenderedSms {
   const vehicle = input.content.vehicle === null
     ? input.content.title
     : `${input.content.vehicle.make} ${input.content.vehicle.model}`.trim();
@@ -49,8 +46,5 @@ export function renderBookingSms(input: BookingSmsInput): RenderedBookingSms {
     input.content.details === null ? '' : `Problem: ${input.content.details}`,
     `Termin: ${interval(input.startAt, input.endAt)} (${TIMEZONE})`,
   ].filter((line) => line !== '');
-  const body = lines.join('\n');
-  if ([...body].length > BOOKING_SMS_MAX_CODE_POINTS || body.length > BOOKING_SMS_MAX_UTF16_UNITS)
-    return { status: 'TOO_LONG' };
-  return { status: 'RENDERED', body };
+  return checkSmsBody(lines.join('\n'));
 }

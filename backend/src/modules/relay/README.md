@@ -15,6 +15,8 @@ finalize; ограниченный in-memory retry (max 3, задержки 1s/3
 доказанного transient no-accept. `infrastructure/http-sms-port.ts` —
 conservative `UNKNOWN`, таймаут 10s, без редиректов/SDK-retry, без PII.
 
-Нет архива содержания и долговечной SMS-очереди; полный SMS renderer
-(`intent/reason/visit_confirmed`, лимит Twilio Body 1600) и `SMS_FAILURE`
-technical alert — следующий инкремент. Реальный Twilio SmsPort заблокирован V-05.
+`application/relay-sms.ts` формирует `intent/reason/visit_confirmed` и обязательные поля.
+`domain/sms-body.ts` проверяет бюджет Body 1600 и оценивает сегменты
+GSM-7/UCS-2 для обоих потоков без изменения текста. Ошибка отправки создаёт
+безопасный сигнал `SMS_FAILURE`; содержимое не сохраняется. Реальный Twilio
+SmsPort и фактические границы отправителя остаются V-05.

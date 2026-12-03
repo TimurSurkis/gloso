@@ -108,7 +108,8 @@ function text(value: unknown, field: string, max: number): string {
   if (typeof value !== 'string') throw new ToolRequestInvalid(field, 'INVALID_TYPE');
   const trimmed = value.trim();
   if (trimmed === '') throw new ToolRequestInvalid(field, 'REQUIRED');
-  if (trimmed.length > max) throw new ToolRequestInvalid(field, 'TOO_LONG');
+  if (/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(trimmed)) throw new ToolRequestInvalid(field, 'INVALID_FORMAT');
+  if (Array.from(trimmed).length > max) throw new ToolRequestInvalid(field, 'TOO_LONG');
   return trimmed;
 }
 
@@ -124,10 +125,7 @@ function parseVehicle(value: unknown): ToolVehicle {
 
 function parseCommon(obj: Record<string, unknown>): ToolRequestCommon {
   // raw trimmed contact; E.164 normalization + country allowlist is application.
-  const rawContact = obj['contact_phone'];
-  if (typeof rawContact !== 'string') throw new ToolRequestInvalid('contact_phone', 'INVALID_TYPE');
-  const contact = rawContact.trim();
-  if (contact === '') throw new ToolRequestInvalid('contact_phone', 'REQUIRED');
+  const contact = text(obj['contact_phone'], 'contact_phone', 32);
   return {
     clientName: text(obj['client_name'], 'client_name', 80),
     contactPhoneRaw: contact,
@@ -241,4 +239,3 @@ function parsePreferredTime(value: unknown): PreferredTime {
   }
   throw new ToolRequestInvalid('preferred_time.kind', 'INVALID_FORMAT');
 }
-

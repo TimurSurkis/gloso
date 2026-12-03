@@ -27,7 +27,7 @@ const sms: SmsPort = { async send() { return { status: 'ACCEPTED' }; } };
 interface Ctx { tenantId: string; callId: string }
 
 async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: HmacSlotToken; permitProvider: () => Promise<any>;
-  calendar?: CalendarPort; holidays?: HolidayCalendar;
+  calendar?: CalendarPort; holidays?: HolidayCalendar; sms?: SmsPort;
   notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }):
   Promise<{ server: Server; base: string }> {
   const app = express();
@@ -41,7 +41,7 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
     pool: deps.pool, resolver: new PgCallContextResolver(deps.pool, localMockTransportVerifier(TOKEN)),
     dispatchBooking: new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, usedCalendar,
       undefined, deps.notification),
-    dispatchRelay: new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, sms),
+    dispatchRelay: new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, deps.sms ?? sms),
     slotToken: deps.slotToken, relayToken: new HmacRelayToken(deps.keys),
     calendar: usedCalendar,
     holidays: deps.holidays ?? { holiday: () => ({ status: 'KNOWN', isHoliday: false, datasetVersion: 'test' }) },
@@ -109,8 +109,19 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
   it('INCOMPLETE_REQUEST: all missing, ordered, no external action, no operation intent, no audit ERROR', async () => {
     await withOperationFixture(async (d) => {
       const t = await d.makeTenant();
+      const relayTenant = await d.makeTenant({ mode: 'RELAY' });
+      let permitRequests = 0;
+      let calendarRequests = 0;
+      let smsRequests = 0;
+      const slotToken = new HmacSlotToken(d.keys);
       const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
-        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => ({ keyId: 'current', consume() {} }) });
+        slotToken, permitProvider: async () => { permitRequests += 1; return d.permit; },
+        calendar: {
+          async readBusy() { calendarRequests += 1; return { status: 'AVAILABLE', busy: [] }; },
+          async createEvent() { calendarRequests += 1; return { status: 'CREATED' }; },
+          async inspectEvent() { calendarRequests += 1; return { status: 'MATCHED' }; },
+        },
+        sms: { async send() { smsRequests += 1; return { status: 'ACCEPTED' }; } } });
       try {
         const before = (await d.client.query('SELECT count(*)::int n FROM operations')).rows[0].n;
         const res = await call(base, '/tools/bookings', t, { client_name: '   ', vehicle: null });
@@ -123,9 +134,22 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect(await d.session(t)).toMatchObject({ handling_state: 'OPEN' });
         expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'IDLE' });
         // relay missing preferred_time not replaced by ANY; intent not in missing list
-        const relay = await call(base, '/tools/relay', t, { ...REQ_COMMON });
-        expect(relay.body.missing_fields).toEqual(['preferred_time']);
-        expect(relay.body.missing_fields).not.toContain('intent');
+        const relay = await call(base, '/tools/relay', relayTenant, { ...REQ_COMMON, contact_phone: null });
+        expect(relay.body.missing_fields).toEqual(['contact_phone', 'preferred_time']);
+        expect(await d.operations(relayTenant)).toEqual([]);
+        expect(await d.session(relayTenant)).toMatchObject({ handling_state: 'OPEN' });
+        expect((await d.audit(relayTenant.tenantId))?.payload.outcome).toBeNull();
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBeNull();
+        expect([permitRequests, calendarRequests, smsRequests]).toEqual([0, 0, 0]);
+
+        const slot = slotToken.issue({ tenantId: t.tenantId, callId: t.callId, serviceId: t.serviceId,
+          startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+        expect((await call(base, '/tools/bookings', t, { ...REQ_COMMON, slot_id: slot })).body)
+          .toMatchObject({ status: 'BOOKED' });
+        expect((await call(base, '/tools/relay', relayTenant, { ...REQ_COMMON,
+          preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' })).body)
+          .toMatchObject({ status: 'RELAY_ACCEPTED_BY_PROVIDER' });
+        expect([permitRequests, calendarRequests, smsRequests]).toEqual([2, 2, 1]);
       } finally { await new Promise<void>((r) => server.close(() => r())); }
     });
   });
@@ -187,6 +211,87 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         // one primary op per call: changed intent/args do NOT start a new send; replay only
         const r2 = await call(base, '/tools/relay', t, { ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'RESCHEDULE_REQUEST' });
         expect(r2.body.status).toBe('OPERATION_REPLAY'); expect(r2.body.result_scope).toBe('ORIGINAL_OPERATION');
+      } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('rejects a fully rendered over-budget Relay before intent, then accepts corrected Unicode and replays the original result', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant({ mode: 'RELAY' });
+      const sent: string[] = [];
+      let permits = 0;
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => { permits += 1; return d.permit; },
+        sms: { async send({ body }) { sent.push(body); return { status: 'ACCEPTED' }; } } });
+      try {
+        const request = { ...REQ_COMMON, client_name: 'Łucja Żak', intent: 'NEW_REQUEST',
+          preferred_time: { kind: 'REQUEST', text: 'Środa po południu' } };
+        // Valid per-field (800 code points), but the body with headers exceeds 1600 UTF-16 units.
+        const oversized = { ...request, problem_description: '😀'.repeat(800) };
+        expect(await call(base, '/tools/relay', tenant, oversized)).toEqual({
+          status: 400, body: { code: 'INVALID_REQUEST', invalid_fields: [{ field: '$', code: 'MESSAGE_TOO_LONG' }] },
+        });
+        expect(permits).toBe(0);
+        expect(sent).toHaveLength(0);
+        expect(await d.operations(tenant)).toEqual([]);
+        expect(await d.session(tenant)).toMatchObject({ handling_state: 'OPEN' });
+        expect(await d.bookingGate(tenant.tenantId)).toMatchObject({ state: 'IDLE' });
+        expect((await d.audit(tenant.tenantId))?.payload.outcome).toBeNull();
+        expect((await call(base, '/tools/relay', tenant, { ...request, problem_description: 'Stuk przy skręcie 🚗' })).body)
+          .toMatchObject({ status: 'RELAY_ACCEPTED_BY_PROVIDER' });
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toContain('name=Łucja Żak');
+        expect(sent[0]).toContain('problem=Stuk przy skręcie 🚗');
+        expect(sent[0]).toContain('preferred=Środa po południu');
+        expect((await call(base, '/tools/relay', tenant, oversized)).body)
+          .toMatchObject({ status: 'OPERATION_REPLAY', result_scope: 'ORIGINAL_OPERATION' });
+        expect(permits).toBe(1);
+        expect(sent).toHaveLength(1);
+      } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('relays NO_SLOTS, recovery, reschedule and cancel without Calendar writes or visit confirmation', async () => {
+    await withOperationFixture(async (d) => {
+      const sent: string[] = [];
+      let reads = 0;
+      let writes = 0;
+      let inspections = 0;
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit,
+        sms: { async send({ body }) { sent.push(body); return { status: 'ACCEPTED' }; } },
+        calendar: {
+          async readBusy() { reads += 1; return { status: 'AVAILABLE', busy: [] }; },
+          async createEvent() { writes += 1; return { status: 'CREATED' }; },
+          async inspectEvent() { inspections += 1; return { status: 'MATCHED' }; },
+        } });
+      try {
+        const closed = await d.makeTenant({ closeOnPublicHolidays: false });
+        const range = { range_start: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+          range_end: new Date(Date.now() + 8 * 3_600_000).toISOString() };
+        const result = await call(base, '/tools/availability', closed, { service_id: closed.serviceId, ...range });
+        expect(result).toEqual({ status: 200, body: { status: 'NO_SLOTS', relay_token: expect.any(String) } });
+        const request = { ...REQ_COMMON, preferred_time: { kind: 'ANY' } };
+        const scenarios = [
+          { tenant: closed, intent: 'NEW_REQUEST', token: { relay_token: result.body.relay_token }, reason: 'NO_SLOTS' },
+          { tenant: await d.makeTenant({ bookingGate: 'RECOVERY_REQUIRED' }), intent: 'NEW_REQUEST',
+            token: {}, reason: 'CALENDAR_RECOVERY_REQUIRED' },
+          { tenant: await d.makeTenant(), intent: 'RESCHEDULE_REQUEST', token: {}, reason: 'RESCHEDULE_REQUEST' },
+          { tenant: await d.makeTenant(), intent: 'CANCEL_REQUEST', token: {}, reason: 'CANCEL_REQUEST' },
+        ];
+        for (const { tenant, intent, token, reason } of scenarios) {
+          expect((await call(base, '/tools/relay', tenant, { ...request, intent, ...token })).body).toEqual({
+            status: 'RELAY_ACCEPTED_BY_PROVIDER', reason, visit_confirmed: false,
+          });
+          expect(sent.at(-1)).toContain(`intent=${intent} reason=${reason} visit_confirmed=false`);
+          expect(sent.at(-1)).toContain('preferred=ANY');
+        }
+        expect(sent).toHaveLength(4);
+        expect(sent[1]).toContain('manual calendar check required');
+        expect(sent[2]).toContain('no change performed; no OTP');
+        expect(sent[3]).toContain('no change performed; no OTP');
+        expect([reads, writes, inspections]).toEqual([1, 0, 0]);
+        expect(await d.bookingGate(scenarios[1]!.tenant.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED' });
       } finally { await new Promise<void>((r) => server.close(() => r())); }
     });
   });

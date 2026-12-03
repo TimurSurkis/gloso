@@ -10,6 +10,9 @@ import { contactCountryAllowed, normalizeContactPhone } from '../modules/calls/a
 import type { EncryptionPermit } from '../modules/audit/application/ports.js';
 import type { DispatchBooking } from '../modules/bookings/application/dispatch-booking.js';
 import type { DispatchRelay } from '../modules/relay/application/dispatch-relay.js';
+import { renderRelayBody } from '../modules/relay/application/relay-sms.js';
+import type { RelayBodyInput } from '../modules/relay/application/relay-sms.js';
+import { checkSmsBody } from '../modules/relay/domain/sms-body.js';
 import type { CalendarEventContent, CalendarPort } from '../modules/bookings/domain/calendar-port.js';
 import type { SlotTokenCodec } from '../modules/scheduling/domain/slot-token.js';
 import type { OperationStatus, OperationResultCode, NotificationStatus } from '../modules/calls/domain/operation.js';
@@ -21,6 +24,8 @@ import { InvalidScheduleInput, SCHEDULING_TIMEZONE } from '../modules/scheduling
 import { findAvailableSlots } from '../modules/scheduling/application/find-slots.js';
 import { scheduleInputSchema } from '../modules/tenants/application/configuration-input.js';
 
+export type { RelayBodyInput } from '../modules/relay/application/relay-sms.js';
+
 /**
  * HTTP Tools (R-05 §4/§10/§12, D-078). POST only. Trusted context comes ONLY
  * from `CallContextResolver` over verified transport; `tenant_id`, `call_id`,
@@ -29,11 +34,7 @@ import { scheduleInputSchema } from '../modules/tenants/application/configuratio
  * action / operation intent / gate claim / partial storage and is NOT an
  * audit `ERROR`. No PII in responses or errors; `Cache-Control: no-store`.
  *
- * Scope (Option A): context + trusted context + `INCOMPLETE_REQUEST` +
- * `/tools/bookings` + `/tools/relay` happy paths + replay. Relay-основания
- * `CALENDAR_*`/`UNKNOWN_SERVICE`/`NO_SLOTS`, `relay_token`, `BOOKING_SMS`
- * notification, SMS renderer, and `/tools/availability` orchestration remain
- * step 3; production-live transport remains blocked on V-02.
+ * Production transport remains blocked on V-02.
  */
 
 const TOOLS_BODY_LIMIT = 16 * 1024;
@@ -55,13 +56,6 @@ export interface ToolsDependencies {
   readonly renderRelayBody?: (input: RelayBodyInput) => string;
   /** Test seam only; production uses the real clock. */
   readonly now?: () => Date;
-}
-
-export interface RelayBodyInput {
-  readonly intent: string; readonly reason: string;
-  readonly clientName: string; readonly contactPhone: string;
-  readonly vehicleMake: string; readonly vehicleModel: string;
-  readonly problemDescription: string; readonly preferredTimeText: string | null;
 }
 
 class ToolError extends Error {
@@ -216,25 +210,10 @@ function parseStoredSchedule(value: unknown): Schedule {
   return { weekly: parsed.data.weekly, exceptions: parsed.data.exceptions };
 }
 
-/** Minimal memory-only SMS body; full Unicode/segment renderer is step 3. */
-function defaultRenderRelayBody(i: RelayBodyInput): string {
-  const lines = [
-    `Gloso intent=${i.intent} reason=${i.reason} visit_confirmed=false`,
-    `name=${i.clientName}`, `contact=${i.contactPhone}`,
-    `vehicle=${i.vehicleMake} ${i.vehicleModel}`, `problem=${i.problemDescription}`,
-    `preferred=${i.preferredTimeText ?? 'ANY'}`,
-    i.reason === 'CALENDAR_RECOVERY_REQUIRED' ? 'manual calendar check required' : '',
-    (i.intent === 'RESCHEDULE_REQUEST' || i.intent === 'CANCEL_REQUEST') ? 'no change performed; no OTP' : '',
-  ].filter((l) => l !== '');
-  return lines.join('\n');
-}
-
-const SMS_MAX_CODE_POINTS = 1600; const SMS_MAX_UTF16 = 1600;
-
 export function toolsRoutes(deps: ToolsDependencies): Router {
   const router = Router({ caseSensitive: true, strict: true });
   const limits = new ToolsRateLimits();
-  const renderRelay = deps.renderRelayBody ?? defaultRenderRelayBody;
+  const renderRelay = deps.renderRelayBody ?? renderRelayBody;
 
   const handler = (path: string, limit: number,
     run: (request: Request, body: unknown, context: CallContext) => Promise<{ status: number; body: unknown }>) => {
@@ -532,16 +511,14 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     }
 
     const preferredText = req.preferredTime.kind === 'REQUEST' ? req.preferredTime.text : null;
-    const rendered = renderRelay({ intent: req.intent, reason, clientName: req.clientName,
+    const rendered = checkSmsBody(renderRelay({ intent: req.intent, reason, clientName: req.clientName,
       contactPhone: req.contactPhoneRaw, vehicleMake: req.vehicle.make, vehicleModel: req.vehicle.model,
-      problemDescription: req.problemDescription, preferredTimeText: preferredText });
-    // SMS renderer length guard (R-05 §9): conservative both limits; no silent truncation; no dispatch.
-    const codePoints = [...rendered].length; const utf16 = rendered.length;
-    if (codePoints > SMS_MAX_CODE_POINTS || utf16 > SMS_MAX_UTF16)
+      problemDescription: req.problemDescription, preferredTimeText: preferredText }));
+    if (rendered.status === 'TOO_LONG')
       throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: '$', code: 'MESSAGE_TOO_LONG' }] });
 
     const permit = await deps.permitProvider();
-    const result = await deps.dispatchRelay.execute({ trusted: { tenantId: context.tenantId, callId: context.callId }, body: rendered }, permit);
+    const result = await deps.dispatchRelay.execute({ trusted: { tenantId: context.tenantId, callId: context.callId }, body: rendered.body }, permit);
 
     switch (result.status) {
       case 'COMPLETED': return { status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', reason, visit_confirmed: false } };

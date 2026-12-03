@@ -12,8 +12,9 @@ import { ToolRequestInvalid } from '../domain/tool-request.js';
 export function normalizeContactPhone(raw: string): string {
   const value = raw.trim();
   if (value === '') throw new ToolRequestInvalid('contact_phone', 'REQUIRED');
-  const parsed = parsePhoneNumberFromString(value, 'PL');
-  if (parsed === undefined || !parsed.isValid()) throw new ToolRequestInvalid('contact_phone', 'INVALID_FORMAT');
+  const parsed = parsePhoneNumberFromString(value, { defaultCountry: 'PL', extract: false });
+  if (parsed === undefined || parsed.ext !== undefined || !parsed.isValid())
+    throw new ToolRequestInvalid('contact_phone', 'INVALID_FORMAT');
   return parsed.number;
 }
 

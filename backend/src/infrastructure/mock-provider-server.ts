@@ -13,6 +13,7 @@ import { MockProviderState } from './mock-provider-state.js';
 const MAX_BODY = 16 * 1024;
 
 function send(res: ServerResponse, status: number, body: unknown): void {
+  if (res.destroyed) return;
   const json = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(json);
@@ -30,6 +31,11 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
+function stateView(state: MockProviderState): { createdEventCount: number; createAttempts: number; holding: boolean } {
+  return { createdEventCount: state.createdEventCount(), createAttempts: state.createAttemptCount(),
+    holding: state.isHolding() };
+}
+
 export function createMockProviderServer(state: MockProviderState = new MockProviderState()): Server {
   return createServer((req, res) => { void handle(state, req, res); });
 }
@@ -39,7 +45,7 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
   if (req.method !== 'POST' && !(req.method === 'GET' && url === '/__mock__/state')) { send(res, 405, { status: 'METHOD_NOT_ALLOWED' }); return; }
   try {
     const body = req.method === 'POST' ? await readJson(req) : {};
-    if (url === '/__mock__/state') { send(res, 200, { createdEventCount: state.createdEventCount() }); return; }
+    if (url === '/__mock__/state') { send(res, 200, stateView(state)); return; }
     const b = (body ?? {}) as Record<string, unknown>;
     switch (url) {
       case '/calendar/busy': {
@@ -47,8 +53,11 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
         send(res, 200, r); return;
       }
       case '/calendar/events': {
-        const r = state.createEvent(str(b.profileRef), str(b.calendarRef), str(b.eventId), str(b.glosoProtocol),
+        const r = await state.createEvent(str(b.profileRef), str(b.calendarRef), str(b.eventId), str(b.glosoProtocol),
           str(b.glosoOperation), num(b.startAt), num(b.endAt));
+        // Insert finished but the backend must not see the answer: drop the
+        // socket exactly as an accepted-but-lost provider response would.
+        if (r === 'RESPONSE_LOST') { if (!res.destroyed) res.destroy(); return; }
         send(res, 200, { status: r }); return;
       }
       case '/calendar/inspect': {
@@ -60,6 +69,7 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
       case '/__mock__/reset': { state.reset(); send(res, 200, { ok: true }); return; }
       case '/__mock__/busy': { state.addBusy(str(b.calendarRef), { startAt: num(b.startAt), endAt: num(b.endAt) }); send(res, 200, { ok: true }); return; }
       case '/__mock__/next-create': { state.nextCreate.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
+      case '/__mock__/release-create': { send(res, 200, { ok: true, released: state.releaseHeldCreate() }); return; }
       case '/__mock__/next-sms': { state.nextSms.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
       case '/__mock__/next-inspect': { state.nextInspect.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
       case '/__mock__/busy-unavailable': {
@@ -70,7 +80,11 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
         if (b.unavailable === true) state.smsUnavailable.add(str(b.profileRef)); else state.smsUnavailable.delete(str(b.profileRef));
         send(res, 200, { ok: true }); return;
       }
-      case '/__mock__/state': { send(res, 200, { createdEventCount: state.createdEventCount() }); return; }
+      case '/__mock__/inspect-unavailable': {
+        if (b.unavailable === true) state.inspectUnavailable.add(str(b.profileRef)); else state.inspectUnavailable.delete(str(b.profileRef));
+        send(res, 200, { ok: true }); return;
+      }
+      case '/__mock__/state': { send(res, 200, stateView(state)); return; }
       default: send(res, 404, { status: 'NOT_FOUND' }); return;
     }
   } catch { send(res, 400, { status: 'INVALID_REQUEST' }); }

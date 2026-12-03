@@ -9,6 +9,13 @@
 
 export interface MockBusyInterval { readonly startAt: number; readonly endAt: number }
 export type MockCalendarOutcome = 'CREATED' | 'REJECTED_NO_CREATE' | 'UNKNOWN';
+/** Scripted one-shot create phase (spec-local-core-contracts §3):
+ * `HOLD_BEFORE_INSERT` keeps the accepted request in flight before the event
+ * exists; `INSERTED_RESPONSE_LOST` creates the event and then drops the socket,
+ * modelling a completed insert whose response the backend never sees. */
+export type MockCreateScript = MockCalendarOutcome | 'HOLD_BEFORE_INSERT' | 'INSERTED_RESPONSE_LOST';
+/** `RESPONSE_LOST` is never a provider status: the handler closes the socket. */
+export type MockCreateResult = MockCalendarOutcome | 'RESPONSE_LOST';
 export type MockSmsOutcome = 'ACCEPTED' | 'REJECTED_TRANSIENT_NO_ACCEPT' | 'REJECTED_PERMANENT_NO_ACCEPT' | 'UNKNOWN';
 export type MockInspectOutcome = 'MATCHED' | 'NOT_FOUND' | 'MISMATCH' | 'UNAVAILABLE';
 
@@ -24,14 +31,19 @@ interface MockCreatedEvent {
 export class MockProviderState {
   private readonly events = new Map<string, MockCreatedEvent>(); // key calendarRef + ' ' + eventId
   private readonly manualBusy = new Map<string, MockBusyInterval[]>(); // calendarRef -> intervals
-  /** Next createEvent result per profile, consumed once. */
-  readonly nextCreate = new Map<string, MockCalendarOutcome>();
+  /** Next createEvent phase per profile, consumed once. */
+  readonly nextCreate = new Map<string, MockCreateScript>();
   readonly nextSms = new Map<string, MockSmsOutcome>();
   readonly nextInspect = new Map<string, MockInspectOutcome>();
   readonly busyUnavailable = new Set<string>(); // profileRef
   readonly smsUnavailable = new Set<string>(); // profileRef
+  /** Provider read/recovery unavailable (e.g. access revoked): no evidence. */
+  readonly inspectUnavailable = new Set<string>(); // profileRef
   /** Trusted mock-only terminal witness: accepted request proved no effect. */
   private readonly terminalNoCreate = new Set<string>(); // profileRef + ' ' + eventId
+  private createAttempts = 0;
+  private holdResolve: (() => void) | null = null;
+  private holding = false;
 
   // ---- calendar ----
   addBusy(calendarRef: string, interval: MockBusyInterval): void {
@@ -49,20 +61,45 @@ export class MockProviderState {
     return { status: 'AVAILABLE', busy: [...created, ...manual] };
   }
 
-  createEvent(profileRef: string, calendarRef: string, eventId: string, glosoProtocol: string,
-    glosoOperation: string, startAt: number, endAt: number): MockCalendarOutcome {
+  async createEvent(profileRef: string, calendarRef: string, eventId: string, glosoProtocol: string,
+    glosoOperation: string, startAt: number, endAt: number): Promise<MockCreateResult> {
+    this.createAttempts += 1;
     const scripted = this.nextCreate.get(profileRef);
     if (scripted !== undefined) { this.nextCreate.delete(profileRef); }
+    if (scripted === 'HOLD_BEFORE_INSERT') {
+      // Accepted request in flight: the event does not exist yet, so an
+      // inspect at this moment must observe NOT_FOUND. Only the explicit
+      // release below continues it.
+      this.holding = true;
+      await new Promise<void>((resolve) => { this.holdResolve = resolve; });
+      this.holding = false;
+    }
     const key = `${calendarRef} ${eventId}`;
     if (scripted === 'UNKNOWN') return 'UNKNOWN';
     if (scripted === 'REJECTED_NO_CREATE') { this.terminalNoCreate.add(`${profileRef} ${eventId}`); return 'REJECTED_NO_CREATE'; }
+    if (scripted === 'INSERTED_RESPONSE_LOST') {
+      if (!this.events.has(key)) this.events.set(key, { calendarRef, eventId, glosoProtocol, glosoOperation, startAt, endAt });
+      return 'RESPONSE_LOST';
+    }
     if (this.events.has(key)) return 'UNKNOWN'; // duplicate id: ambiguous, never silently CREATED
     this.events.set(key, { calendarRef, eventId, glosoProtocol, glosoOperation, startAt, endAt });
     return 'CREATED';
   }
 
+  /** Releases the single held create request; false when nothing is held. */
+  releaseHeldCreate(): boolean {
+    const resolve = this.holdResolve;
+    if (resolve === null) return false;
+    this.holdResolve = null;
+    resolve();
+    return true;
+  }
+
+  isHolding(): boolean { return this.holding; }
+
   inspectEvent(profileRef: string, calendarRef: string, eventId: string, glosoProtocol: string, glosoOperation: string):
     MockInspectOutcome {
+    if (this.inspectUnavailable.has(profileRef)) return 'UNAVAILABLE';
     const scripted = this.nextInspect.get(profileRef);
     if (scripted !== undefined) { this.nextInspect.delete(profileRef); return scripted; }
     const e = this.events.get(`${calendarRef} ${eventId}`);
@@ -84,9 +121,14 @@ export class MockProviderState {
 
   // ---- introspection (no PII returned) ----
   createdEventCount(): number { return this.events.size; }
+  /** Mutating provider calls, counted separately from created events. */
+  createAttemptCount(): number { return this.createAttempts; }
 
   reset(): void {
+    this.releaseHeldCreate();
     this.events.clear(); this.manualBusy.clear(); this.nextCreate.clear(); this.nextSms.clear();
     this.nextInspect.clear(); this.busyUnavailable.clear(); this.smsUnavailable.clear(); this.terminalNoCreate.clear();
+    this.inspectUnavailable.clear();
+    this.createAttempts = 0;
   }
 }

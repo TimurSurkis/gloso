@@ -1,0 +1,205 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { describe, expect, it } from 'vitest';
+import { HmacSlotToken } from '../../src/infrastructure/slot-token.js';
+import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
+import { withOperationFixture } from '../helpers/operation-fixtures.js';
+import { adminHttpProcess } from '../helpers/admin-http-process.js';
+
+/**
+ * A-17/A-18/A-19 across REAL processes: two independent local backends share
+ * one isolated PostgreSQL and one external stateful mock provider. The mock
+ * lives outside both backend processes, so restarting a backend neither resets
+ * provider state nor aborts an accepted create. No live provider is used.
+ */
+
+const TOOLS_TOKEN = randomBytes(32).toString('hex');
+const REQ = { client_name: 'Jan Kowalski', contact_phone: '+48500111222',
+  vehicle: { make: 'Fiat', model: 'Panda' }, problem_description: 'szarpanie' };
+
+interface ProviderState { createdEventCount: number; createAttempts: number; holding: boolean }
+interface Backend { url: string; headers: Record<string, string>;
+  ready(): Promise<void>; stop(): Promise<number | null>; assertSafeLogs(): void }
+
+async function startProvider(): Promise<{ server: Server; base: string }> {
+  const server = createMockProviderServer();
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+async function mock(base: string, path: string, body: unknown = {}): Promise<Record<string, unknown>> {
+  const response = await fetch(`${base}${path}`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return await response.json() as Record<string, unknown>;
+}
+
+async function state(base: string): Promise<ProviderState> {
+  return await (await fetch(`${base}/__mock__/state`)).json() as ProviderState;
+}
+
+async function startBackend(d: { fixture: Parameters<typeof adminHttpProcess>[0];
+  config: Parameters<typeof adminHttpProcess>[1] }, base: string): Promise<Backend> {
+  const app = await adminHttpProcess(d.fixture, d.config,
+    { MOCK_PROVIDER_URL: base, TOOLS_MOCK_TOKEN: TOOLS_TOKEN });
+  await app.ready();
+  return app;
+}
+
+async function book(app: Backend, context: { callId: string }, slotId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${app.url}/tools/bookings`, { method: 'POST', headers: {
+    'content-type': 'application/json', authorization: `Bearer ${TOOLS_TOKEN}`,
+    'x-test-call-id': context.callId },
+  body: JSON.stringify({ ...REQ, slot_id: slotId }) });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+async function adminPost(app: Backend, tenantId: string, path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${app.url}/admin/tenants/${tenantId}${path}`, { method: 'POST',
+    headers: app.headers, body: JSON.stringify(body) });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+async function waitFor(check: () => Promise<boolean>, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 250; attempt += 1) {
+    if (await check()) return;
+    await delay(20);
+  }
+  throw new Error(`TIMEOUT_${label}`);
+}
+
+describe('two backend processes + external mock provider on isolated PostgreSQL', () => {
+  it('one simultaneous identical booking yields exactly one insert and one outcome', async () => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let first: Backend | undefined; let second: Backend | undefined;
+      try {
+        const t = await d.makeTenant();
+        await mock(base, '/__mock__/next-create', { profileRef: 'mock', outcome: 'HOLD_BEFORE_INSERT' });
+        first = await startBackend(d, base); second = await startBackend(d, base);
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: t.tenantId, callId: t.callId,
+          serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+
+        // Backend 1 is inside the single authorized Calendar call; the event
+        // does not exist yet, so a concurrent copy of the same booking must not
+        // become a second dispatch right.
+        const pending = book(first, t, slot);
+        await waitFor(async () => (await state(base)).holding, 'HOLD');
+        expect(await state(base)).toMatchObject({ createdEventCount: 0, createAttempts: 1 });
+
+        const concurrent = await book(second, t, slot);
+        expect(concurrent.status).toBe(200);
+        // The same stable key replays the in-flight operation; it never opens a
+        // second dispatch right even though the provider event is not visible yet.
+        expect(concurrent.body).toMatchObject({ status: 'OPERATION_REPLAY', operation_kind: 'BOOKING',
+          operation_status: 'PENDING' });
+
+        await mock(base, '/__mock__/release-create');
+        expect((await pending).body).toMatchObject({ status: 'BOOKED',
+          notification_status: 'ACCEPTED_BY_PROVIDER' });
+
+        expect(await state(base)).toMatchObject({ createdEventCount: 1, createAttempts: 1 });
+        const operations = await d.operations(t);
+        expect(operations.filter((o) => o.kind === 'BOOKING')).toHaveLength(1);
+        expect(operations.filter((o) => o.kind === 'BOOKING_SMS')).toHaveLength(1);
+        expect(await d.session(t)).toMatchObject({ handling_state: 'HANDLED' });
+        expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'IDLE', operation_id: null });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+        first.assertSafeLogs(); second.assertSafeLogs();
+      } finally {
+        await mock(base, '/__mock__/release-create').catch(() => {});
+        await first?.stop(); await second?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
+  it('a completed insert whose response was lost is resolved after restart without a second insert', async () => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let first: Backend | undefined; let restarted: Backend | undefined;
+      try {
+        const t = await d.makeTenant();
+        await mock(base, '/__mock__/next-create', { profileRef: 'mock', outcome: 'INSERTED_RESPONSE_LOST' });
+        // Recovery reads are unavailable until access is restored; that keeps
+        // the post-UNKNOWN in-memory reconciliation from resolving prematurely
+        // and models the documented "inspect unavailable" evidence gap.
+        await mock(base, '/__mock__/inspect-unavailable', { profileRef: 'mock', unavailable: true });
+        first = await startBackend(d, base);
+        const slotCodec = new HmacSlotToken(d.keys);
+        const slot = slotCodec.issue({ tenantId: t.tenantId, callId: t.callId, serviceId: t.serviceId,
+          startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+
+        expect((await book(first, t, slot)).body).toMatchObject({ status: 'PENDING_VERIFICATION' });
+        const operation = (await d.operations(t)).find((o) => o.kind === 'BOOKING');
+        expect(operation).toMatchObject({ status: 'UNCERTAIN', result_code: null });
+        expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED',
+          operation_id: operation.operation_id });
+        expect(await d.alerts(t.tenantId)).toMatchObject([
+          { category: 'CALENDAR_RECOVERY_REQUIRED', code: 'CALENDAR_OUTCOME_UNKNOWN' }]);
+        expect(await state(base)).toMatchObject({ createdEventCount: 1, createAttempts: 1 });
+
+        // No new attempt over an unknown external action: the stable key replays
+        // the original ambiguous result, and even a different slot is refused.
+        expect((await book(first, t, slot)).body).toMatchObject({ status: 'OPERATION_REPLAY',
+          operation_status: 'UNCERTAIN' });
+        const otherSlot = slotCodec.issue({ tenantId: t.tenantId, callId: t.callId, serviceId: t.serviceId,
+          startAt: new Date(t.startAt.getTime() + 7_200_000), endAt: new Date(t.endAt.getTime() + 7_200_000),
+          configVersion: t.configVersion }, new Date());
+        expect((await book(first, t, otherSlot)).body).toMatchObject({ status: 'PENDING_VERIFICATION' });
+        expect(await state(base)).toMatchObject({ createdEventCount: 1, createAttempts: 1 });
+
+        expect(await first.stop()).toBe(0); first.assertSafeLogs(); first = undefined;
+        // The provider outlives the backend: the original event is still there,
+        // and the startup restart pass must resolve it read-only once the
+        // original calendar is readable again.
+        await mock(base, '/__mock__/inspect-unavailable', { profileRef: 'mock', unavailable: false });
+        restarted = await startBackend(d, base);
+        expect(await state(base)).toMatchObject({ createdEventCount: 1, createAttempts: 1 });
+        expect(await d.operation(operation.operation_id)).toMatchObject({ status: 'COMPLETED', result_code: 'BOOKED' });
+        expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'IDLE', operation_id: null });
+        expect(await d.session(t)).toMatchObject({ handling_state: 'HANDLED' });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+        expect(await d.alerts(t.tenantId)).toHaveLength(1);
+      } finally {
+        await first?.stop(); await restarted?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
+  it('an in-flight insert is never treated as NOT_FOUND: a live gate cannot be released', async () => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let app: Backend | undefined;
+      try {
+        const t = await d.makeTenant();
+        await mock(base, '/__mock__/next-create', { profileRef: 'mock', outcome: 'HOLD_BEFORE_INSERT' });
+        app = await startBackend(d, base);
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: t.tenantId, callId: t.callId,
+          serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+
+        const pending = book(app, t, slot);
+        await waitFor(async () => (await state(base)).holding, 'HOLD');
+        expect((await state(base)).createdEventCount).toBe(0);
+        const gate = (await d.client.query(
+          'SELECT operation_id, owner_version::text AS version FROM booking_gates WHERE tenant_id=$1',
+          [t.tenantId])).rows[0];
+        const checked = await adminPost(app, t.tenantId, '/recovery/check',
+          { owner_version: gate.version, operation_id: gate.operation_id });
+        expect(checked.status).toBe(409);
+        expect(checked.body).toMatchObject({ code: 'OPERATION_IN_PROGRESS' });
+
+        await mock(base, '/__mock__/release-create');
+        expect((await pending).body).toMatchObject({ status: 'BOOKED' });
+        expect(await state(base)).toMatchObject({ createdEventCount: 1, createAttempts: 1 });
+        expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'IDLE' });
+      } finally {
+        await mock(base, '/__mock__/release-create').catch(() => {});
+        await app?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+});

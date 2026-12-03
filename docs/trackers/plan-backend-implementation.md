@@ -54,6 +54,8 @@
 ### 2. Mock-интеграции и отказоустойчивость
 
 - [ ] Calendar/SMS/events adapters с явным тестовым режимом и управляемыми ошибками.
+  - [x] Управляемые фазы mock Calendar 03.12.2026: `HOLD_BEFORE_INSERT` (принятый запрос ещё не создал event, `inspect` → `NOT_FOUND`), `INSERTED_RESPONSE_LOST` (event создан, ответ оборван → `UNKNOWN`), `inspect-unavailable` (сверка исходного календаря недоступна) и отдельный счётчик изменяющих вызовов, независимый от числа созданных event. HTTP-адаптеры и SMS-ошибки прежние; live Google/Twilio остаются заблокированы.
+- [x] Тесты с реальным PostgreSQL, двумя процессами backend и внешним тестовым провайдером, переживающим рестарт backend — 03.12.2026: два реальных процесса `main` на одной временной БД и один stateful mock вне обоих backend. Параллельная одинаковая бронь даёт один insert (второй процесс получает replay/PENDING, не второй dispatch); потерянный после завершённого insert ответ сверяется startup restart-pass'ом без второго insert и без потери визита; живой in-flight dispatch не принимается за `NOT_FOUND` — `recovery/check` отвечает `OPERATION_IN_PROGRESS`, gate не освобождается до завершения. Это mock-приёмка A-17/A-18/A-19, не live Google.
 - [ ] Сценарии Calendar/Relay: недоступность Calendar на чтении (D-002), неизвестная услуга/комплекс (D-015/D-059), отсутствие слотов (D-054), `RECOVERY_REQUIRED` (D-064), просьба перенести/отменить визит через Relay без поиска в календаре и OTP (D-070); обязательные данные обращения и различие «любое время» от отсутствия ответа (D-016); единственный результат разговора, отдельный результат SMS.
 - [ ] Межпроцессная сериализация, неизвестный исход и безопасная ручная сверка.
 - [x] HTTP Tools (шаг 1, Option A): `POST /tools/context`,`/tools/bookings`,`/tools/relay` + `PgCallContextResolver` (server-side binding, trusted context only, V-02 production blocked, local-mock non-prod `TOOLS_MOCK_TOKEN`) + `INCOMPLETE_REQUEST`.
@@ -61,7 +63,6 @@
 - [x] Неполные Calendar/Relay-запросы: явный список всех недостающих обязательных полей без персональных значений; никаких внешних действий или сохранения частичной заявки; повтор полного запроса после уточнения допустим (D-078); `scanMissing` порядок enum; intent не в missing.
 - [x] Повторы SMS только в памяти; `SMS_FAILURE` (`SMS_REJECTED`/`SMS_OUTCOME_UNKNOWN`/`SMS_NOT_SENT`) + `sms_alert_recorded` атомарно, без персонального содержимого. Техническая Telegram-доставка сигналов — R-06, ещё не реализована.
 - [x] `BOOKING_SMS`: child-операция уведомления в домене/claim (ключ только по `parent_operation_id`, claim лишь для `COMPLETED BOOKING` того же tenant/call, один child на booking, без изменения сессии/gate), отдельный `finalize` child (`SMS_FAILURE` на терминальный отказ/UNKNOWN, без gate/`handling_state` родителя), канонический renderer Calendar-подтверждения (Europe/Warsaw, бюджет 1600) и отправка после BOOKED с in-memory retry только transient no-accept; `BOOKED`/replay отдают реальный `notification_status`. Полный Unicode/segment Twilio-рендерер — открыт.
-- [ ] Тесты с реальным PostgreSQL, двумя процессами backend и внешним тестовым провайдером, переживающим рестарт backend.
 
 ### 3. Настоящие сервисы
 

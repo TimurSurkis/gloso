@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { MockProviderState } from './mock-provider-state.js';
+import { isAllowedTechnicalAlert } from '../modules/notifications/domain/technical-alert.js';
 
 /**
  * Standalone LOCAL mock provider (external process). No production use; no
@@ -42,11 +43,26 @@ export function createMockProviderServer(state: MockProviderState = new MockProv
 
 async function handle(state: MockProviderState, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = req.url ?? '';
-  if (req.method !== 'POST' && !(req.method === 'GET' && url === '/__mock__/state')) { send(res, 405, { status: 'METHOD_NOT_ALLOWED' }); return; }
+  const readOnlyMock = req.method === 'GET'
+    && (url === '/__mock__/state' || url === '/__mock__/telegram-state' || url === '/__mock__/sms-state');
+  if (req.method !== 'POST' && !readOnlyMock) { send(res, 405, { status: 'METHOD_NOT_ALLOWED' }); return; }
   try {
     const body = req.method === 'POST' ? await readJson(req) : {};
     if (url === '/__mock__/state') { send(res, 200, stateView(state)); return; }
+    if (url === '/__mock__/telegram-state') { send(res, 200, state.telegramView()); return; }
+    if (url === '/__mock__/sms-state') { send(res, 200, state.smsView()); return; }
     const b = (body ?? {}) as Record<string, unknown>;
+    if (/^\/bot[0-9]+:[A-Za-z0-9_-]+\/sendMessage$/.test(url)) {
+      const text = str(b.text);
+      const fields = /^Gloso technical alert\ntenant_id: ([0-9a-f-]{36})\ncategory: ([A-Z_]+)\ncode: ([A-Z_]+)\nrequires_review: (true|false)$/.exec(text);
+      if (!/^-?[0-9]{1,20}$/.test(str(b.chat_id)) || !fields || fields[0] !== text
+        || !isAllowedTechnicalAlert({ tenantId: fields[1]!, category: fields[2]!, code: fields[3]!,
+          requiresReview: fields[4] === 'true' })) { send(res, 400, { ok: false }); return; }
+      const outcome = await state.sendTelegram(text);
+      if (outcome === 'REJECTED') { send(res, 400, { ok: false }); return; }
+      if (outcome === 'UNKNOWN') { send(res, 503, { ok: false }); return; }
+      send(res, 200, { ok: true }); return;
+    }
     switch (url) {
       case '/calendar/busy': {
         const r = state.readBusy(str(b.profileRef), str(b.calendarRef), num(b.rangeStart), num(b.rangeEnd));
@@ -64,14 +80,17 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
         const r = state.inspectEvent(str(b.profileRef), str(b.calendarRef), str(b.eventId), str(b.glosoProtocol), str(b.glosoOperation));
         send(res, 200, { status: r }); return;
       }
-      case '/sms': { const r = state.sendSms(str(b.profileRef), str(b.recipient), str(b.body)); send(res, 200, { status: r }); return; }
+      case '/sms': { const r = await state.sendSms(str(b.profileRef)); send(res, 200, { status: r }); return; }
       // ---- mock-only control plane ----
       case '/__mock__/reset': { state.reset(); send(res, 200, { ok: true }); return; }
       case '/__mock__/busy': { state.addBusy(str(b.calendarRef), { startAt: num(b.startAt), endAt: num(b.endAt) }); send(res, 200, { ok: true }); return; }
       case '/__mock__/next-create': { state.nextCreate.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
       case '/__mock__/release-create': { send(res, 200, { ok: true, released: state.releaseHeldCreate() }); return; }
       case '/__mock__/next-sms': { state.nextSms.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
+      case '/__mock__/release-sms': { state.releaseHeldSms(); send(res, 200, { ok: true }); return; }
       case '/__mock__/next-inspect': { state.nextInspect.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }
+      case '/__mock__/next-telegram': { state.setNextTelegram(b.outcome as never); send(res, 200, { ok: true }); return; }
+      case '/__mock__/release-telegram': { send(res, 200, { ok: true, released: state.releaseHeldTelegram() }); return; }
       case '/__mock__/busy-unavailable': {
         if (b.unavailable === true) state.busyUnavailable.add(str(b.profileRef)); else state.busyUnavailable.delete(str(b.profileRef));
         send(res, 200, { ok: true }); return;

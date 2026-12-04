@@ -11,6 +11,7 @@ import { DispatchBooking } from '../../src/modules/bookings/application/dispatch
 import { DispatchRelay } from '../../src/modules/relay/application/dispatch-relay.js';
 import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src/modules/calls/application/manage-operation.js';
 import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
+import { scanPilotAlerts } from '../../src/infrastructure/database/pilot-alerts.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
 import type { CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
 import type { SmsPort } from '../../src/modules/relay/domain/sms-port.js';
@@ -348,6 +349,41 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           { ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' });
         expect(replayNoToken.body.status).toBe('OPERATION_REPLAY');
       } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('books a configured 95-minute package after the pilot end date and preserves it when the pilot expires', async () => {
+    await withOperationFixture(async (d) => {
+      const tenant = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE, closeOnPublicHolidays: false, serviceDuration: 95 });
+      await d.client.query(`UPDATE services SET name='Fixture service package' WHERE id=$1`, [tenant.serviceId]);
+      const pilotEnd = new Date(Date.now() + 3_600_000);
+      await d.client.query('UPDATE pilot_usage SET ends_at=$1 WHERE tenant_id=$2', [pilotEnd, tenant.tenantId]);
+      const events: Parameters<CalendarPort['createEvent']>[0][] = [];
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit,
+        calendar: { ...calendar, async createEvent(event) { events.push(event); return { status: 'CREATED' }; } } });
+      try {
+        const availability = await call(base, '/tools/availability', tenant, { service_id: tenant.serviceId,
+          range_start: new Date(pilotEnd.getTime() + 3_600_000).toISOString(),
+          range_end: new Date(pilotEnd.getTime() + 9 * 3_600_000).toISOString() });
+        expect(availability.body).toMatchObject({ status: 'SLOTS_AVAILABLE' });
+        const slot = availability.body.slots[0];
+        expect(Date.parse(slot.start_at)).toBeGreaterThan(pilotEnd.getTime());
+        expect(Date.parse(slot.end_at) - Date.parse(slot.start_at)).toBe(95 * 60_000);
+        const request = { ...REQ_COMMON, slot_id: slot.slot_id };
+        expect((await call(base, '/tools/bookings', tenant, request)).body).toMatchObject({ status: 'BOOKED' });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ startAt: new Date(slot.start_at), endAt: new Date(slot.end_at) });
+
+        await d.client.query(`UPDATE pilot_usage SET ends_at=clock_timestamp()-interval '1 second'
+          WHERE tenant_id=$1`, [tenant.tenantId]);
+        await scanPilotAlerts(d.pool);
+        expect(await d.alerts(tenant.tenantId)).toMatchObject([{ category: 'PILOT_EXPIRED' }]);
+        expect((await call(base, '/tools/bookings', tenant, request)).body)
+          .toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', result_code: 'BOOKED' });
+        expect(events).toHaveLength(1);
+        expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+      } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
     });
   });
 

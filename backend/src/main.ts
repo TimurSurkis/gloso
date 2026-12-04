@@ -46,6 +46,10 @@ import { HmacRelayToken } from './infrastructure/relay-token.js';
 import { HttpSmsPort } from './infrastructure/http-sms-port.js';
 import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
 import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
+import { PgTechnicalAlertRepository } from './infrastructure/database/technical-alert-repository.js';
+import { DispatchTechnicalAlerts, TechnicalAlertLoop } from './modules/notifications/application/dispatch-technical-alerts.js';
+import { TelegramTechnicalAlertPort } from './infrastructure/telegram-technical-alert-port.js';
+import { scanPilotAlerts } from './infrastructure/database/pilot-alerts.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -65,6 +69,7 @@ try {
   let admin: AdminActions | undefined;
   let tools: ToolsDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
+  let alertLoop: TechnicalAlertLoop | undefined;
   if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
     const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
@@ -109,6 +114,14 @@ try {
       operations: (id, query) => records.execute('operations', id, query), audits: (id, query) => records.execute('audits', id, query),
       recoveryCheck: (id, body) => recoveryCheck.execute(id, body),
       recoveryResolve: async (id, body) => recoveryResolve.execute(id, body, await budget.reserve(keys.writerId('audit'), 1)) };
+    // Recovery also runs without a Telegram target; new alerts then stay READY.
+    const alerts = new PgTechnicalAlertRepository(adminPool);
+    const dispatcher = config.telegram === undefined ? undefined : new DispatchTechnicalAlerts(alerts,
+      new TelegramTechnicalAlertPort(config.telegram.apiUrl, config.telegram.botToken, config.telegram.chatId));
+    alertLoop = new TechnicalAlertLoop(async () => {
+      await alerts.recoverAbandoned();
+      await dispatcher?.runOnce();
+    }, () => log('ALERT_DISPATCH_FAILED'));
   }
   const startup = new StartupCoordinator();
   const server = createHttpServer(createApp({
@@ -129,6 +142,7 @@ try {
     stopping = true;
     startup.stop();
     maintenance?.stop();
+    alertLoop?.stop();
     const deadline = setTimeout(() => {
       server.closeAllConnections();
     }, 5_000);
@@ -159,14 +173,21 @@ try {
       log('DATABASE_PREPARED');
       if (keys !== undefined) await startup.initialize(checks, () => verifyKeyConfiguration(database, keys));
       if (stopping) return;
-      maintenance = new MaintenanceLoop(() => cleanupExpiredData(database), () => {
+      maintenance = new MaintenanceLoop(async () => {
+        await cleanupExpiredData(database);
+        if (adminPool !== undefined) await scanPilotAlerts(adminPool);
+      }, () => {
         log('MAINTENANCE_FAILED'); process.exitCode = 1; stop();
       });
       maintenance.start();
       // One read-only restart pass over unexpired unfinished operations; no
       // periodic re-polling, never a second insert. Safe when nothing is set.
       await reconciler?.restartPass();
-      if (startup.isReady()) log('SERVER_READY');
+      if (startup.isReady()) {
+        log('SERVER_READY');
+        // Recover abandoned authorizations and deliver READY alerts off the readiness path.
+        alertLoop?.start();
+      }
     }).catch(() => {
       if (stopping) return;
       log('STARTUP_FAILED'); process.exitCode = 1; stop();

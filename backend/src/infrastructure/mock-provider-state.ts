@@ -17,7 +17,14 @@ export type MockCreateScript = MockCalendarOutcome | 'HOLD_BEFORE_INSERT' | 'INS
 /** `RESPONSE_LOST` is never a provider status: the handler closes the socket. */
 export type MockCreateResult = MockCalendarOutcome | 'RESPONSE_LOST';
 export type MockSmsOutcome = 'ACCEPTED' | 'REJECTED_TRANSIENT_NO_ACCEPT' | 'REJECTED_PERMANENT_NO_ACCEPT' | 'UNKNOWN';
+export type MockSmsScript = MockSmsOutcome | 'HOLD_AFTER_ACCEPT';
 export type MockInspectOutcome = 'MATCHED' | 'NOT_FOUND' | 'MISMATCH' | 'UNAVAILABLE';
+/** Telegram delivery script: `HANG` keeps the request open until released. */
+export type MockTelegramOutcome = 'ACCEPTED' | 'REJECTED' | 'UNKNOWN' | 'HANG';
+
+interface MockTelegramSend {
+  readonly text: string;
+}
 
 interface MockCreatedEvent {
   readonly calendarRef: string;
@@ -33,8 +40,15 @@ export class MockProviderState {
   private readonly manualBusy = new Map<string, MockBusyInterval[]>(); // calendarRef -> intervals
   /** Next createEvent phase per profile, consumed once. */
   readonly nextCreate = new Map<string, MockCreateScript>();
-  readonly nextSms = new Map<string, MockSmsOutcome>();
+  readonly nextSms = new Map<string, MockSmsScript>();
+  private readonly heldSms = new Set<() => void>();
+  private smsAttempts = 0;
   readonly nextInspect = new Map<string, MockInspectOutcome>();
+  private nextTelegram: MockTelegramOutcome | undefined;
+  private readonly telegramSends: MockTelegramSend[] = [];
+  private telegramAttempts = 0;
+  private telegramHolding = false;
+  private releaseTelegramResolve: (() => void) | null = null;
   readonly busyUnavailable = new Set<string>(); // profileRef
   readonly smsUnavailable = new Set<string>(); // profileRef
   /** Provider read/recovery unavailable (e.g. access revoked): no evidence. */
@@ -112,11 +126,56 @@ export class MockProviderState {
   isTerminalNoCreate(profileRef: string, eventId: string): boolean { return this.terminalNoCreate.has(`${profileRef} ${eventId}`); }
 
   // ---- sms ----
-  sendSms(profileRef: string, _recipient: string, _body: string): MockSmsOutcome {
+  async sendSms(profileRef: string): Promise<MockSmsOutcome> {
+    this.smsAttempts += 1;
     if (this.smsUnavailable.has(profileRef)) return 'UNKNOWN';
     const scripted = this.nextSms.get(profileRef);
-    if (scripted !== undefined) { this.nextSms.delete(profileRef); return scripted; }
+    this.nextSms.delete(profileRef);
+    if (scripted === 'HOLD_AFTER_ACCEPT') {
+      await new Promise<void>((resolve) => this.heldSms.add(resolve));
+      return 'ACCEPTED';
+    }
+    return scripted ?? 'ACCEPTED';
+  }
+
+  releaseHeldSms(): void {
+    for (const resolve of this.heldSms) resolve();
+    this.heldSms.clear();
+  }
+
+  smsView(): { attempts: number; holding: boolean } {
+    return { attempts: this.smsAttempts, holding: this.heldSms.size > 0 };
+  }
+
+  // ---- Telegram (R-06) ----
+  setNextTelegram(outcome: MockTelegramOutcome): void { this.nextTelegram = outcome; }
+
+  async sendTelegram(text: string): Promise<MockTelegramOutcome> {
+    this.telegramAttempts += 1;
+    if (this.telegramSends.length >= 100) this.telegramSends.shift();
+    this.telegramSends.push({ text });
+    const scripted = this.nextTelegram;
+    this.nextTelegram = undefined;
+    if (scripted === 'HANG') {
+      this.telegramHolding = true;
+      await new Promise<void>((resolve) => { this.releaseTelegramResolve = resolve; });
+      this.telegramHolding = false;
+    }
+    if (scripted === 'REJECTED' || scripted === 'UNKNOWN') return scripted;
     return 'ACCEPTED';
+  }
+
+  /** Releases the single held Telegram request; false when nothing is held. */
+  releaseHeldTelegram(): boolean {
+    const resolve = this.releaseTelegramResolve;
+    if (resolve === null) return false;
+    this.releaseTelegramResolve = null;
+    resolve();
+    return true;
+  }
+
+  telegramView(): { attempts: number; sends: readonly MockTelegramSend[]; holding: boolean } {
+    return { attempts: this.telegramAttempts, sends: this.telegramSends, holding: this.telegramHolding };
   }
 
   // ---- introspection (no PII returned) ----
@@ -126,9 +185,13 @@ export class MockProviderState {
 
   reset(): void {
     this.releaseHeldCreate();
+    this.releaseHeldTelegram();
+    this.releaseHeldSms();
+    this.smsAttempts = 0;
     this.events.clear(); this.manualBusy.clear(); this.nextCreate.clear(); this.nextSms.clear();
     this.nextInspect.clear(); this.busyUnavailable.clear(); this.smsUnavailable.clear(); this.terminalNoCreate.clear();
     this.inspectUnavailable.clear();
+    this.nextTelegram = undefined; this.telegramSends.length = 0; this.telegramAttempts = 0;
     this.createAttempts = 0;
   }
 }

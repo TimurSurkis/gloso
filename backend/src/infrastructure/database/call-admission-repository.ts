@@ -11,6 +11,7 @@ import { readTenantStatusSnapshot } from './tenant-status-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
 import type { TenantTransaction } from './tenant-locks.js';
 import { poolTransaction } from './pool-transaction.js';
+import { recordPilotAlerts } from './pilot-alerts.js';
 
 const ADMISSION_DOMAIN = 'gloso:admission:v1';
 const ADMISSION_AI_STATES: readonly AdmissionAiState[] = ['ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED'];
@@ -71,6 +72,7 @@ export class PgCallAdmissionRepository implements CallAdmissionRepository {
         // L6: a local deadline is a reconciliation signal, never a release.
         // The gate stays BUSY and usage stays PENDING until a proven end.
         await reconcileExpiredDeadlines(tx, trusted.tenantId, cutoff);
+        await recordPilotAlerts(tx, trusted.tenantId, cutoff, 'ADMISSION');
 
         let snapshot;
         try { snapshot = await readTenantStatusSnapshot(tx, trusted.tenantId); }

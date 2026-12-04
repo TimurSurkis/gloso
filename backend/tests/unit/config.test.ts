@@ -51,6 +51,35 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: env.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
   });
 
+  it('accepts a complete loopback Telegram target and rejects partial ones', () => {
+    const telegram = { TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN_VALUE', TELEGRAM_CHAT_ID: '-100123',
+      TELEGRAM_API_URL: 'http://127.0.0.1:65535' };
+    const config = readConfig({ ...valid(), ...telegram });
+    expect(config.telegram).toEqual({ apiUrl: 'http://127.0.0.1:65535',
+      botToken: '123456:TEST_TOKEN_VALUE', chatId: '-100123' });
+    expect(Object.isFrozen(config.telegram)).toBe(true);
+    expect(readConfig(valid()).telegram).toBeUndefined();
+    for (const [key, value] of Object.entries(telegram)) {
+      const partial: Record<string, string> = { ...telegram }; delete partial[key];
+      expect(() => readConfig({ ...valid(), ...partial })).toThrow('CONFIGURATION_INVALID');
+      expect(() => readConfig({ ...valid(), [key]: value, TELEGRAM_API_URL: 'https://api.telegram.org' }))
+        .toThrow('CONFIGURATION_INVALID');
+    }
+  });
+
+  it('rejects malformed Telegram secrets without echoing them', () => {
+    const base = { ...valid(), TELEGRAM_CHAT_ID: '42', TELEGRAM_API_URL: 'http://127.0.0.1:65535' };
+    try {
+      readConfig({ ...base, TELEGRAM_BOT_TOKEN: 'PII SENTINEL' });
+      expect.unreachable();
+    } catch (error: unknown) {
+      expect(String(error)).toContain('CONFIGURATION_INVALID');
+      expect(String(error)).not.toContain('PII SENTINEL');
+    }
+    expect(() => readConfig({ ...base, TELEGRAM_BOT_TOKEN: 'token', TELEGRAM_CHAT_ID: 'not-a-chat' }))
+      .toThrow('CONFIGURATION_INVALID');
+  });
+
   it('rejects production before any secret validation, even if the object is forged', () => {
     expect(() => readConfig({ NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
     expect(() => assertLocalRuntime('production', 'mock')).toThrow('PRODUCTION_NOT_SUPPORTED');

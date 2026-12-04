@@ -37,8 +37,8 @@ export async function adminHttpProcess(fixture: TemporaryDatabase, keys: unknown
         await Promise.race([once(child.stderr, 'data', { signal }), exited.then(() => undefined)]);
       }
     },
-    async stop() {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    async stop(signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') {
+      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
       const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
       try { return await exited; } finally { clearTimeout(timer); }
     },

@@ -9,7 +9,7 @@ import { withOperationFixture } from '../helpers/operation-fixtures.js';
 import { adminHttpProcess } from '../helpers/admin-http-process.js';
 
 /**
- * A-17/A-18/A-19 across REAL processes: two independent local backends share
+ * A-17/A-18/A-19/A-23 across REAL processes: two independent local backends share
  * one isolated PostgreSQL and one external stateful mock provider. The mock
  * lives outside both backend processes, so restarting a backend neither resets
  * provider state nor aborts an accepted create. No live provider is used.
@@ -21,7 +21,7 @@ const REQ = { client_name: 'Jan Kowalski', contact_phone: '+48500111222',
 
 interface ProviderState { createdEventCount: number; createAttempts: number; holding: boolean }
 interface Backend { url: string; headers: Record<string, string>;
-  ready(): Promise<void>; stop(): Promise<number | null>; assertSafeLogs(): void }
+  ready(): Promise<void>; stop(signal?: 'SIGTERM' | 'SIGKILL'): Promise<number | null>; assertSafeLogs(): void }
 
 async function startProvider(): Promise<{ server: Server; base: string }> {
   const server = createMockProviderServer();
@@ -47,12 +47,17 @@ async function startBackend(d: { fixture: Parameters<typeof adminHttpProcess>[0]
   return app;
 }
 
-async function book(app: Backend, context: { callId: string }, slotId: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(`${app.url}/tools/bookings`, { method: 'POST', headers: {
+async function submit(app: Backend, context: { callId: string }, route: 'bookings' | 'relay',
+  body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(`${app.url}/tools/${route}`, { method: 'POST', headers: {
     'content-type': 'application/json', authorization: `Bearer ${TOOLS_TOKEN}`,
     'x-test-call-id': context.callId },
-  body: JSON.stringify({ ...REQ, slot_id: slotId }) });
+  body: JSON.stringify({ ...REQ, ...body }) });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+function book(app: Backend, context: { callId: string }, slotId: string) {
+  return submit(app, context, 'bookings', { slot_id: slotId });
 }
 
 async function adminPost(app: Backend, tenantId: string, path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -198,6 +203,46 @@ describe('two backend processes + external mock provider on isolated PostgreSQL'
       } finally {
         await mock(base, '/__mock__/release-create').catch(() => {});
         await app?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
+  it.each(['RELAY', 'CALENDAR'] as const)('does not resend an in-flight %s SMS after a crash', async (mode) => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let first: Backend | undefined; let restarted: Backend | undefined;
+      try {
+        const t = await d.makeTenant({ mode });
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: t.tenantId, callId: t.callId,
+          serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+        const request = (app: Backend) => mode === 'CALENDAR' ? book(app, t, slot)
+          : submit(app, t, 'relay', { preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' });
+        await mock(base, '/__mock__/next-sms', { profileRef: 'mock', outcome: 'HOLD_AFTER_ACCEPT' });
+        first = await startBackend(d, base);
+        const pending = request(first).catch(() => null);
+        await waitFor(async () => (await mock(base, '/__mock__/sms-state')).holding === true, 'HOLD_SMS');
+        const smsKind = mode === 'CALENDAR' ? 'BOOKING_SMS' : 'RELAY_SMS';
+        const original = (await d.operations(t)).find((o) => o.kind === smsKind);
+        expect(original).toMatchObject({ status: 'PENDING', dispatch_state: 'AUTHORIZED', dispatch_attempt: 1 });
+        expect(JSON.stringify(await d.operations(t))).not.toMatch(/Jan Kowalski|48500111222|szarpanie/);
+
+        await first.stop('SIGKILL');
+        expect(await pending).toBeNull();
+        restarted = await startBackend(d, base);
+        expect((await request(restarted)).body).toMatchObject(mode === 'CALENDAR'
+          ? { status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', result_code: 'BOOKED', notification_status: 'PENDING' }
+          : { status: 'OPERATION_REPLAY', operation_kind: 'RELAY_SMS', operation_status: 'PENDING', result_code: null });
+        await mock(base, '/__mock__/release-sms');
+        expect((await mock(base, '/__mock__/sms-state'))).toEqual({ attempts: 1, holding: false });
+        expect((await d.operations(t)).filter((o) => o.kind === smsKind)).toEqual([original]);
+        const created = mode === 'CALENDAR' ? 1 : 0;
+        expect(await state(base)).toMatchObject({ createAttempts: created, createdEventCount: created });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBe(mode === 'CALENDAR' ? 'BOOKING_CREATED' : null);
+        first.assertSafeLogs(); restarted.assertSafeLogs();
+      } finally {
+        await mock(base, '/__mock__/release-sms').catch(() => {});
+        await first?.stop(); await restarted?.stop();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     });

@@ -5,12 +5,12 @@ import { checkHolidayCoverage } from '../../scheduling/application/holiday-cover
 import type { HolidayCalendar } from '../../scheduling/domain/holiday-calendar.js';
 import { computeAdmissionBlockers, configurationCompleteFor, surelyRelayRoute } from '../../access/application/tenant-status.js';
 import type { LocalAdmissionReadiness, TenantStatusRepository, TenantStatusSnapshot } from '../../access/application/tenant-status.js';
-import { AdmissionError } from '../domain/admission.js';
-import type { AdmissionResult, TrustedAdmission } from '../domain/admission.js';
+import { AdmissionError, assertFreshAdmission } from '../domain/admission.js';
+import type { AdmissionResult, TrustedAdmission, VerifiedAdmissionSource } from '../domain/admission.js';
 
 /**
- * Internal new-AI admission (R-01 §4, R-05 §5). There is deliberately no HTTP
- * route: a verified provider adapter must supply the trusted identity. Local
+ * Internal new-AI admission (R-01 §4, R-05 §5). A verified provider adapter
+ * must supply the trusted identity. Local
  * readiness and tenant holiday coverage are evaluated before the admission
  * transaction; the repository re-evaluates DB blockers atomically under the
  * tenant lock. A dependency failure is fail-closed and creates no row.
@@ -27,10 +27,11 @@ export class AdmitCall {
   constructor(private readonly status: TenantStatusRepository, private readonly admission: CallAdmissionRepository,
     private readonly readiness: LocalAdmissionReadiness, private readonly holidays: HolidayCalendar) {}
 
-  async execute(identity: unknown): Promise<AdmissionResult> {
+  async execute(identity: unknown, source?: VerifiedAdmissionSource): Promise<AdmissionResult> {
     let trusted: TrustedAdmission;
     try { trusted = trustedAdmissionSchema.parse(identity); }
     catch { throw new AdmissionError('ADMISSION_INVALID'); }
+    if (source !== undefined) assertFreshAdmission(source.occurredAt, new Date());
 
     let snapshot: TenantStatusSnapshot;
     try { snapshot = await this.status.read(trusted.tenantId); }
@@ -60,7 +61,7 @@ export class AdmitCall {
       if (readiness.status !== 'READY') return { status: 'DEPENDENCY_UNAVAILABLE' };
     } catch { return { status: 'DEPENDENCY_UNAVAILABLE' }; }
 
-    try { return await this.admission.admit(trusted); }
+    try { return await this.admission.admit(source === undefined ? trusted : { ...trusted, source }); }
     catch (error: unknown) {
       if (error instanceof AdmissionError) throw error;
       return { status: 'DEPENDENCY_UNAVAILABLE' };

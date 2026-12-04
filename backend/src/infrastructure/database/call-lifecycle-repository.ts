@@ -42,6 +42,14 @@ export class PgCallLifecycleRepository implements CallFactsRepository, CallLifec
     pool.on('error', () => { this.#available = false; });
   }
 
+  async resolveBoundCall(callId: string, binding: CallLifecycleBinding): Promise<TrustedCallIdentity | null> {
+    const { rows } = await this.pool.query<{ tenantId: string }>(`SELECT tenant_id AS "tenantId"
+      FROM public.call_sessions WHERE call_id=$1 AND provider_profile_ref=$2
+        AND provider_call_ref=$3 AND provider_ai_ref=$4 AND expires_at>clock_timestamp()`,
+    [callId, binding.profileRef, binding.callRef, binding.aiRef]);
+    return rows[0] === undefined ? null : { callId, tenantId: rows[0].tenantId };
+  }
+
   async list(after: string | null, limit: number): Promise<readonly CallLifecycleCandidate[]> {
     const { rows } = await this.pool.query<Omit<CallLifecycleCandidate, 'binding'> & CallLifecycleBinding>(
       `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)

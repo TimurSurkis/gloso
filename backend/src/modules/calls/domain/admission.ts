@@ -1,4 +1,4 @@
-import type { CallState } from './lifecycle.js';
+import type { CallLifecycleBinding, CallState } from './lifecycle.js';
 
 /**
  * Internal admission contract (R-01 §4). The adapter must prove authenticity,
@@ -30,6 +30,17 @@ export interface TrustedAdmission {
   readonly tenantId: string;
   readonly providerProfileRef: string;
   readonly providerIncomingIdentity: string;
+  readonly source?: VerifiedAdmissionSource;
+}
+
+export interface VerifiedAdmissionSource {
+  readonly binding: CallLifecycleBinding;
+  readonly occurredAt: Date;
+}
+
+export function assertFreshAdmission(occurredAt: Date, now: Date): void {
+  const age = now.getTime() - occurredAt.getTime();
+  if (!Number.isFinite(age) || age < 0 || age > 5 * 60_000) throw new AdmissionError('ADMISSION_STALE');
 }
 
 export type AdmissionResult =
@@ -41,7 +52,7 @@ export type AdmissionResult =
   | { readonly status: 'DEPENDENCY_UNAVAILABLE' };
 
 export class AdmissionError extends Error {
-  constructor(readonly code: 'ADMISSION_INVALID' | 'ADMISSION_FAILED') {
+  constructor(readonly code: 'ADMISSION_INVALID' | 'ADMISSION_FAILED' | 'ADMISSION_STALE') {
     super(code); this.name = 'AdmissionError';
   }
 }

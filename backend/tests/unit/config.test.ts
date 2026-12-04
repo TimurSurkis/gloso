@@ -51,6 +51,19 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: env.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
   });
 
+  it('opts into mock call events only with a distinct credential and loopback mock', () => {
+    const config = valid();
+    const secret = newToken();
+    const env = { ...config, MOCK_PROVIDER_URL: 'http://127.0.0.1:8080', MOCK_CALL_EVENTS_TOKEN: secret };
+    expect(readConfig(env).mockCallEventsToken).toBe(secret);
+    expect(readConfig(config).mockCallEventsToken).toBeUndefined();
+    expect(() => readConfig({ ...env, MOCK_PROVIDER_URL: undefined })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, MOCK_CALL_EVENTS_TOKEN: config.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: secret })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, TOOLS_MOCK_TOKEN: secret })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+  });
+
   it('accepts a complete loopback Telegram target and rejects partial ones', () => {
     const telegram = { TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN_VALUE', TELEGRAM_CHAT_ID: '-100123',
       TELEGRAM_API_URL: 'http://127.0.0.1:65535' };

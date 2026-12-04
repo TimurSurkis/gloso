@@ -3,10 +3,12 @@ import type { CallLifecycleObservation, CallLifecyclePort } from '../modules/cal
 import type { CallLifecycleBinding } from '../modules/calls/domain/lifecycle.js';
 
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+export const mockProviderCallRef = z.string().regex(new RegExp(`^mock-call-${uuid}$`));
+export const mockProviderAiRef = z.string().regex(new RegExp(`^mock-ai-${uuid}$`));
 export const mockCallBinding = z.strictObject({
   profileRef: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
-  callRef: z.string().regex(new RegExp(`^mock-call-${uuid}$`)),
-  aiRef: z.string().regex(new RegExp(`^mock-ai-${uuid}$`)),
+  callRef: mockProviderCallRef,
+  aiRef: mockProviderAiRef,
 });
 
 const instant = z.int().nonnegative().max(253_402_300_799_999);

@@ -135,7 +135,15 @@ Backend принимает любой валидный международны�
 
 `completeCall` раздельно фиксирует факт завершения AI и достоверность AI-секунд. Внутренние `ai_state`, `usage_state`, `handling_state`, причина `USAGE_UNRESOLVED` для нового допуска и безопасные повторы определены в [контракте состояний](spec-call-operation-state.md). Это не новые публичные endpoints оплаты/возврата или слепого reset. Повтор admission не является командой второй регистрации AI, завершённая сессия не начинает новое обращение.
 
-Локальный тестовый HTTP transport может предоставлять `/internal/test/calls/admit`, `/connected`, `/complete` с отдельным тестовым секретом и фиктивными metadata. Он **не существует в live-конфигурации**. Фактические публичные callback routes и подписи задаются отдельными provider adapters после проверки примеров событий.
+Локальный тестовый HTTP transport включается через `MOCK_CALL_EVENTS_TOKEN` (64 строчных hex-символа, отдельный от Admin/Tools), loopback `MOCK_PROVIDER_URL` и настроенные локальные БД/подготовку ключей/Admin. Запросы — `POST`, `Authorization: Bearer …`, строгий JSON до 2 KiB. Используется профиль `mock`; обе ссылки — фиктивные `provider_call_ref: "mock-call-<UUIDv4>"` и `provider_ai_ref: "mock-ai-<UUIDv4>"`. Даты передаются как UTC ISO 8601 с миллисекундами.
+
+| Путь под `/internal/test/calls` | Поля помимо двух provider refs |
+| --- | --- |
+| `/admit` | `tenant_id`, `occurred_at` (возраст не более 5 минут, проверяется снова под tenant-lock). При новом допуске привязка записывается вместе с сессией; `call_id` возвращается для последующих событий. |
+| `/connected` | `call_id`, `started_at` |
+| `/complete` | `call_id`, `presence`, `ended_at` (или `null`); только для `CONNECTED` также `started_at` и `ai_seconds` (число либо `null`) |
+
+`/connected` и `/complete` разрешают идентичность через живую серверную привязку и не создают новую сессию. Повтор возвращает `REPLAY`, конфликт финала — `409 FINAL_CONFLICT`, неизвестная или истёкшая привязка — `404 CALL_UNAVAILABLE`. Transport **не существует в live-конфигурации**. Фактические публичные callback routes и подписи задаются отдельными provider adapters после проверки примеров событий.
 
 Аутентификация события не делает всю его форму разрешённой к хранению. Нельзя сохранять сырой body ради последующей перепроверки. Публичный механизм подписи Twilio и callback-контракты прочитаны 28.11.2026, но их реализация/настройка и защита от replay не испытаны. Для ElevenLabs полный GET разговора и стандартные audio/transcription post-call webhooks не подходят по D-006; metadata-only кандидат и оставшиеся проверки описаны в [ревью](../trackers/track-backend-readiness.md#3-что-установлено-по-публичным-контрактам).
 

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 
 /** Tokens must already be validated by readConfig. Never accept a body/query token. */
-export function authenticateAdmin(
+export function authenticateBearer(
   authorization: string | undefined,
   tokens: readonly string[],
 ): boolean {
@@ -15,3 +15,5 @@ export function authenticateAdmin(
   }
   return matches !== 0;
 }
+
+export { authenticateBearer as authenticateAdmin };

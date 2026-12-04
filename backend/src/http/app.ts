@@ -8,6 +8,8 @@ import type { AdminActions } from './admin-routes.js';
 import { AdminRateLimits } from './admin-transport.js';
 import { toolsRoutes } from './tools-routes.js';
 import type { ToolsDependencies } from './tools-routes.js';
+import { mockCallEventRoutes } from './mock-call-event-routes.js';
+import type { MockCallEventsDependencies } from './mock-call-event-routes.js';
 
 export interface AppDependencies {
   readonly config: RuntimeConfig;
@@ -15,6 +17,7 @@ export interface AppDependencies {
   readonly reportInternalError: () => void;
   readonly admin?: AdminActions;
   readonly tools?: ToolsDependencies;
+  readonly mockCallEvents?: MockCallEventsDependencies;
 }
 
 export function createApp(dependencies: AppDependencies): express.Express {
@@ -77,6 +80,10 @@ export function createApp(dependencies: AppDependencies): express.Express {
 
   if (dependencies.admin !== undefined) app.use('/admin', adminRoutes(dependencies.admin, dependencies.isReady, dependencies.reportInternalError));
   if (dependencies.tools !== undefined) app.use(toolsRoutes(dependencies.tools));
+  if (dependencies.mockCallEvents !== undefined && dependencies.config.mockCallEventsToken !== undefined) {
+    app.use('/internal/test/calls', mockCallEventRoutes(dependencies.config.mockCallEventsToken, dependencies.mockCallEvents,
+      dependencies.isReady, dependencies.reportInternalError));
+  }
 
   // No generic parser: only an authenticated, implemented route reads a body.
   app.use((_request, response) => {

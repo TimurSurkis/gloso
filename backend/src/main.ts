@@ -55,6 +55,9 @@ import { PgCallLifecycleRepository } from './infrastructure/database/call-lifecy
 import { ApplyAiFacts } from './modules/calls/application/apply-ai-facts.js';
 import { ReconcileCallLifecycle } from './modules/calls/application/reconcile-call-lifecycle.js';
 import { HttpMockCallLifecyclePort } from './infrastructure/mock-call-lifecycle-port.js';
+import { PgCallAdmissionRepository } from './infrastructure/database/call-admission-repository.js';
+import { AdmitCall } from './modules/calls/application/admit-call.js';
+import type { MockCallEventsDependencies } from './http/mock-call-event-routes.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -64,6 +67,7 @@ try {
   const keys = readLocalKeyring(process.env, config.adminTokens);
   if (keys !== undefined && databaseConfig === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
   const fixtures = readLocalAdminFixtures(process.env, config, keys !== undefined && databaseConfig !== undefined);
+  if (config.mockCallEventsToken !== undefined && fixtures === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
   // Dedicated process only: pg otherwise consults PG* for omitted/falsy fields.
   if (databaseConfig !== undefined) {
     for (const key of Object.keys(process.env)) if (key.startsWith('PG')) delete process.env[key];
@@ -73,8 +77,10 @@ try {
     : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
   // The composition deliberately shares one pool across long-lived repositories.
   adminPool?.setMaxListeners(16);
+  const startup = new StartupCoordinator();
   let admin: AdminActions | undefined;
   let tools: ToolsDependencies | undefined;
+  let mockCallEvents: MockCallEventsDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
   let alertLoop: BackgroundScanLoop | undefined;
   let callRecoveryLoop: BackgroundScanLoop | undefined;
@@ -85,8 +91,9 @@ try {
     const read = new ReadTenant(new PgTenantViewRepository(adminPool));
     const pilot = new ManagePilot(new PgPilotAdministrationRepository(adminPool, new WarsawPilotCalendar()));
     const records = new ReadAdminRecords(new PgAdminRecordsRepository(adminPool, new AesGcmAuditCodec(keys), new HmacAdminCursor(keys)));
-    const status = new ReadTenantStatus(new PgTenantStatusRepository(adminPool),
-      new NoDispatchAdapterLocalReadiness(config), new PolishHolidayCalendar());
+    const tenantStatus = new PgTenantStatusRepository(adminPool);
+    const holidays = new PolishHolidayCalendar();
+    const status = new ReadTenantStatus(tenantStatus, new NoDispatchAdapterLocalReadiness(config), holidays);
     const codec = new AesGcmAuditCodec(keys);
     const calendar = config.mockProviderUrl === undefined ? new UnconfiguredCalendarPort()
       : new HttpCalendarPort(config.mockProviderUrl);
@@ -98,9 +105,18 @@ try {
     reconciler = new ReconcileRecovery(recoveryCheck, recoveryResolve, recoveryRepository, permitProvider);
     if (config.mockProviderUrl !== undefined) {
       const lifecycle = new PgCallLifecycleRepository(adminPool, codec);
+      const apply = new ApplyAiFacts(lifecycle);
+      const reserve = () => budget.reserve(keys.writerId('audit'), 3);
       const callRecovery = new ReconcileCallLifecycle(lifecycle, new HttpMockCallLifecyclePort(config.mockProviderUrl),
-        new ApplyAiFacts(lifecycle), () => budget.reserve(keys.writerId('audit'), 3));
+        apply, reserve);
       callRecoveryLoop = new BackgroundScanLoop(() => callRecovery.runOnce(), () => log('CALL_RECONCILIATION_FAILED'));
+      if (config.mockCallEventsToken !== undefined) {
+        const admission = new PgCallAdmissionRepository(adminPool, keys);
+        const admit = new AdmitCall(tenantStatus, admission, {
+          checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
+        }, holidays);
+        mockCallEvents = { admit, apply, reserve, resolve: (callId, binding) => lifecycle.resolveBoundCall(callId, binding) };
+      }
     }
     // HTTP Tools (Option A / R-05): trusted context only; production-live
     // transport stays blocked on V-02; local-mock verifier is non-production.
@@ -118,7 +134,7 @@ try {
       localMockTransportVerifier(process.env['TOOLS_MOCK_TOKEN'] ?? ''));
     tools = { pool: adminPool, resolver, dispatchBooking, dispatchRelay,
       slotToken: new HmacSlotToken(keys), relayToken: new HmacRelayToken(keys),
-      calendar, holidays: new PolishHolidayCalendar(),
+      calendar, holidays,
       permitProvider, isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
     admin = { create: (header, body) => create.execute(header, body), read: (id) => read.execute(id),
       status: (id) => status.execute(id),
@@ -137,13 +153,13 @@ try {
       await dispatcher?.runOnce();
     }, () => log('ALERT_DISPATCH_FAILED'));
   }
-  const startup = new StartupCoordinator();
   const server = createHttpServer(createApp({
     config,
     isReady: () => startup.isReady(),
     reportInternalError: () => log('INTERNAL_ERROR'),
     ...(admin === undefined ? {} : { admin }),
     ...(tools === undefined ? {} : { tools }),
+    ...(mockCallEvents === undefined ? {} : { mockCallEvents }),
   }));
   // DB/key preparation is real and opt-in; missing keys leave readiness false.
   // Ordinary DATABASE_URL is never read. Migrations are never run at startup.

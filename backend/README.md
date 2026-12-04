@@ -384,6 +384,11 @@ dispatch shape (`NEVER_AUTHORIZED` только при отозванном `PRE
 event id/evidence — наблюдение формирует только сервер, а без
 `MOCK_PROVIDER_URL` Calendar fail-closed.
 
+Входящие события звонка можно проверить с тем же loopback mock-провайдером:
+задайте отдельный `MOCK_CALL_EVENTS_TOKEN` (64 строчных hex-символа) и используйте
+`POST /internal/test/calls/admit`, `/connected`, `/complete` с этим Bearer-токеном.
+Поля фикстур и ответы описаны в [R-05 §5](../docs/specifications/spec-http-api.md#5-нормализованные-события-и-допуск).
+
 ### Внутреннее создание tenant и администрирование пилота
 
 `CreateTenant` принимает strict нормализованные настройки без schedule/pause/

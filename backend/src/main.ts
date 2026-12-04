@@ -11,6 +11,7 @@ import { verifyKeyConfiguration } from './infrastructure/database/verify-keys.js
 import { cleanupExpiredData } from './infrastructure/database/retention.js';
 import { AuditError } from './modules/audit/domain/audit.js';
 import { MaintenanceLoop } from './shared/application/maintenance.js';
+import { BackgroundScanLoop } from './shared/application/background-scan.js';
 import { readLocalAdminFixtures, LocalFixtureAssignmentVerifier } from './infrastructure/local-admin.js';
 import { CreateTenant } from './modules/tenants/application/create-tenant.js';
 import { ReadTenant } from './modules/tenants/application/tenant-view.js';
@@ -47,9 +48,13 @@ import { HttpSmsPort } from './infrastructure/http-sms-port.js';
 import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
 import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
 import { PgTechnicalAlertRepository } from './infrastructure/database/technical-alert-repository.js';
-import { DispatchTechnicalAlerts, TechnicalAlertLoop } from './modules/notifications/application/dispatch-technical-alerts.js';
+import { DispatchTechnicalAlerts } from './modules/notifications/application/dispatch-technical-alerts.js';
 import { TelegramTechnicalAlertPort } from './infrastructure/telegram-technical-alert-port.js';
 import { scanPilotAlerts } from './infrastructure/database/pilot-alerts.js';
+import { PgCallLifecycleRepository } from './infrastructure/database/call-lifecycle-repository.js';
+import { ApplyAiFacts } from './modules/calls/application/apply-ai-facts.js';
+import { ReconcileCallLifecycle } from './modules/calls/application/reconcile-call-lifecycle.js';
+import { HttpMockCallLifecyclePort } from './infrastructure/mock-call-lifecycle-port.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -66,10 +71,13 @@ try {
   const database = databaseConfig === undefined ? undefined : new Client(databaseConfig);
   const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
     : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
+  // The composition deliberately shares one pool across long-lived repositories.
+  adminPool?.setMaxListeners(16);
   let admin: AdminActions | undefined;
   let tools: ToolsDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
-  let alertLoop: TechnicalAlertLoop | undefined;
+  let alertLoop: BackgroundScanLoop | undefined;
+  let callRecoveryLoop: BackgroundScanLoop | undefined;
   if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
     const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
@@ -88,6 +96,12 @@ try {
     const budget = new AuditBudgetStore(adminPool);
     const permitProvider = () => budget.reserve(keys.writerId('audit'), 1);
     reconciler = new ReconcileRecovery(recoveryCheck, recoveryResolve, recoveryRepository, permitProvider);
+    if (config.mockProviderUrl !== undefined) {
+      const lifecycle = new PgCallLifecycleRepository(adminPool, codec);
+      const callRecovery = new ReconcileCallLifecycle(lifecycle, new HttpMockCallLifecyclePort(config.mockProviderUrl),
+        new ApplyAiFacts(lifecycle), () => budget.reserve(keys.writerId('audit'), 3));
+      callRecoveryLoop = new BackgroundScanLoop(() => callRecovery.runOnce(), () => log('CALL_RECONCILIATION_FAILED'));
+    }
     // HTTP Tools (Option A / R-05): trusted context only; production-live
     // transport stays blocked on V-02; local-mock verifier is non-production.
     // PgCallOperationRepository shares codec + keyring; provider HTTP outside SQL.
@@ -118,7 +132,7 @@ try {
     const alerts = new PgTechnicalAlertRepository(adminPool);
     const dispatcher = config.telegram === undefined ? undefined : new DispatchTechnicalAlerts(alerts,
       new TelegramTechnicalAlertPort(config.telegram.apiUrl, config.telegram.botToken, config.telegram.chatId));
-    alertLoop = new TechnicalAlertLoop(async () => {
+    alertLoop = new BackgroundScanLoop(async () => {
       await alerts.recoverAbandoned();
       await dispatcher?.runOnce();
     }, () => log('ALERT_DISPATCH_FAILED'));
@@ -143,6 +157,7 @@ try {
     startup.stop();
     maintenance?.stop();
     alertLoop?.stop();
+    callRecoveryLoop?.stop();
     const deadline = setTimeout(() => {
       server.closeAllConnections();
     }, 5_000);
@@ -187,6 +202,7 @@ try {
         log('SERVER_READY');
         // Recover abandoned authorizations and deliver READY alerts off the readiness path.
         alertLoop?.start();
+        callRecoveryLoop?.start();
       }
     }).catch(() => {
       if (stopping) return;

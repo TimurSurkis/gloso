@@ -1,3 +1,6 @@
+import type { MockCallMetadata } from './mock-call-lifecycle-port.js';
+import type { CallLifecycleBinding } from '../modules/calls/domain/lifecycle.js';
+
 /**
  * Stateful local mock control plane (spec-local-core-contracts §3, §7,
  * spec-booking-recovery R-03 §9). NOT a production provider: local-only,
@@ -36,6 +39,7 @@ interface MockCreatedEvent {
 }
 
 export class MockProviderState {
+  private readonly callMetadata = new Map<string, MockCallMetadata>();
   private readonly events = new Map<string, MockCreatedEvent>(); // key calendarRef + ' ' + eventId
   private readonly manualBusy = new Map<string, MockBusyInterval[]>(); // calendarRef -> intervals
   /** Next createEvent phase per profile, consumed once. */
@@ -58,6 +62,14 @@ export class MockProviderState {
   private createAttempts = 0;
   private holdResolve: (() => void) | null = null;
   private holding = false;
+
+  setCallMetadata({ profileRef, callRef, aiRef }: CallLifecycleBinding, metadata: MockCallMetadata): void {
+    this.callMetadata.set(`${profileRef}/${callRef}/${aiRef}`, metadata);
+  }
+
+  inspectCall({ profileRef, callRef, aiRef }: CallLifecycleBinding): MockCallMetadata {
+    return this.callMetadata.get(`${profileRef}/${callRef}/${aiRef}`) ?? { state: 'UNKNOWN' };
+  }
 
   // ---- calendar ----
   addBusy(calendarRef: string, interval: MockBusyInterval): void {
@@ -184,6 +196,7 @@ export class MockProviderState {
   createAttemptCount(): number { return this.createAttempts; }
 
   reset(): void {
+    this.callMetadata.clear();
     this.releaseHeldCreate();
     this.releaseHeldTelegram();
     this.releaseHeldSms();

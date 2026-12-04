@@ -4,8 +4,9 @@ import type { Pool } from 'pg';
 import type { AuditCodec, EncryptionPermit } from '../../modules/audit/application/ports.js';
 import type { OperationOutcome } from '../../modules/audit/domain/outcome.js';
 import type { CallFactResult, CallFactsRepository, TrustedCallIdentity } from '../../modules/calls/application/apply-ai-facts.js';
+import type { CallLifecycleCandidate, CallLifecycleCandidates } from '../../modules/calls/application/reconcile-call-lifecycle.js';
 import { CallLifecycleError, mergeAiFact } from '../../modules/calls/domain/lifecycle.js';
-import type { AiFact, CallState } from '../../modules/calls/domain/lifecycle.js';
+import type { AiFact, CallLifecycleBinding, CallState } from '../../modules/calls/domain/lifecycle.js';
 import { PgAuditRepository } from './audit-repository.js';
 import type { AuditLink } from './audit-repository.js';
 import { databaseTime, lockTenantRows } from './tenant-locks.js';
@@ -33,7 +34,7 @@ const sameState = (a: CallState, b: CallState) => a.aiState === b.aiState && a.p
  * providers, estimates unknown duration, changes booking gates or upserts
  * missing/expired sessions. Crypto quota is supplied before acquiring locks.
  */
-export class PgCallLifecycleRepository implements CallFactsRepository {
+export class PgCallLifecycleRepository implements CallFactsRepository, CallLifecycleCandidates {
   private readonly audits: PgAuditRepository;
   #available = true;
   constructor(private readonly pool: Pool, codec: AuditCodec) {
@@ -41,7 +42,25 @@ export class PgCallLifecycleRepository implements CallFactsRepository {
     pool.on('error', () => { this.#available = false; });
   }
 
-  async apply(identity: TrustedCallIdentity, fact: AiFact, permit: EncryptionPermit): Promise<CallFactResult> {
+  async list(after: string | null, limit: number): Promise<readonly CallLifecycleCandidate[]> {
+    const { rows } = await this.pool.query<Omit<CallLifecycleCandidate, 'binding'> & CallLifecycleBinding>(
+      `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+      SELECT s.tenant_id AS "tenantId",s.call_id AS "callId",s.provider_profile_ref AS "profileRef",
+        s.provider_call_ref AS "callRef",s.provider_ai_ref AS "aiRef",s.expires_at AS "expiresAt",
+        s.ai_state IN ('ADMITTED','ACTIVE') AS "needsEndConfirmation"
+      FROM public.call_sessions s JOIN public.tenant_config c USING (tenant_id) CROSS JOIN instant i
+      WHERE s.expires_at>i.now AND (c.lifecycle='CONFIGURED' OR c.erase_after>i.now)
+        AND s.provider_call_ref IS NOT NULL AND s.provider_ai_ref IS NOT NULL
+        AND (s.ai_state='END_UNCONFIRMED' OR (s.ai_state='ENDED' AND s.usage_state='PENDING')
+          OR (s.ai_state IN ('ADMITTED','ACTIVE') AND s.ai_deadline_at<=i.now))
+        AND ($1::uuid IS NULL OR s.call_id>$1::uuid)
+      ORDER BY s.call_id LIMIT $2`, [after, limit]);
+    return rows.map(({ profileRef, callRef, aiRef, ...candidate }) =>
+      ({ ...candidate, binding: { profileRef, callRef, aiRef } }));
+  }
+
+  async apply(identity: TrustedCallIdentity, fact: AiFact, permit: EncryptionPermit,
+    expectedBinding?: CallLifecycleBinding): Promise<CallFactResult> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         if (!this.#available) throw new Error();
@@ -55,7 +74,9 @@ export class PgCallLifecycleRepository implements CallFactsRepository {
             usage_state AS "usageState",charged_minutes AS "chargedMinutes",ai_start_hour AS "startHour",ai_end_hour AS "endHour",
             audit_state AS "auditState",audit_id AS "auditId",version::text,expires_at::text AS "expiryText",
             lifecycle_alert_recorded AS "lifecycleAlert",usage_alert_recorded AS "usageAlert"
-            FROM public.call_sessions WHERE tenant_id=${tenantId} AND call_id=${callId} AND expires_at>${cutoff}::timestamptz`);
+            FROM public.call_sessions WHERE tenant_id=${tenantId} AND call_id=${callId} AND expires_at>${cutoff}::timestamptz
+              ${expectedBinding === undefined ? sql`` : sql`AND provider_profile_ref=${expectedBinding.profileRef}
+                AND provider_call_ref=${expectedBinding.callRef} AND provider_ai_ref=${expectedBinding.aiRef}`}`);
           if (configured.rowCount !== 1 || loaded.rows[0] === undefined) return { status: 'CALL_UNAVAILABLE' };
           const previous = { ...loaded.rows[0], startHour: loaded.rows[0].startHour === null ? null : new Date(loaded.rows[0].startHour),
             endHour: loaded.rows[0].endHour === null ? null : new Date(loaded.rows[0].endHour) };

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { MockProviderState } from './mock-provider-state.js';
+import { mockCallBinding, mockCallMetadata } from './mock-call-lifecycle-port.js';
 import { isAllowedTechnicalAlert } from '../modules/notifications/domain/technical-alert.js';
 
 /**
@@ -64,6 +65,10 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
       send(res, 200, { ok: true }); return;
     }
     switch (url) {
+      case '/calls/inspect': {
+        const binding = mockCallBinding.parse(body);
+        send(res, 200, state.inspectCall(binding)); return;
+      }
       case '/calendar/busy': {
         const r = state.readBusy(str(b.profileRef), str(b.calendarRef), num(b.rangeStart), num(b.rangeEnd));
         send(res, 200, r); return;
@@ -82,6 +87,12 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
       }
       case '/sms': { const r = await state.sendSms(str(b.profileRef)); send(res, 200, { status: r }); return; }
       // ---- mock-only control plane ----
+      case '/__mock__/call-metadata': {
+        const binding = mockCallBinding.parse(b.binding);
+        const metadata = mockCallMetadata.parse(b.metadata);
+        state.setCallMetadata(binding, metadata);
+        send(res, 200, { ok: true }); return;
+      }
       case '/__mock__/reset': { state.reset(); send(res, 200, { ok: true }); return; }
       case '/__mock__/busy': { state.addBusy(str(b.calendarRef), { startAt: num(b.startAt), endAt: num(b.endAt) }); send(res, 200, { ok: true }); return; }
       case '/__mock__/next-create': { state.nextCreate.set(str(b.profileRef), b.outcome as never); send(res, 200, { ok: true }); return; }

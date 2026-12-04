@@ -7,6 +7,12 @@ export interface CallState {
   readonly endHour: Date | null;
 }
 
+export interface CallLifecycleBinding {
+  readonly profileRef: string;
+  readonly callRef: string;
+  readonly aiRef: string;
+}
+
 /** Internal normalized facts. Seconds have already been rounded in memory;
  * exact instants are used for validation only, never persisted by this type.
  */

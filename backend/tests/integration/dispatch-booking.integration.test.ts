@@ -47,7 +47,7 @@ describe('DispatchBooking end-to-end on isolated PostgreSQL + external mock prov
     });
   });
 
-  it('re-checks busy after authorization: a conflicting slot fails with SLOT_CONFLICT and no insert', async () => {
+  it('does not insert a conflicting slot and books a different slot in the same call', async () => {
     await withOperationFixture(async (d) => {
       const { server, base } = await startProvider();
       try {
@@ -63,22 +63,78 @@ describe('DispatchBooking end-to-end on isolated PostgreSQL + external mock prov
         expect((await (await fetch(`${base}/__mock__/state`)).json() as { createdEventCount: number }).createdEventCount).toBe(0);
         expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'IDLE' });
         expect((await d.audit(t.tenantId))?.payload.outcome).toBe('ERROR');
+
+        const nextSlot = { serviceId: t.serviceId, configVersion: t.configVersion,
+          startAt: t.endAt, endAt: new Date(t.endAt.getTime() + 3_600_000) };
+        expect(await dispatch.execute({ trusted: d.context(t), slot: nextSlot, content }, d.permit))
+          .toMatchObject({ status: 'COMPLETED' });
+        expect(await (await fetch(`${base}/__mock__/state`)).json())
+          .toMatchObject({ createAttempts: 1, createdEventCount: 1 });
+        expect(await d.session(t)).toMatchObject({ handling_state: 'HANDLED' });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
       } finally { server.close(); }
     });
   });
 
-  it('CALENDAR_UNAVAILABLE_BEFORE_CREATE when busy read fails before insert', async () => {
+  it('keeps calendars, notification recipients and recovery isolated across tenants', async () => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      try {
+        const blocked = await d.makeTenant();
+        const first = await d.makeTenant();
+        const second = await d.makeTenant();
+        await d.client.query(`UPDATE tenant_config SET employee_phone=$1,sms_profile_ref=$2 WHERE tenant_id=$3`,
+          ['+15005550001', 'sender-one', first.tenantId]);
+        await d.client.query(`UPDATE tenant_config SET employee_phone=$1,sms_profile_ref=$2 WHERE tenant_id=$3`,
+          ['+15005550002', 'sender-two', second.tenantId]);
+        const deliveries: { recipient: string; senderProfileRef: string }[] = [];
+        const dispatch = new DispatchBooking(d.claim, d.authorize, d.finalize, new HttpCalendarPort(base), undefined, {
+          sms: { async send({ recipient, senderProfileRef }) {
+            deliveries.push({ recipient, senderProfileRef });
+            return { status: 'ACCEPTED' };
+          } },
+        });
+        const book = (tenant: typeof first) => dispatch.execute({ trusted: d.context(tenant),
+          slot: d.booking(tenant, { startAt: blocked.startAt, endAt: blocked.endAt }), content: staffContent }, d.permit);
+        const script = await fetch(`${base}/__mock__/next-create`, { method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ profileRef: 'mock', outcome: 'HTTP_503_AFTER_INSERT' }) });
+        expect(script.ok).toBe(true);
+        await script.body?.cancel();
+        expect(await book(blocked)).toMatchObject({ status: 'UNCERTAIN' });
+        const recovery = await d.bookingGate(blocked.tenantId);
+        expect(recovery).toMatchObject({ state: 'RECOVERY_REQUIRED' });
+
+        const booked = await Promise.all([book(first), book(second)]);
+        for (const result of booked) {
+          expect(result).toMatchObject({ status: 'COMPLETED', notificationStatus: 'ACCEPTED_BY_PROVIDER' });
+        }
+        expect(await d.bookingGate(blocked.tenantId)).toEqual(recovery);
+        expect(await d.bookingGate(first.tenantId)).toMatchObject({ state: 'IDLE' });
+        expect(await d.bookingGate(second.tenantId)).toMatchObject({ state: 'IDLE' });
+        expect(deliveries.sort((a, b) => a.recipient.localeCompare(b.recipient))).toEqual([
+          { recipient: '+15005550001', senderProfileRef: 'sender-one' },
+          { recipient: '+15005550002', senderProfileRef: 'sender-two' },
+        ]);
+        expect(await (await fetch(`${base}/__mock__/state`)).json())
+          .toMatchObject({ createAttempts: 3, createdEventCount: 3 });
+      } finally { server.close(); }
+    });
+  });
+
+  it.each(['/__mock__/busy-unavailable', '/__mock__/busy-nested-error'])(
+    'CALENDAR_UNAVAILABLE_BEFORE_CREATE on %s', async (failureRoute) => {
     await withOperationFixture(async (d) => {
       const { server, base } = await startProvider();
       try {
         const t = await d.makeTenant();
-        await fetch(`${base}/__mock__/busy-unavailable`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        await fetch(`${base}${failureRoute}`, { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ profileRef: 'mock', unavailable: true }) });
         const dispatch = new DispatchBooking(d.claim, d.authorize, d.finalize, new HttpCalendarPort(base));
         const result = await dispatch.execute({ trusted: d.context(t),
           slot: { serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, content }, d.permit);
         expect(result).toMatchObject({ status: 'FAILED', resultCode: 'CALENDAR_UNAVAILABLE_BEFORE_CREATE' });
-        expect((await (await fetch(`${base}/__mock__/state`)).json() as { createdEventCount: number }).createdEventCount).toBe(0);
+        expect(await (await fetch(`${base}/__mock__/state`)).json()).toMatchObject({ createAttempts: 0, createdEventCount: 0 });
       } finally { server.close(); }
     });
   });

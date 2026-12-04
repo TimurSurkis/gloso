@@ -4,7 +4,7 @@ import type { CallLifecycleBinding } from '../modules/calls/domain/lifecycle.js'
 /**
  * Stateful local mock control plane (spec-local-core-contracts §3, §7,
  * spec-booking-recovery R-03 §9). NOT a production provider: local-only,
- * scriptable, no PII persisted; created events keep content in memory for the
+ * scriptable, no PII persisted; created events keep only technical metadata for the
  * lifetime of this process only. Calendar/busy and SMS state survive backend
  * restarts because this provider is a separate process; restarting the backend
  * does not reset it.
@@ -16,9 +16,9 @@ export type MockCalendarOutcome = 'CREATED' | 'REJECTED_NO_CREATE' | 'UNKNOWN';
  * `HOLD_BEFORE_INSERT` keeps the accepted request in flight before the event
  * exists; `INSERTED_RESPONSE_LOST` creates the event and then drops the socket,
  * modelling a completed insert whose response the backend never sees. */
-export type MockCreateScript = MockCalendarOutcome | 'HOLD_BEFORE_INSERT' | 'INSERTED_RESPONSE_LOST';
-/** `RESPONSE_LOST` is never a provider status: the handler closes the socket. */
-export type MockCreateResult = MockCalendarOutcome | 'RESPONSE_LOST';
+export type MockCreateScript = MockCalendarOutcome | 'HOLD_BEFORE_INSERT' | 'INSERTED_RESPONSE_LOST'
+  | 'DUPLICATE_MATCHED' | 'DUPLICATE_MISMATCH' | 'HTTP_503_WITHOUT_INSERT' | 'HTTP_503_AFTER_INSERT';
+export type MockCreateResult = MockCalendarOutcome | 'RESPONSE_LOST' | 'HTTP_409' | 'HTTP_503';
 export type MockSmsOutcome = 'ACCEPTED' | 'REJECTED_TRANSIENT_NO_ACCEPT' | 'REJECTED_PERMANENT_NO_ACCEPT' | 'UNKNOWN';
 export type MockSmsScript = MockSmsOutcome | 'HOLD_AFTER_ACCEPT';
 export type MockInspectOutcome = 'MATCHED' | 'NOT_FOUND' | 'MISMATCH' | 'UNAVAILABLE';
@@ -54,6 +54,7 @@ export class MockProviderState {
   private telegramHolding = false;
   private releaseTelegramResolve: (() => void) | null = null;
   readonly busyUnavailable = new Set<string>(); // profileRef
+  readonly busyNestedError = new Set<string>(); // profileRef
   readonly smsUnavailable = new Set<string>(); // profileRef
   /** Provider read/recovery unavailable (e.g. access revoked): no evidence. */
   readonly inspectUnavailable = new Set<string>(); // profileRef
@@ -77,8 +78,12 @@ export class MockProviderState {
   }
 
   readBusy(profileRef: string, calendarRef: string, rangeStart: number, rangeEnd: number):
-    { status: 'AVAILABLE'; busy: MockBusyInterval[] } | { status: 'UNAVAILABLE' } {
+    { status: 'AVAILABLE'; busy: MockBusyInterval[]; calendar?: { errors: readonly { code: 'CALENDAR_UNAVAILABLE' }[] } }
+    | { status: 'UNAVAILABLE' } {
     if (this.busyUnavailable.has(profileRef)) return { status: 'UNAVAILABLE' };
+    if (this.busyNestedError.has(profileRef)) {
+      return { status: 'AVAILABLE', busy: [], calendar: { errors: [{ code: 'CALENDAR_UNAVAILABLE' }] } };
+    }
     const created: MockBusyInterval[] = [];
     for (const e of this.events.values())
       if (e.calendarRef === calendarRef && e.startAt < rangeEnd && e.endAt > rangeStart)
@@ -103,12 +108,17 @@ export class MockProviderState {
     const key = `${calendarRef} ${eventId}`;
     if (scripted === 'UNKNOWN') return 'UNKNOWN';
     if (scripted === 'REJECTED_NO_CREATE') { this.terminalNoCreate.add(`${profileRef} ${eventId}`); return 'REJECTED_NO_CREATE'; }
-    if (scripted === 'INSERTED_RESPONSE_LOST') {
-      if (!this.events.has(key)) this.events.set(key, { calendarRef, eventId, glosoProtocol, glosoOperation, startAt, endAt });
-      return 'RESPONSE_LOST';
+    if (scripted === 'HTTP_503_WITHOUT_INSERT') return 'HTTP_503';
+    if (this.events.has(key)) return 'HTTP_409';
+    if (scripted === 'DUPLICATE_MATCHED' || scripted === 'DUPLICATE_MISMATCH') {
+      // Fixture for an already existing event under the ID supplied to insert.
+      this.events.set(key, { calendarRef, eventId, glosoProtocol, startAt, endAt,
+        glosoOperation: scripted === 'DUPLICATE_MATCHED' ? glosoOperation : randomUUID() });
+      return 'HTTP_409';
     }
-    if (this.events.has(key)) return 'UNKNOWN'; // duplicate id: ambiguous, never silently CREATED
     this.events.set(key, { calendarRef, eventId, glosoProtocol, glosoOperation, startAt, endAt });
+    if (scripted === 'INSERTED_RESPONSE_LOST') return 'RESPONSE_LOST';
+    if (scripted === 'HTTP_503_AFTER_INSERT') return 'HTTP_503';
     return 'CREATED';
   }
 
@@ -203,8 +213,10 @@ export class MockProviderState {
     this.smsAttempts = 0;
     this.events.clear(); this.manualBusy.clear(); this.nextCreate.clear(); this.nextSms.clear();
     this.nextInspect.clear(); this.busyUnavailable.clear(); this.smsUnavailable.clear(); this.terminalNoCreate.clear();
+    this.busyNestedError.clear();
     this.inspectUnavailable.clear();
     this.nextTelegram = undefined; this.telegramSends.length = 0; this.telegramAttempts = 0;
     this.createAttempts = 0;
   }
 }
+import { randomUUID } from 'node:crypto';

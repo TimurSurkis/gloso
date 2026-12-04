@@ -79,11 +79,13 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
         // Insert finished but the backend must not see the answer: drop the
         // socket exactly as an accepted-but-lost provider response would.
         if (r === 'RESPONSE_LOST') { if (!res.destroyed) res.destroy(); return; }
+        if (r === 'HTTP_409') { send(res, 409, { code: 'DUPLICATE' }); return; }
+        if (r === 'HTTP_503') { send(res, 503, { code: 'UNAVAILABLE' }); return; }
         send(res, 200, { status: r }); return;
       }
       case '/calendar/inspect': {
         const r = state.inspectEvent(str(b.profileRef), str(b.calendarRef), str(b.eventId), str(b.glosoProtocol), str(b.glosoOperation));
-        send(res, 200, { status: r }); return;
+        send(res, r === 'NOT_FOUND' ? 404 : 200, { status: r }); return;
       }
       case '/sms': { const r = await state.sendSms(str(b.profileRef)); send(res, 200, { status: r }); return; }
       // ---- mock-only control plane ----
@@ -104,6 +106,10 @@ async function handle(state: MockProviderState, req: IncomingMessage, res: Serve
       case '/__mock__/release-telegram': { send(res, 200, { ok: true, released: state.releaseHeldTelegram() }); return; }
       case '/__mock__/busy-unavailable': {
         if (b.unavailable === true) state.busyUnavailable.add(str(b.profileRef)); else state.busyUnavailable.delete(str(b.profileRef));
+        send(res, 200, { ok: true }); return;
+      }
+      case '/__mock__/busy-nested-error': {
+        if (b.unavailable === true) state.busyNestedError.add(str(b.profileRef)); else state.busyNestedError.delete(str(b.profileRef));
         send(res, 200, { ok: true }); return;
       }
       case '/__mock__/sms-unavailable': {

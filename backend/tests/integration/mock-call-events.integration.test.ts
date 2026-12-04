@@ -169,4 +169,53 @@ describe('incoming mock provider call events', () => {
       } finally { await restarted.stop(); }
     }));
   });
+
+  it('admits only one of two distinct calls on the last pilot minute and lets it settle after expiry', async () => {
+    await withAdmissionFixture(async (d) => withMock(async (url) => {
+      await registerAuditKey(d.client, 'current');
+      const tenantId = await d.makeTenant({ usedMinutes: 39 });
+      const otherTenant = await d.makeTenant();
+      const env = { MOCK_PROVIDER_URL: url, MOCK_CALL_EVENTS_TOKEN: eventsToken };
+      const first = await adminHttpProcess(d.fixture, d.config, env);
+      let second: Backend | undefined;
+      try {
+        second = await adminHttpProcess(d.fixture, d.config, env);
+        await Promise.all([first.ready(), second.ready()]);
+        const start = Date.now() - 90_000;
+        const occurredAt = new Date(start).toISOString();
+        const [left, right] = [providerRefs(), providerRefs()];
+        const [a, b] = await Promise.all([
+          event(first, 'admit', { ...left, tenant_id: tenantId, occurred_at: occurredAt }),
+          event(second, 'admit', { ...right, tenant_id: tenantId, occurred_at: occurredAt }),
+        ]);
+        expect([a.body.status, b.body.status].sort()).toEqual(['ADMITTED', 'REJECTED']);
+        const [winner, loser, refs] = a.body.status === 'ADMITTED' ? [a, b, left] : [b, a, right];
+        expect(loser.body.reason).toBe('AI_BUSY');
+        const callId = winner.body.call_id!;
+        expect(await d.gate(tenantId)).toMatchObject({ state: 'BUSY', call_id: callId });
+
+        const other = await event(second, 'admit', { ...providerRefs(), tenant_id: otherTenant, occurred_at: occurredAt });
+        expect(other.body.status).toBe('ADMITTED');
+        expect(await d.gate(otherTenant)).toMatchObject({ state: 'BUSY', call_id: other.body.call_id });
+        const connected = { ...refs, call_id: callId, started_at: new Date(start + 1_000).toISOString() };
+        expect((await event(first, 'connected', connected)).body).toEqual({ status: 'APPLIED' });
+
+        await d.client.query(`UPDATE pilot_usage SET ends_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1`,
+          [tenantId]);
+        const refused = await event(second, 'admit', { ...providerRefs(), tenant_id: tenantId, occurred_at: occurredAt });
+        expect(refused.body).toMatchObject({ status: 'REJECTED', reason: 'PILOT_EXPIRED' });
+        expect(await d.session(callId)).toMatchObject({ ai_state: 'ACTIVE', usage_state: 'PENDING' });
+        expect(await d.gate(tenantId)).toMatchObject({ state: 'BUSY', call_id: callId });
+
+        const completed = await event(first, 'complete', { ...connected, presence: 'CONNECTED',
+          ended_at: new Date(start + 61_000).toISOString(), ai_seconds: 60 });
+        expect(completed.body).toEqual({ status: 'APPLIED' });
+        expect(await d.session(callId)).toMatchObject({ ai_state: 'ENDED', usage_state: 'SETTLED', charged_minutes: 1 });
+        expect(await d.gate(tenantId)).toMatchObject({ state: 'IDLE' });
+        expect((await d.client.query('SELECT used_minutes FROM pilot_usage WHERE tenant_id=$1', [tenantId])).rows)
+          .toEqual([{ used_minutes: '40' }]);
+        expect(await d.gate(otherTenant)).toMatchObject({ state: 'BUSY', call_id: other.body.call_id });
+      } finally { await Promise.all([first.stop(), second?.stop()]); }
+    }));
+  });
 });

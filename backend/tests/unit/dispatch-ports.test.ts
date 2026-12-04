@@ -74,6 +74,14 @@ describe('mock provider server + HTTP adapters', () => {
     expect(await bad.inspectEvent(target, 'a'.repeat(32), { glosoProtocol: CALENDAR_PROTOCOL, glosoOperation: randomUUID() })).toEqual({ status: 'UNAVAILABLE' });
   });
 
+  it.each([null, { startAt: '100', endAt: 200 }, { startAt: 200, endAt: 100 },
+    { startAt: 0, endAt: 8_640_000_000_000_001 }])('rejects all busy data if one interval is invalid: %j', async (interval) => {
+    const port = new HttpCalendarPort('http://127.0.0.1:1', async () =>
+      Response.json({ status: 'AVAILABLE', busy: [{ startAt: 100, endAt: 200 }, interval] }));
+    expect(await port.readBusy({ calendarRef: 'c', profileRef: 'mock' }, new Date(0), new Date(300)))
+      .toEqual({ status: 'UNAVAILABLE' });
+  });
+
   it('HttpSmsPort maps closed results and UNKNOWN on provider error', async () => {
     const { base } = await start();
     const sms = new HttpSmsPort(base);

@@ -208,6 +208,114 @@ describe('two backend processes + external mock provider on isolated PostgreSQL'
     });
   });
 
+  it.each([
+    ['DUPLICATE_MATCHED', 'MATCHED', 1],
+    ['DUPLICATE_MISMATCH', 'MISMATCH', 1],
+    ['HTTP_503_WITHOUT_INSERT', 'NOT_FOUND', 0],
+    ['HTTP_503_AFTER_INSERT', 'MATCHED', 1],
+  ] as const)('uses evidence rather than the insert response for %s', async (script, observation, eventCount) => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let first: Backend | undefined; let restarted: Backend | undefined;
+      try {
+        const t = await d.makeTenant();
+        await mock(base, '/__mock__/next-create', { profileRef: 'mock', outcome: script });
+        await mock(base, '/__mock__/inspect-unavailable', { profileRef: 'mock', unavailable: true });
+        first = await startBackend(d, base);
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: t.tenantId, callId: t.callId,
+          serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+        expect((await book(first, t, slot)).body).toMatchObject({ status: 'PENDING_VERIFICATION' });
+        expect(await state(base)).toMatchObject({ createAttempts: 1, createdEventCount: eventCount });
+        const gate = await d.bookingGate(t.tenantId);
+        expect(gate).toMatchObject({ state: 'RECOVERY_REQUIRED' });
+        expect(await d.operation(gate.operation_id)).toMatchObject({ status: 'UNCERTAIN', dispatch_attempt: 1 });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBeNull();
+        await first.stop();
+
+        restarted = await startBackend(d, base);
+        expect((await book(restarted, t, slot)).body).toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'UNCERTAIN' });
+        await mock(base, '/__mock__/inspect-unavailable', { profileRef: 'mock', unavailable: false });
+        const identity = { owner_version: gate.owner_version, operation_id: gate.operation_id };
+        const checked = await adminPost(restarted, t.tenantId, '/recovery/check', identity);
+        const eligible = observation === 'MATCHED' ? 'CONFIRMED_CREATED' : null;
+        expect(checked).toMatchObject({ status: 200, body: { status: 'CHECKED',
+          gate: { state: 'RECOVERY_REQUIRED' }, check: { observation, eligible_outcome: eligible } } });
+        const { check_id } = checked.body.check as { check_id: string };
+        const resolve = (outcome: string) => adminPost(restarted!, t.tenantId, '/recovery/resolve',
+          { ...identity, check_id, outcome });
+
+        expect(await resolve('CONFIRMED_NOT_CREATED')).toMatchObject({ status: 409,
+          body: { code: 'RECOVERY_EVIDENCE_REQUIRED' } });
+        const resolved = await resolve('CONFIRMED_CREATED');
+        if (eligible === null) {
+          expect(resolved).toMatchObject({ status: 409, body: { code: 'RECOVERY_EVIDENCE_REQUIRED' } });
+          expect(await d.bookingGate(t.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED' });
+          expect((await d.audit(t.tenantId))?.payload.outcome).toBeNull();
+        } else {
+          expect(resolved).toMatchObject({ status: 200, body: { status: 'RESOLVED', gate: { state: 'IDLE' } } });
+          expect(await resolve('CONFIRMED_CREATED')).toMatchObject({ status: 409,
+            body: { code: 'RECOVERY_VERSION_CONFLICT' } });
+          expect((await d.audit(t.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+        }
+        expect(await state(base)).toMatchObject({ createAttempts: 1, createdEventCount: eventCount });
+        expect(await mock(base, '/__mock__/sms-state')).toMatchObject({ attempts: 0 });
+        first.assertSafeLogs(); restarted.assertSafeLogs();
+      } finally {
+        await first?.stop(); await restarted?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
+  it.each(['active', 'crashed'] as const)('keeps recovery required during an insert with an %s original backend', async (owner) => {
+    await withOperationFixture(async (d) => {
+      const { server, base } = await startProvider();
+      let first: Backend | undefined; let second: Backend | undefined;
+      try {
+        const t = await d.makeTenant();
+        await mock(base, '/__mock__/next-create', { profileRef: 'mock', outcome: 'HOLD_BEFORE_INSERT' });
+        first = await startBackend(d, base);
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: t.tenantId, callId: t.callId,
+          serviceId: t.serviceId, startAt: t.startAt, endAt: t.endAt, configVersion: t.configVersion }, new Date());
+        const pending = book(first, t, slot).catch(() => null);
+        await waitFor(async () => (await state(base)).holding, 'HOLD');
+        if (owner === 'crashed') {
+          await first.stop('SIGKILL');
+          expect(await pending).toBeNull();
+        }
+        await d.client.query(`UPDATE booking_gates SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1`,
+          [t.tenantId]);
+        second = await startBackend(d, base);
+        const original = await d.bookingGate(t.tenantId);
+        expect(original).toMatchObject({ state: 'RECOVERY_REQUIRED' });
+        const checked = await adminPost(second, t.tenantId, '/recovery/check',
+          { owner_version: original.owner_version, operation_id: original.operation_id });
+        expect(checked).toMatchObject({ status: 200, body: { status: 'CHECKED',
+          gate: { state: 'RECOVERY_REQUIRED' }, check: { observation: 'NOT_FOUND', eligible_outcome: null } } });
+        expect((await book(second, t, slot)).body).toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'UNCERTAIN' });
+        expect(await state(base)).toMatchObject({ createAttempts: 1, createdEventCount: 0 });
+
+        await mock(base, '/__mock__/release-create');
+        if (owner === 'active') expect((await pending)?.body).toMatchObject({ status: 'PENDING_VERIFICATION' });
+        await waitFor(async () => (await state(base)).createdEventCount === 1, 'INSERT_FINISHED');
+        const gate = await d.bookingGate(t.tenantId);
+        expect(gate).toMatchObject({ state: 'RECOVERY_REQUIRED', operation_id: original.operation_id });
+        const identity = { owner_version: gate.owner_version, operation_id: gate.operation_id };
+        const proof = await adminPost(second, t.tenantId, '/recovery/check', identity);
+        expect(proof.body.check).toMatchObject({ observation: 'MATCHED', eligible_outcome: 'CONFIRMED_CREATED' });
+        expect(await adminPost(second, t.tenantId, '/recovery/resolve', { ...identity,
+          check_id: (proof.body.check as { check_id: string }).check_id, outcome: 'CONFIRMED_CREATED' }))
+          .toMatchObject({ status: 200, body: { status: 'RESOLVED', gate: { state: 'IDLE' } } });
+        expect(await state(base)).toMatchObject({ createAttempts: 1, createdEventCount: 1 });
+        expect((await d.audit(t.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+      } finally {
+        await mock(base, '/__mock__/release-create').catch(() => {});
+        await first?.stop(); await second?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
   it.each(['RELAY', 'CALENDAR'] as const)('does not resend an in-flight %s SMS after a crash', async (mode) => {
     await withOperationFixture(async (d) => {
       const { server, base } = await startProvider();

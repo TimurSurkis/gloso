@@ -5,7 +5,7 @@ import { newToken } from '../helpers/config.js';
 describe('runtime configuration', () => {
   const valid = () => ({ NODE_ENV: 'test', PROVIDER_MODE: 'mock', ADMIN_API_TOKEN: newToken() });
 
-  it('requires explicit mock mode, keeps secrets out of errors and binds loopback', () => {
+  it('keeps mock mode explicit and binds loopback', () => {
     const config = readConfig(valid());
     expect(config.host).toBe('127.0.0.1');
     expect(config.port).toBe(3000);
@@ -61,6 +61,20 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...env, MOCK_CALL_EVENTS_TOKEN: config.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, ADMIN_API_PREVIOUS_TOKEN: secret })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, TOOLS_MOCK_TOKEN: secret })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+  });
+
+  it('requires explicit, isolated Twilio configuration for the local live route', () => {
+    const env = { ...valid(), PROVIDER_MODE: 'twilio', TWILIO_PUBLIC_ORIGIN: 'https://voice.example',
+      TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`, TWILIO_AUTH_TOKEN: '2'.repeat(32),
+      TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
+      ELEVENLABS_SIP_USERNAME: 'agent', ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() };
+    expect(readConfig(env).twilioVoice?.TWILIO_PUBLIC_ORIGIN).toBe(env.TWILIO_PUBLIC_ORIGIN);
+    for (const changes of [{ MOCK_PROVIDER_URL: 'http://127.0.0.1:8080' }, { TOOLS_MOCK_TOKEN: newToken() },
+      { LOCAL_ADMIN_API: 'enabled' }, { ELEVENLABS_TOOLS_TOKEN: env.ADMIN_API_TOKEN },
+      { TWILIO_PUBLIC_ORIGIN: 'https://voice.example/path' }, { TWILIO_TEST_CALLER_NUMBER: undefined }]) {
+      expect(() => readConfig({ ...env, ...changes })).toThrow('CONFIGURATION_INVALID');
+    }
     expect(() => readConfig({ ...env, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
   });
 

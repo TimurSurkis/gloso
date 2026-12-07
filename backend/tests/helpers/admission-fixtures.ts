@@ -11,8 +11,13 @@ import * as schema from '../../src/infrastructure/database/schema.js';
 import { withTemporaryPostgres } from './temporary-postgres.js';
 import type { TemporaryDatabase } from './temporary-postgres.js';
 import { keyringConfig } from './keyring.js';
+import type { Pool } from 'pg';
 
 const ready: LocalAdmissionReadiness = { checkAdmission: async () => ({ status: 'READY' }) };
+
+export function fixtureAdmit(pool: Pool, repository: PgCallAdmissionRepository, readiness = ready) {
+  return new AdmitCall(new PgTenantStatusRepository(pool), repository, readiness, new PolishHolidayCalendar());
+}
 
 export interface AdmissionTenantOptions {
   mode?: 'CALENDAR' | 'RELAY';
@@ -35,7 +40,7 @@ async function admissionFixture(fixture: TemporaryDatabase) {
   const pool = fixture.createPool();
   const config = keyringConfig(); const keys = KeyringSnapshot.parse(JSON.stringify(config));
   const repository = new PgCallAdmissionRepository(pool, keys);
-  const admit = new AdmitCall(new PgTenantStatusRepository(pool), repository, ready, new PolishHolidayCalendar());
+  const admit = fixtureAdmit(pool, repository);
   const db = drizzle(client, { logger: false });
   const now = (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0]!.now;
   let seq = 0;
@@ -97,7 +102,7 @@ async function admissionFixture(fixture: TemporaryDatabase) {
       return new PgCallAdmissionRepository(pool, next);
     },
     withAdmit(nextRepository: PgCallAdmissionRepository, readiness: LocalAdmissionReadiness = ready) {
-      return new AdmitCall(new PgTenantStatusRepository(pool), nextRepository, readiness, new PolishHolidayCalendar());
+      return fixtureAdmit(pool, nextRepository, readiness);
     },
   };
 }

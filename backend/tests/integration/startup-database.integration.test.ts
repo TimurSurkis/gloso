@@ -33,7 +33,7 @@ describe('real database-side startup checks, without auto-migration or audit dec
       expect(startup.isReady()).toBe(false); // Database checks cannot stand in for keys.
       expect((await client.query('SELECT count(*)::int AS n FROM audit_logs')).rows).toEqual([{ n: 0 }]);
       expect((await client.query('SELECT count(*)::int AS n FROM tenants')).rows).toEqual([{ n: 0 }]);
-      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: 1 }]);
+      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: 2 }]);
       await verifyDatabaseSchema(client);
     });
   });

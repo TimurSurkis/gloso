@@ -34,8 +34,10 @@ export interface TrustedAdmission {
 }
 
 export interface VerifiedAdmissionSource {
-  readonly binding: CallLifecycleBinding;
+  readonly binding: Omit<CallLifecycleBinding, 'aiRef'> & { readonly aiRef: string | null };
   readonly occurredAt: Date;
+  /** Configured destination used to resolve the tenant; rechecked under its lock. */
+  readonly expectedVoiceNumber?: string;
 }
 
 export function assertFreshAdmission(occurredAt: Date, now: Date): void {
@@ -45,7 +47,7 @@ export function assertFreshAdmission(occurredAt: Date, now: Date): void {
 
 export type AdmissionResult =
   | { readonly status: 'ADMITTED'; readonly callId: string; readonly startOwnerToken: string;
-      readonly expiresAt: Date; readonly aiDeadlineAt: Date }
+      readonly expiresAt: Date; readonly aiDeadlineAt: Date; readonly maxAiSeconds: number }
   | { readonly status: 'ADMISSION_REPLAY'; readonly callId: string;
       readonly aiState: AdmissionAiState; readonly expiresAt: Date }
   | { readonly status: 'REJECTED'; readonly reason: AdmissionRejectionReason; readonly callId: string | null }

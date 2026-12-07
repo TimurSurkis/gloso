@@ -54,10 +54,14 @@ import { scanPilotAlerts } from './infrastructure/database/pilot-alerts.js';
 import { PgCallLifecycleRepository } from './infrastructure/database/call-lifecycle-repository.js';
 import { ApplyAiFacts } from './modules/calls/application/apply-ai-facts.js';
 import { ReconcileCallLifecycle } from './modules/calls/application/reconcile-call-lifecycle.js';
+import { RecoverUnboundVoice } from './modules/calls/application/recover-unbound-voice.js';
 import { HttpMockCallLifecyclePort } from './infrastructure/mock-call-lifecycle-port.js';
 import { PgCallAdmissionRepository } from './infrastructure/database/call-admission-repository.js';
 import { AdmitCall } from './modules/calls/application/admit-call.js';
 import type { MockCallEventsDependencies } from './http/mock-call-event-routes.js';
+import { TwilioVoiceApi, twilioVoiceProfile } from './infrastructure/twilio-voice-api.js';
+import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-repository.js';
+import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -66,6 +70,8 @@ try {
   const databaseConfig = readLocalDatabaseConfig(process.env);
   const keys = readLocalKeyring(process.env, config.adminTokens);
   if (keys !== undefined && databaseConfig === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
+  if (config.twilioVoice !== undefined && (keys === undefined || databaseConfig === undefined))
+    throw new ConfigurationError('CONFIGURATION_INVALID');
   const fixtures = readLocalAdminFixtures(process.env, config, keys !== undefined && databaseConfig !== undefined);
   if (config.mockCallEventsToken !== undefined && fixtures === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
   // Dedicated process only: pg otherwise consults PG* for omitted/falsy fields.
@@ -73,17 +79,39 @@ try {
     for (const key of Object.keys(process.env)) if (key.startsWith('PG')) delete process.env[key];
   }
   const database = databaseConfig === undefined ? undefined : new Client(databaseConfig);
-  const adminPool = fixtures === undefined || databaseConfig === undefined ? undefined
-    : new Pool({ ...databaseConfig, max: 4, application_name: 'gloso_local_admin' });
+  const adminPool = databaseConfig === undefined || (fixtures === undefined && config.twilioVoice === undefined) ? undefined
+    : new Pool({ ...databaseConfig, max: 4, application_name: fixtures === undefined ? 'gloso_twilio_voice' : 'gloso_local_admin' });
+  const voiceBudgetPool = databaseConfig !== undefined && config.twilioVoice !== undefined
+    ? new Pool({ ...databaseConfig, max: 2, application_name: 'gloso_voice_budget' }) : undefined;
   // The composition deliberately shares one pool across long-lived repositories.
   adminPool?.setMaxListeners(16);
   const startup = new StartupCoordinator();
   let admin: AdminActions | undefined;
   let tools: ToolsDependencies | undefined;
   let mockCallEvents: MockCallEventsDependencies | undefined;
+  let twilioVoice: TwilioVoiceDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
   let alertLoop: BackgroundScanLoop | undefined;
   let callRecoveryLoop: BackgroundScanLoop | undefined;
+  if (config.twilioVoice !== undefined && keys !== undefined && adminPool !== undefined && voiceBudgetPool !== undefined) {
+    const voice = config.twilioVoice;
+    const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN);
+    const repository = new PgTwilioVoiceRepository(adminPool, keys);
+    const lifecycle = new PgCallLifecycleRepository(adminPool, new AesGcmAuditCodec(keys), twilioVoiceProfile);
+    const apply = new ApplyAiFacts(lifecycle);
+    const budget = new AuditBudgetStore(voiceBudgetPool);
+    const reserve = () => budget.reserve(keys.writerId('audit'), 3);
+    const admit = new AdmitCall(new PgTenantStatusRepository(adminPool), new PgCallAdmissionRepository(adminPool, keys), {
+      checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
+    }, new PolishHolidayCalendar());
+    twilioVoice = { config: voice, api, repository, admit, apply, reserve };
+    const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
+    const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);
+    callRecoveryLoop = new BackgroundScanLoop(async () => {
+      await unboundRecovery.runOnce();
+      await callRecovery.runOnce();
+    }, () => log('CALL_RECONCILIATION_FAILED'));
+  }
   if (adminPool !== undefined && fixtures !== undefined && keys !== undefined) {
     const verifier = new LocalFixtureAssignmentVerifier(config, fixtures);
     const create = new CreateTenant(new PgTenantCreationRepository(adminPool), verifier, fixtures.profiles);
@@ -160,6 +188,7 @@ try {
     ...(admin === undefined ? {} : { admin }),
     ...(tools === undefined ? {} : { tools }),
     ...(mockCallEvents === undefined ? {} : { mockCallEvents }),
+    ...(twilioVoice === undefined ? {} : { twilioVoice }),
   }));
   // DB/key preparation is real and opt-in; missing keys leave readiness false.
   // Ordinary DATABASE_URL is never read. Migrations are never run at startup.
@@ -178,7 +207,7 @@ try {
       server.closeAllConnections();
     }, 5_000);
     deadline.unref();
-    const closingDatabase = Promise.allSettled([database?.end(), adminPool?.end()]).then((results) => {
+    const closingDatabase = Promise.allSettled([database?.end(), adminPool?.end(), voiceBudgetPool?.end()]).then((results) => {
       if (results.some((result) => result.status === 'rejected')) { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; }
     });
     server.close(() => {
@@ -196,6 +225,7 @@ try {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   adminPool?.on('error', () => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; stop(); });
+  voiceBudgetPool?.on('error', () => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; stop(); });
   if (database !== undefined) {
     database.on('error', () => { log('DATABASE_UNAVAILABLE'); process.exitCode = 1; stop(); });
     const checks = databaseStartupChecks(database);

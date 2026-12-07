@@ -10,12 +10,14 @@ import { promisify } from 'node:util';
 import { Client, Pool } from 'pg';
 
 const execute = promisify(execFile);
+export const temporaryPostgresPort = 55487; // Private Unix socket directory; never listens on TCP.
 
 export interface TemporaryDatabase {
   readonly databaseName: string;
   readonly socketDirectory: string;
   connect(): Promise<Client>;
   createPool(): Pool;
+  stop(): Promise<void>;
 }
 
 /** Always creates its own cluster/database. No connection URL can be supplied. */
@@ -26,7 +28,7 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
   const data = join(directory, 'data');
   const socketDirectory = join(directory, 'socket');
   const databaseName = `gloso_test_${randomUUID().replaceAll('-', '')}`;
-  const port = 55487; // Private Unix socket directory; never listens on TCP.
+  const port = temporaryPostgresPort;
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '',
     LANG: 'C.UTF-8',
@@ -35,6 +37,18 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
   const clients: Client[] = [];
   const pools: Pool[] = [];
   let server: ChildProcess | undefined;
+  let stopping: Promise<void> | undefined;
+  function stopServer(signal: 'SIGTERM' | 'SIGINT') {
+    if (stopping) return stopping;
+    const process = server;
+    if (!process || process.exitCode !== null || process.signalCode !== null || process.pid === undefined) return Promise.resolve();
+    const exited = once(process, 'exit');
+    process.kill(signal);
+    const force = setTimeout(() => { process.kill('SIGKILL'); }, 5_000);
+    force.unref();
+    stopping = exited.then(() => undefined).finally(() => clearTimeout(force));
+    return stopping;
+  }
   try {
     await mkdir(socketDirectory, { mode: 0o700 });
     await execute(join(bin, 'initdb'), ['-D', data, '-U', 'gloso_test', '--auth-local=trust', '--auth-host=reject', '--no-locale', '--encoding=UTF8'], { env });
@@ -69,6 +83,7 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
     return await run({
       databaseName,
       socketDirectory,
+      stop: () => stopServer('SIGINT'),
       createPool() {
         const pool = new Pool({ ...config(databaseName), max: 4 });
         pools.push(pool);
@@ -84,13 +99,7 @@ export async function withTemporaryPostgres<T>(run: (database: TemporaryDatabase
   } finally {
     await Promise.allSettled(pools.map((pool) => pool.end()));
     await Promise.allSettled(clients.map((client) => client.end()));
-    if (server !== undefined && server.exitCode === null && server.signalCode === null && server.pid !== undefined) {
-      const exited = once(server, 'exit');
-      server.kill('SIGTERM');
-      const force = setTimeout(() => { server?.kill('SIGKILL'); }, 5_000);
-      force.unref();
-      try { await exited; } finally { clearTimeout(force); }
-    }
+    await stopServer('SIGTERM');
     // Only the exact cluster directory allocated above, never an input DB/path.
     await rm(directory, { recursive: true, force: true });
   }

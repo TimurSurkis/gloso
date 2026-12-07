@@ -37,7 +37,7 @@ const sameState = (a: CallState, b: CallState) => a.aiState === b.aiState && a.p
 export class PgCallLifecycleRepository implements CallFactsRepository, CallLifecycleCandidates {
   private readonly audits: PgAuditRepository;
   #available = true;
-  constructor(private readonly pool: Pool, codec: AuditCodec) {
+  constructor(private readonly pool: Pool, codec: AuditCodec, private readonly immediateProfile?: string) {
     this.audits = new PgAuditRepository(codec);
     pool.on('error', () => { this.#available = false; });
   }
@@ -55,14 +55,15 @@ export class PgCallLifecycleRepository implements CallFactsRepository, CallLifec
       `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
       SELECT s.tenant_id AS "tenantId",s.call_id AS "callId",s.provider_profile_ref AS "profileRef",
         s.provider_call_ref AS "callRef",s.provider_ai_ref AS "aiRef",s.expires_at AS "expiresAt",
-        s.ai_state IN ('ADMITTED','ACTIVE') AS "needsEndConfirmation"
+        (s.ai_state IN ('ADMITTED','ACTIVE') AND s.ai_deadline_at<=i.now) AS "needsEndConfirmation"
       FROM public.call_sessions s JOIN public.tenant_config c USING (tenant_id) CROSS JOIN instant i
       WHERE s.expires_at>i.now AND (c.lifecycle='CONFIGURED' OR c.erase_after>i.now)
-        AND s.provider_call_ref IS NOT NULL AND s.provider_ai_ref IS NOT NULL
+         AND s.provider_call_ref IS NOT NULL AND s.provider_ai_ref IS NOT NULL
+         AND ($3::text IS NULL OR s.provider_profile_ref=$3)
         AND (s.ai_state='END_UNCONFIRMED' OR (s.ai_state='ENDED' AND s.usage_state='PENDING')
-          OR (s.ai_state IN ('ADMITTED','ACTIVE') AND s.ai_deadline_at<=i.now))
+           OR (s.ai_state IN ('ADMITTED','ACTIVE') AND (s.ai_deadline_at<=i.now OR $3::text IS NOT NULL)))
         AND ($1::uuid IS NULL OR s.call_id>$1::uuid)
-      ORDER BY s.call_id LIMIT $2`, [after, limit]);
+       ORDER BY s.call_id LIMIT $2`, [after, limit, this.immediateProfile ?? null]);
     return rows.map(({ profileRef, callRef, aiRef, ...candidate }) =>
       ({ ...candidate, binding: { profileRef, callRef, aiRef } }));
   }

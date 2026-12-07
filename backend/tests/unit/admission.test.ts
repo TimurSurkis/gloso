@@ -31,7 +31,7 @@ const ready: LocalAdmissionReadiness = { checkAdmission: async () => ({ status: 
 const calendar: HolidayCalendar = { holiday: () => ({ status: 'KNOWN', isHoliday: false, datasetVersion: 'test' }) };
 
 function repository(result: AdmissionResult | Error = { status: 'ADMITTED', callId: randomUUID(),
-  startOwnerToken: randomUUID(), expiresAt: NOW, aiDeadlineAt: NOW }): CallAdmissionRepository & { admit: ReturnType<typeof vi.fn> } {
+  startOwnerToken: randomUUID(), expiresAt: NOW, aiDeadlineAt: NOW, maxAiSeconds: 180 }): CallAdmissionRepository & { admit: ReturnType<typeof vi.fn> } {
   return { admit: vi.fn(async () => { if (result instanceof Error) throw result; return result; }) } as never;
 }
 
@@ -93,7 +93,7 @@ describe('AdmitCall trusted identity and dependency boundaries', () => {
 
   it('passes the validated trusted identity to the repository and returns its decision', async () => {
     const result: AdmissionResult = { status: 'ADMITTED', callId: randomUUID(), startOwnerToken: randomUUID(),
-      expiresAt: NOW, aiDeadlineAt: NOW };
+      expiresAt: NOW, aiDeadlineAt: NOW, maxAiSeconds: 180 };
     const admission = repository(result);
     const useCase = new AdmitCall(status(snapshot()), admission, ready, calendar);
     await expect(useCase.execute(identity)).resolves.toEqual(result);

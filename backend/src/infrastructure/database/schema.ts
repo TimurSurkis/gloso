@@ -164,6 +164,7 @@ export const callSessions = pgTable('call_sessions', {
   expiresAt: instant('expires_at').notNull(),
   aiDeadlineAt: instant('ai_deadline_at'),
   startOwnerToken: uuid('start_owner_token'),
+  voiceFinishRequested: boolean('voice_finish_requested').notNull().default(false),
   version: version('version'),
   auditState: text('audit_state').notNull().default('NONE'),
   lifecycleAlertRecorded: boolean('lifecycle_alert_recorded').notNull().default(false),
@@ -196,6 +197,10 @@ export const callSessions = pgTable('call_sessions', {
   unique('call_tenant_identity').on(t.tenantId, t.callId),
   unique('call_expiry_identity').on(t.tenantId, t.callId, t.expiresAt),
   unique('call_admission_identity').on(t.providerProfileRef, t.admissionKey),
+  uniqueIndex('call_twilio_parent').on(t.providerCallRef)
+    .where(sql`${t.providerProfileRef} = 'twilio-ie1' AND ${t.providerCallRef} IS NOT NULL`),
+  uniqueIndex('call_twilio_child').on(t.providerAiRef)
+    .where(sql`${t.providerProfileRef} = 'twilio-ie1' AND ${t.providerAiRef} IS NOT NULL`),
   foreignKey({ name: 'call_audit_fk', columns: [t.tenantId, t.auditId], foreignColumns: [auditLogs.tenantId, auditLogs.auditId] }).onDelete('restrict'),
   foreignKey({ name: 'call_primary_operation_fk', columns: [t.tenantId, t.callId, t.primaryOperationId, t.primaryOperationKind], foreignColumns: [operations.tenantId, operations.callId, operations.operationId, operations.kind] }).onDelete('restrict'),
   uniqueIndex('one_unfinished_ai_per_tenant').on(t.tenantId).where(sql`${t.aiState} IN ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED')`),

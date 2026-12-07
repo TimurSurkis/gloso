@@ -10,6 +10,8 @@ import { toolsRoutes } from './tools-routes.js';
 import type { ToolsDependencies } from './tools-routes.js';
 import { mockCallEventRoutes } from './mock-call-event-routes.js';
 import type { MockCallEventsDependencies } from './mock-call-event-routes.js';
+import { twilioVoiceRoutes } from './twilio-voice-routes.js';
+import type { TwilioVoiceDependencies } from './twilio-voice-routes.js';
 
 export interface AppDependencies {
   readonly config: RuntimeConfig;
@@ -18,6 +20,7 @@ export interface AppDependencies {
   readonly admin?: AdminActions;
   readonly tools?: ToolsDependencies;
   readonly mockCallEvents?: MockCallEventsDependencies;
+  readonly twilioVoice?: TwilioVoiceDependencies;
 }
 
 export function createApp(dependencies: AppDependencies): express.Express {
@@ -80,9 +83,12 @@ export function createApp(dependencies: AppDependencies): express.Express {
 
   if (dependencies.admin !== undefined) app.use('/admin', adminRoutes(dependencies.admin, dependencies.isReady, dependencies.reportInternalError));
   if (dependencies.tools !== undefined) app.use(toolsRoutes(dependencies.tools));
-  if (dependencies.mockCallEvents !== undefined && dependencies.config.mockCallEventsToken !== undefined) {
+  if (dependencies.config.providerMode === 'mock' && dependencies.mockCallEvents !== undefined && dependencies.config.mockCallEventsToken !== undefined) {
     app.use('/internal/test/calls', mockCallEventRoutes(dependencies.config.mockCallEventsToken, dependencies.mockCallEvents,
       dependencies.isReady, dependencies.reportInternalError));
+  }
+  if (dependencies.config.providerMode === 'twilio' && dependencies.twilioVoice !== undefined) {
+    app.use(twilioVoiceRoutes(dependencies.twilioVoice, dependencies.isReady));
   }
 
   // No generic parser: only an authenticated, implemented route reads a body.

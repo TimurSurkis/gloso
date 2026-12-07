@@ -57,7 +57,7 @@ export class KeyringSnapshot {
 
 export function readLocalKeyring(env: NodeJS.ProcessEnv, adminTokens: readonly string[]): KeyringSnapshot | undefined {
   if (env.LOCAL_KEYRING_JSON === undefined) return undefined;
-  if (!['development', 'test'].includes(env.NODE_ENV ?? 'development') || env.PROVIDER_MODE !== 'mock') {
+  if (!['development', 'test'].includes(env.NODE_ENV ?? 'development') || !['mock', 'twilio'].includes(env.PROVIDER_MODE ?? '')) {
     throw new AuditError('KEY_CONFIGURATION_INVALID');
   }
   return KeyringSnapshot.parse(env.LOCAL_KEYRING_JSON, adminTokens);

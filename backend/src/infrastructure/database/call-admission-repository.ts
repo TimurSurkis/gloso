@@ -5,7 +5,6 @@ import type { KeyringSnapshot } from '../keyring.js';
 import type { CallAdmissionRepository } from '../../modules/calls/application/admit-call.js';
 import { AdmissionError, assertFreshAdmission } from '../../modules/calls/domain/admission.js';
 import type { AdmissionAiState, AdmissionResult, TrustedAdmission } from '../../modules/calls/domain/admission.js';
-import type { CallLifecycleBinding } from '../../modules/calls/domain/lifecycle.js';
 import { computeAdmissionBlockers, configurationCompleteFor } from '../../modules/access/application/tenant-status.js';
 import { TenantAdminError } from '../../modules/tenants/domain/tenant.js';
 import { readTenantStatusSnapshot } from './tenant-status-repository.js';
@@ -69,10 +68,12 @@ export class PgCallAdmissionRepository implements CallAdmissionRepository {
         await lockTenantRows(tx, trusted.tenantId);
         const { now, cutoff } = await databaseTime(tx);
         if (source !== undefined) assertFreshAdmission(source.occurredAt, now);
-        const live = await tx.execute<{ lifecycle: string; voiceProfile: string | null }>(sql`SELECT lifecycle,voice_profile_ref AS "voiceProfile" FROM public.tenant_config
+        const live = await tx.execute<{ lifecycle: string; voiceProfile: string | null; voiceNumber: string | null }>(
+          sql`SELECT lifecycle,voice_profile_ref AS "voiceProfile", voice_phone AS "voiceNumber" FROM public.tenant_config
           WHERE tenant_id=${trusted.tenantId} AND (lifecycle='CONFIGURED' OR erase_after>${cutoff}::timestamptz)`);
         if (live.rowCount !== 1) return { status: 'REJECTED', reason: 'TENANT_UNAVAILABLE', callId: null };
-        if (source !== undefined && live.rows[0]!.voiceProfile !== source.binding.profileRef)
+        if (source !== undefined && (live.rows[0]!.voiceProfile !== source.binding.profileRef
+          || (source.expectedVoiceNumber !== undefined && live.rows[0]!.voiceNumber !== source.expectedVoiceNumber)))
           return { status: 'REJECTED', reason: 'TENANT_UNAVAILABLE', callId: null };
         if (live.rows[0]!.lifecycle === 'OFFBOARDING') return { status: 'REJECTED', reason: 'TENANT_OFFBOARDING', callId: null };
 
@@ -110,7 +111,7 @@ export class PgCallAdmissionRepository implements CallAdmissionRepository {
         const gate = await tx.execute(sql`UPDATE public.call_gates SET state='BUSY',call_id=${callId},lease_until=NULL,
           owner_version=owner_version+1 WHERE tenant_id=${trusted.tenantId} AND state='IDLE'`);
         if (gate.rowCount !== 1) throw new AdmissionError('ADMISSION_FAILED');
-        return { status: 'ADMITTED', callId, startOwnerToken, expiresAt, aiDeadlineAt };
+        return { status: 'ADMITTED', callId, startOwnerToken, expiresAt, aiDeadlineAt, maxAiSeconds: snapshot.maxAiSeconds };
       });
     } catch (error: unknown) {
       if (error instanceof AdmissionError) throw error;
@@ -176,7 +177,7 @@ async function insertRejected(tx: TenantTransaction, trusted: TrustedAdmission, 
 
 async function insertAdmitted(tx: TenantTransaction, trusted: TrustedAdmission, writer: AdmissionDigest,
   callId: string, startOwnerToken: string, firstSeen: Date, expiresAt: Date, aiDeadlineAt: Date,
-  binding: CallLifecycleBinding | undefined): Promise<void> {
+  binding: NonNullable<TrustedAdmission['source']>['binding'] | undefined): Promise<void> {
   await tx.execute(sql`INSERT INTO public.call_sessions
     (call_id,tenant_id,provider_profile_ref,admission_key,idempotency_key_id,provider_call_ref,provider_ai_ref,ai_state,ai_presence,usage_state,
      charged_minutes,handling_state,first_seen_at,expires_at,ai_deadline_at,start_owner_token,version)

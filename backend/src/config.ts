@@ -7,7 +7,7 @@ const telegramBotToken = z.string().max(256).regex(/^[0-9]+:[A-Za-z0-9_-]+$/);
 const telegramChatId = z.string().regex(/^-?[0-9]{1,20}$/);
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PROVIDER_MODE: z.literal('mock'),
+  PROVIDER_MODE: z.enum(['mock', 'twilio']),
   HTTP_HOST: z.literal('127.0.0.1').default('127.0.0.1'),
   HTTP_PORT: z.string().regex(/^(0|[1-9][0-9]{0,4})$/).default('3000')
     .transform(Number).pipe(z.number().int().min(0).max(65_535)),
@@ -22,6 +22,24 @@ const environmentSchema = z.object({
   TELEGRAM_API_URL: mockProviderUrl.optional(),
 });
 
+const phone = z.string().regex(/^\+[1-9]\d{1,14}$/);
+const twilioSchema = z.object({
+  TWILIO_PUBLIC_ORIGIN: z.string().max(512).refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value && url.port === '';
+  }),
+  TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-f]{32}$/i),
+  TWILIO_AUTH_TOKEN: z.string().regex(/^[0-9a-f]{32}$/i),
+  TWILIO_VOICE_NUMBER: phone,
+  TWILIO_TEST_CALLER_NUMBER: phone,
+  TWILIO_SECOND_TEST_CALLER_NUMBER: phone.optional(),
+  ELEVENLABS_SIP_USERNAME: z.string().regex(/^[a-z0-9_.-]{1,64}$/i),
+  ELEVENLABS_SIP_PASSWORD: z.string().min(1).max(256).refine((value) => !/[\u0000-\u001f\ufffe\uffff]/u.test(value)),
+  ELEVENLABS_TOOLS_TOKEN: token,
+});
+export type TwilioVoiceConfig = z.infer<typeof twilioSchema>;
+
 export class ConfigurationError extends Error {
   constructor(readonly code: 'CONFIGURATION_INVALID' | 'PRODUCTION_NOT_SUPPORTED') {
     super(code);
@@ -31,13 +49,14 @@ export class ConfigurationError extends Error {
 
 export interface RuntimeConfig {
   readonly environment: 'development' | 'test' | 'production';
-  readonly providerMode: 'mock';
+  readonly providerMode: 'mock' | 'twilio';
   readonly host: '127.0.0.1';
   readonly port: number;
   readonly adminTokens: readonly string[];
   /** Local external mock control plane; absent means a fail-closed Calendar. */
   readonly mockProviderUrl?: string;
   readonly mockCallEventsToken?: string;
+  readonly twilioVoice?: Readonly<TwilioVoiceConfig>;
   /** Local R-06 Telegram delivery target; absent disables the alert worker. */
   readonly telegram?: {
     readonly apiUrl: string;
@@ -48,7 +67,7 @@ export interface RuntimeConfig {
 
 export function assertLocalRuntime(environment: string, providerMode: string): void {
   if (environment === 'production') throw new ConfigurationError('PRODUCTION_NOT_SUPPORTED');
-  if (!['development', 'test'].includes(environment) || providerMode !== 'mock') {
+  if (!['development', 'test'].includes(environment) || !['mock', 'twilio'].includes(providerMode)) {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }
 }
@@ -65,6 +84,17 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   }
   const adminTokens = [value.ADMIN_API_TOKEN];
   if (value.ADMIN_API_PREVIOUS_TOKEN !== undefined) adminTokens.push(value.ADMIN_API_PREVIOUS_TOKEN);
+  let twilioVoice: RuntimeConfig['twilioVoice'];
+  if (value.PROVIDER_MODE === 'twilio') {
+    const live = twilioSchema.safeParse(env);
+    if (!live.success || adminTokens.includes(live.data.ELEVENLABS_TOOLS_TOKEN)
+      || value.MOCK_PROVIDER_URL !== undefined || value.MOCK_CALL_EVENTS_TOKEN !== undefined
+      || env.TOOLS_MOCK_TOKEN !== undefined || env.LOCAL_ADMIN_API !== undefined || env.LOCAL_ADMIN_FIXTURES_JSON !== undefined
+      || value.TELEGRAM_BOT_TOKEN !== undefined || value.TELEGRAM_CHAT_ID !== undefined || value.TELEGRAM_API_URL !== undefined) {
+      throw new ConfigurationError('CONFIGURATION_INVALID');
+    }
+    twilioVoice = Object.freeze(live.data);
+  }
   const mockCallEventsToken = value.MOCK_CALL_EVENTS_TOKEN;
   if (mockCallEventsToken !== undefined && (value.MOCK_PROVIDER_URL === undefined
     || adminTokens.includes(mockCallEventsToken) || mockCallEventsToken === env['TOOLS_MOCK_TOKEN'])) {
@@ -87,6 +117,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     adminTokens: Object.freeze(adminTokens),
     ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),
     ...(mockCallEventsToken === undefined ? {} : { mockCallEventsToken }),
+    ...(twilioVoice === undefined ? {} : { twilioVoice }),
     ...(telegram === undefined ? {} : { telegram }),
   });
 }

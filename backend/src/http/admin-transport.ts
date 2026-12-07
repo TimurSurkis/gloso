@@ -81,13 +81,18 @@ export async function readAdminJson(request: IncomingMessage, limit: number): Pr
   const contentType = request.headers['content-type'];
   if (typeof contentType !== 'string' || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i.test(contentType)
     || request.headers['content-encoding'] !== undefined) throw new TransportError(415, 'UNSUPPORTED_MEDIA_TYPE');
+  const bytes = await readBoundedBody(request, limit);
+  try { return strictJson(bytes); } finally { bytes.fill(0); }
+}
+
+export async function readBoundedBody(request: IncomingMessage, limit: number): Promise<Buffer> {
   const contentLength = request.headers['content-length'];
   if (contentLength !== undefined && (!/^(0|[1-9][0-9]*)$/.test(contentLength) || BigInt(contentLength) > BigInt(limit))) {
     throw new TransportError(413, 'PAYLOAD_TOO_LARGE');
   }
   // One bounded allocation, not one retained object per incoming HTTP chunk.
   const storage = Buffer.alloc(limit); let size = 0;
-  const bytes = await new Promise<Buffer>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     let settled = false;
     const finish = (error?: TransportError) => {
       if (settled) return; settled = true;
@@ -104,7 +109,6 @@ export async function readAdminJson(request: IncomingMessage, limit: number): Pr
     const timer = setTimeout(() => finish(new TransportError(503, 'DEPENDENCY_UNAVAILABLE')), 5_000); timer.unref();
     request.on('data', data); request.once('end', end); request.once('error', failed); request.once('aborted', failed);
   });
-  try { return strictJson(bytes); } finally { bytes.fill(0); }
 }
 
 export class AdminRateLimits {

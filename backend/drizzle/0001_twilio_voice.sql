@@ -1,0 +1,3 @@
+ALTER TABLE "call_sessions" ADD COLUMN "voice_finish_requested" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "call_twilio_parent" ON "call_sessions" USING btree ("provider_call_ref") WHERE "call_sessions"."provider_profile_ref" = 'twilio-ie1' AND "call_sessions"."provider_call_ref" IS NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "call_twilio_child" ON "call_sessions" USING btree ("provider_ai_ref") WHERE "call_sessions"."provider_profile_ref" = 'twilio-ie1' AND "call_sessions"."provider_ai_ref" IS NOT NULL;

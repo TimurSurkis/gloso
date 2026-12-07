@@ -24,7 +24,8 @@ export type LocalAdminFixtures = z.infer<typeof fixturesSchema>;
 export function readLocalAdminFixtures(env: NodeJS.ProcessEnv, config: RuntimeConfig, dependenciesReadyToConfigure: boolean): LocalAdminFixtures | undefined {
   assertLocalRuntime(config.environment, config.providerMode);
   if (env.LOCAL_ADMIN_API === undefined && env.LOCAL_ADMIN_FIXTURES_JSON === undefined) return undefined;
-  if (env.LOCAL_ADMIN_API !== 'enabled' || !dependenciesReadyToConfigure) throw new ConfigurationError('CONFIGURATION_INVALID');
+  if (config.providerMode !== 'mock' || env.LOCAL_ADMIN_API !== 'enabled' || !dependenciesReadyToConfigure)
+    throw new ConfigurationError('CONFIGURATION_INVALID');
   try {
     const raw = env.LOCAL_ADMIN_FIXTURES_JSON;
     if (raw !== undefined && Buffer.byteLength(raw) > 16 * 1024) throw new Error();
@@ -40,6 +41,7 @@ export class LocalFixtureAssignmentVerifier implements ResourceAssignmentVerifie
   private readonly resources: ReadonlyMap<string, LocalAdminFixtures['resources'][number]>;
   constructor(config: RuntimeConfig, fixtures: LocalAdminFixtures) {
     assertLocalRuntime(config.environment, config.providerMode);
+    if (config.providerMode !== 'mock') throw new ConfigurationError('CONFIGURATION_INVALID');
     this.resources = new Map(fixtures.resources.map((value) => [`${value.kind}:${value.id}`, { ...value }]));
   }
   async verify(candidate: ResourceCandidate): ReturnType<ResourceAssignmentVerifier['verify']> {

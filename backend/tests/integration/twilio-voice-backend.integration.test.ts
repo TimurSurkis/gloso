@@ -1,0 +1,189 @@
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { expect, it, vi } from 'vitest';
+import { readConfig } from '../../src/config.js';
+import { createApp } from '../../src/http/app.js';
+import { toolsFinishPath, twilioInboundPath, twilioProgressPath } from '../../src/http/twilio-voice-routes.js';
+import { AesGcmAuditCodec } from '../../src/infrastructure/audit-codec.js';
+import { AuditBudgetStore, registerAuditKey } from '../../src/infrastructure/database/audit-budget.js';
+import { PgCallLifecycleRepository } from '../../src/infrastructure/database/call-lifecycle-repository.js';
+import { PgTwilioVoiceRepository } from '../../src/infrastructure/database/twilio-voice-repository.js';
+import { TwilioVoiceApi, twilioVoiceProfile } from '../../src/infrastructure/twilio-voice-api.js';
+import { ApplyAiFacts } from '../../src/modules/calls/application/apply-ai-facts.js';
+import { ReconcileCallLifecycle } from '../../src/modules/calls/application/reconcile-call-lifecycle.js';
+import { RecoverUnboundVoice } from '../../src/modules/calls/application/recover-unbound-voice.js';
+import { withAdmissionFixture } from '../helpers/admission-fixtures.js';
+
+const config = readConfig({
+  NODE_ENV: 'test', PROVIDER_MODE: 'twilio', ADMIN_API_TOKEN: '1'.repeat(64),
+  TWILIO_PUBLIC_ORIGIN: 'https://voice.example', TWILIO_ACCOUNT_SID: `AC${'2'.repeat(32)}`,
+  TWILIO_AUTH_TOKEN: '3'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
+  TWILIO_SECOND_TEST_CALLER_NUMBER: '+15005550003',
+  ELEVENLABS_SIP_USERNAME: 'voice-test', ELEVENLABS_SIP_PASSWORD: 'a&"<', ELEVENLABS_TOOLS_TOKEN: '4'.repeat(64),
+});
+
+it('discovers a unique dialed child after missing all callbacks and keeps an absent child unresolved', async () => {
+  await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
+    const tenantId = await makeTenant();
+    await client.query('UPDATE tenant_config SET voice_profile_ref=$1 WHERE tenant_id=$2', [twilioVoiceProfile, tenantId]);
+    await registerAuditKey(client, keys.writerId('audit'));
+    const occurredAt = new Date();
+    const binding = { profileRef: twilioVoiceProfile, callRef: parent, aiRef: null };
+    const admitted = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile, providerIncomingIdentity: parent },
+      { binding, occurredAt, expectedVoiceNumber: voice.TWILIO_VOICE_NUMBER });
+    expect(admitted.status).toBe('ADMITTED');
+    let remotePage: unknown[] = [];
+    const providerFetch = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith(`Calls.json?ParentCallSid=${parent}&PageSize=2`))
+        return Response.json({ calls: remotePage, next_page_uri: null });
+      expect(String(url)).toContain(`/Calls/${child}.json`);
+      return Response.json({ sid: child, parent_call_sid: parent, account_sid: voice.TWILIO_ACCOUNT_SID, direction: 'outbound-dial',
+        status: 'no-answer', duration: null });
+    });
+    const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, providerFetch);
+    const repository = new PgTwilioVoiceRepository(pool, keys);
+    const lifecycle = new PgCallLifecycleRepository(pool, new AesGcmAuditCodec(keys), twilioVoiceProfile);
+    const apply = new ApplyAiFacts(lifecycle);
+    const budget = new AuditBudgetStore(fixture.createPool());
+    const reserve = () => budget.reserve(keys.writerId('audit'), 3);
+    const recover = () => new RecoverUnboundVoice(repository, api, apply, reserve).runOnce();
+    await client.query("UPDATE call_sessions SET ai_deadline_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1", [tenantId]);
+    await recover();
+    expect(await gate(tenantId)).toMatchObject({ state: 'BUSY' });
+    expect((await sessions(tenantId))[0]).toMatchObject({ ai_state: 'END_UNCONFIRMED', usage_state: 'PENDING', charged_minutes: null });
+
+    const leg = { sid: child, parent_call_sid: parent, account_sid: voice.TWILIO_ACCOUNT_SID,
+      direction: 'outbound-dial', date_created: new Date().toUTCString() };
+    remotePage = [leg, { ...leg, sid: `CA${'8'.repeat(32)}` }];
+    await recover();
+    expect((await sessions(tenantId))[0].provider_ai_ref).toBeNull();
+    remotePage = [leg];
+    await recover();
+    await new ReconcileCallLifecycle(lifecycle, api, apply, reserve).runOnce();
+    expect((await sessions(tenantId))[0]).toMatchObject({ ai_state: 'ENDED', ai_presence: 'NOT_CONNECTED',
+      usage_state: 'SETTLED', charged_minutes: 0 });
+    expect(await gate(tenantId)).toMatchObject({ state: 'IDLE' });
+  });
+});
+const voice = config.twilioVoice!;
+const parent = `CA${'5'.repeat(32)}`;
+const child = `CA${'6'.repeat(32)}`;
+const competingParent = `CA${'7'.repeat(32)}`;
+const inactivePilotParent = `CA${'9'.repeat(32)}`;
+
+it('uses signed Twilio routes, durable finish authorization and metadata-only settlement after restart', async () => {
+  await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
+    const tenantId = await makeTenant({ pilot: 'NOT_ACTIVATED' });
+    await client.query('UPDATE tenant_config SET voice_profile_ref=$1 WHERE tenant_id=$2', [twilioVoiceProfile, tenantId]);
+    await registerAuditKey(client, keys.writerId('audit'));
+    const budget = new AuditBudgetStore(fixture.createPool());
+    const reserve = () => budget.reserve(keys.writerId('audit'), 3);
+    const codec = new AesGcmAuditCodec(keys);
+    let remoteFields: Record<string, unknown> = { status: 'in-progress' };
+    const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+      const sid = String(url).match(/\/(CA[a-f0-9]{32})\.json$/)?.[1];
+      expect(String(url)).toBe(`https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/${voice.TWILIO_ACCOUNT_SID}/Calls/${sid}.json`);
+      if (init?.method === 'POST') {
+        expect(sid).toBe(parent);
+        expect((init.body as URLSearchParams).get('Twiml')).toContain('<Hangup/>');
+        throw new Error('test ambiguous outcome');
+      }
+      if (sid === child) return Response.json({ sid, account_sid: voice.TWILIO_ACCOUNT_SID, parent_call_sid: parent,
+        direction: 'outbound-dial', ...remoteFields });
+      expect([parent, competingParent, inactivePilotParent]).toContain(sid);
+      return Response.json({ sid, account_sid: voice.TWILIO_ACCOUNT_SID, parent_call_sid: null, direction: 'inbound',
+        status: 'in-progress', date_created: new Date().toISOString(),
+        from: sid === competingParent ? voice.TWILIO_SECOND_TEST_CALLER_NUMBER : voice.TWILIO_TEST_CALLER_NUMBER,
+        to: voice.TWILIO_VOICE_NUMBER });
+    });
+    const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, providerFetch);
+    const lifecycle = new PgCallLifecycleRepository(pool, codec, twilioVoiceProfile);
+    let ready = false;
+    const server = createApp({ config, isReady: () => ready, reportInternalError: vi.fn(),
+      twilioVoice: { config: voice, api, repository: new PgTwilioVoiceRepository(pool, keys), admit,
+        apply: new ApplyAiFacts(lifecycle), reserve } }).listen(0, '127.0.0.1');
+    let answeredAt: string;
+    try {
+      await once(server, 'listening');
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const post = (path: string, fields: Record<string, string>, sign = true) => {
+        const hmac = createHmac('sha1', voice.TWILIO_AUTH_TOKEN).update(voice.TWILIO_PUBLIC_ORIGIN + path);
+        for (const name of Object.keys(fields).sort()) hmac.update(name).update(fields[name]!);
+        return fetch(origin + path, { method: 'POST', body: new URLSearchParams(fields),
+          ...(sign ? { headers: { 'x-twilio-signature': hmac.digest('base64') } } : {}) });
+      };
+      const inbound = { AccountSid: voice.TWILIO_ACCOUNT_SID, CallSid: parent, Direction: 'inbound',
+        From: voice.TWILIO_TEST_CALLER_NUMBER, To: voice.TWILIO_VOICE_NUMBER };
+      expect((await post(twilioInboundPath, inbound, false)).status).toBe(403);
+      expect((await post(twilioInboundPath, inbound)).status).toBe(503);
+      expect(providerFetch).not.toHaveBeenCalled();
+      ready = true;
+      const unknownCaller = await post(twilioInboundPath, { ...inbound, From: '+15005550004' });
+      expect(unknownCaller.status).toBe(200);
+      expect(await unknownCaller.text()).toContain('<Hangup/>');
+      expect(providerFetch).not.toHaveBeenCalled();
+
+      const inactiveCall = await post(twilioInboundPath, { ...inbound, CallSid: inactivePilotParent });
+      expect(inactiveCall.status).toBe(200);
+      expect(await inactiveCall.text()).toBe(
+        '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent jest teraz niedostępny. Prosimy spróbować później.</Say><Hangup/></Response>');
+      expect(await gate(tenantId)).toMatchObject({ state: 'IDLE' });
+      expect(await sessions(tenantId)).toMatchObject([{ ai_state: 'REJECTED', charged_minutes: null }]);
+      await client.query(`UPDATE pilot_usage SET activated_at=clock_timestamp(), ends_at=clock_timestamp()+interval '14 days'
+        WHERE tenant_id=$1`, [tenantId]);
+
+      const xml = await (await post(twilioInboundPath, inbound)).text();
+      expect(xml).toContain('timeLimit="180" record="do-not-record"');
+      expect(xml).toContain('password="a&amp;&quot;&lt;"');
+      expect(xml).not.toContain(voice.TWILIO_TEST_CALLER_NUMBER);
+      const correlation = xml.match(/\?x-gloso-probe-correlation=([a-f0-9.-]+)<\/Sip>/)?.[1];
+      expect(correlation).toBeDefined();
+      const competingCall = await post(twilioInboundPath, { ...inbound, CallSid: competingParent, From: voice.TWILIO_SECOND_TEST_CALLER_NUMBER! });
+      expect(competingCall.status).toBe(200);
+      expect(await competingCall.text()).toBe(
+        '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent prowadzi teraz inną rozmowę. Prosimy zadzwonić ponownie za chwilę.</Say><Hangup/></Response>');
+      expect(await (await post(twilioInboundPath, inbound)).text()).not.toContain('<Sip');
+      expect((await sessions(tenantId)).filter((row) => row.ai_state !== 'REJECTED')).toHaveLength(1);
+      expect(await gate(tenantId)).toMatchObject({ state: 'BUSY' });
+
+      const finish = (binding: string, body: unknown = { action: 'finish' }) => fetch(origin + toolsFinishPath, {
+        method: 'POST', headers: { authorization: `Bearer ${voice.ELEVENLABS_TOOLS_TOKEN}`,
+          'x-gloso-probe-correlation': binding, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      expect((await finish(correlation!)).status).toBe(409);
+      answeredAt = new Date().toUTCString();
+      const progress = { AccountSid: voice.TWILIO_ACCOUNT_SID, ParentCallSid: parent, CallSid: child,
+        Timestamp: answeredAt, CallStatus: 'in-progress', SequenceNumber: '1', CallbackSource: 'call-progress-events' };
+      expect((await post(twilioProgressPath, progress, false)).status).toBe(403);
+      expect((await post(twilioProgressPath, { ...progress, ParentCallSid: competingParent })).status).toBe(403);
+      expect((await post(twilioProgressPath, progress)).status).toBe(204);
+      expect((await post(twilioProgressPath, { ...progress, CallSid: `CA${'8'.repeat(32)}` })).status).toBe(403);
+      expect((await sessionRow()).ai_state).toBe('ACTIVE');
+      expect((await finish(correlation!, { action: 'finish', callId: competingParent })).status).toBe(400);
+      expect((await finish(`${correlation!.slice(0, -64)}${'0'.repeat(64)}`)).status).toBe(403);
+      const attempts = await Promise.all([finish(correlation!), finish(correlation!)]);
+      expect(await Promise.all(attempts.map((response) => response.json()))).toEqual(expect.arrayContaining([
+        { status: 'ALREADY_REQUESTED' }, { status: 'OUTCOME_UNKNOWN' },
+      ]));
+      expect(providerFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+      expect(await gate(tenantId)).toMatchObject({ state: 'BUSY' });
+    } finally { await new Promise<void>((done) => server.close(() => done())); }
+
+    // The provider exposes only the final child state, as if its terminal callback were lost.
+    remoteFields = { status: 'completed', start_time: answeredAt!, end_time: answeredAt!, duration: '0' };
+    const restartedPool = fixture.createPool();
+    const saved = new PgTwilioVoiceRepository(restartedPool, keys);
+    const correlationRow = await sessionRow();
+    expect(correlationRow.voice_finish_requested).toBe(true);
+    expect(await saved.issueCorrelation(correlationRow.call_id, correlationRow.start_owner_token)).toBeNull();
+    const restarted = new PgCallLifecycleRepository(restartedPool, codec, twilioVoiceProfile);
+    const reconcile = new ReconcileCallLifecycle(restarted, api, new ApplyAiFacts(restarted), reserve);
+    await reconcile.runOnce(); // First scan reconciles bound calls without waiting for the admission deadline.
+    await reconcile.runOnce();
+    expect(await sessionRow()).toMatchObject({ ai_state: 'ENDED', usage_state: 'SETTLED', charged_minutes: 0 });
+    expect(await gate(tenantId)).toMatchObject({ state: 'IDLE' });
+
+    async function sessionRow() { return (await sessions(tenantId)).find((row) => row.provider_call_ref === parent); }
+  });
+});

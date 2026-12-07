@@ -10,7 +10,7 @@ export class MigrationConfigurationError extends Error {
  */
 export function readMigrationConfig(env: NodeJS.ProcessEnv): ClientConfig {
   try {
-    if (!['development', 'test'].includes(env.NODE_ENV ?? '') || env.PROVIDER_MODE !== 'mock'
+    if (!['development', 'test'].includes(env.NODE_ENV ?? '') || !['mock', 'twilio'].includes(env.PROVIDER_MODE ?? '')
       || !env.MIGRATION_DATABASE_URL || !env.MIGRATION_CONFIRM_DATABASE) throw new Error();
     const url = new URL(env.MIGRATION_DATABASE_URL);
     if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hash !== ''

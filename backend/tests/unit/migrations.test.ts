@@ -45,7 +45,7 @@ describe('local explicit migration configuration', () => {
 describe('Drizzle migration artifacts', () => {
   it('loads the real journal/SQL and hashes without DB credentials', () => {
     const migrations = loadMigrations();
-    expect(migrations).toHaveLength(1);
+    expect(migrations).toHaveLength(2);
     expect(migrations[0]?.hash).toMatch(/^[a-f0-9]{64}$/);
     expect(migrations[0]?.sql.filter((statement) => statement.includes('CREATE TABLE'))).toHaveLength(14);
   });

@@ -70,6 +70,11 @@ describe('runtime configuration', () => {
       TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
       ELEVENLABS_SIP_USERNAME: 'agent', ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() };
     expect(readConfig(env).twilioVoice?.TWILIO_PUBLIC_ORIGIN).toBe(env.TWILIO_PUBLIC_ORIGIN);
+    const hosted = { ...env, GLOSO_NEON_STAGING: 'enabled' };
+    expect(readConfig(hosted).host).toBe('0.0.0.0');
+    expect(readConfig({ ...hosted, HTTP_HOST: '127.0.0.1' }).host).toBe('127.0.0.1');
+    expect(() => readConfig({ ...hosted, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, PROVIDER_MODE: 'mock' })).toThrow('CONFIGURATION_INVALID');
     for (const changes of [{ MOCK_PROVIDER_URL: 'http://127.0.0.1:8080' }, { TOOLS_MOCK_TOKEN: newToken() },
       { LOCAL_ADMIN_API: 'enabled' }, { ELEVENLABS_TOOLS_TOKEN: env.ADMIN_API_TOKEN },
       { TWILIO_PUBLIC_ORIGIN: 'https://voice.example/path' }, { TWILIO_TEST_CALLER_NUMBER: undefined }]) {

@@ -98,6 +98,49 @@ startup catalog verification ниже. Миграции выполняются �
 CLI выводит только fixed module/code, без URL/пароля/SQL/driver error/cause.
 Успех повторного запуска означает проверенную историю, не business-readiness.
 
+### Проверка схемы на тестовой Neon
+
+Создайте отдельный проект Neon в **AWS Europe (Frankfurt)** с **PostgreSQL 16**
+и пустой БД `gloso_staging`. Используйте прямой endpoint (без `-pooler`), роль
+с правом создавать объекты в этой БД и строку подключения с одним параметром
+`sslmode=require` или `sslmode=verify-full`. Команда всегда проверяет сертификат
+и имя хоста. URL с паролем хранится только локально вне git или в secret store.
+
+После сборки, с `STAGING_MIGRATION_DATABASE_URL` в окружении, из `backend/`:
+
+```bash
+NODE_ENV=test PROVIDER_MODE=twilio GLOSO_NEON_STAGING=enabled \
+  STAGING_MIGRATION_CONFIRM_DATABASE=gloso_staging \
+  node dist/commands/db-migrate.js
+```
+
+Этот режим проверяет версию PostgreSQL до DDL, затем применяет миграции и
+проверяет историю и отпечаток каталога тем же кодом, что используется при
+старте backend. Успех — `MIGRATIONS_APPLIED`. Это проверка БД; HTTP-сервер
+этой командой не запускается.
+
+### Тестовый сервис в Northflank
+
+В тестовом проекте создайте сервис из GitHub с типом сборки **Dockerfile**,
+путём `/backend/Dockerfile` и контекстом `/backend`. Используйте одну реплику,
+HTTP-порт `3000` и `GET /health/ready` для проверки готовности.
+Контейнер запускается от непривилегированного пользователя и не применяет
+миграции автоматически.
+
+Передайте настройки через runtime secrets Northflank: `NODE_ENV=test`,
+`PROVIDER_MODE=twilio`, `GLOSO_NEON_STAGING=enabled`,
+`STAGING_CONFIRM_DATABASE=gloso_staging`, `STAGING_DATABASE_URL` (прямой URL
+роли приложения), `ADMIN_API_TOKEN`, `LOCAL_KEYRING_JSON` и настройки
+тестового Twilio/ElevenLabs из `src/config.ts`. Для `TWILIO_PUBLIC_ORIGIN`
+используйте HTTPS origin тестового сервиса без пути и без завершающего слеша.
+При включённом стенде процесс по умолчанию слушает `0.0.0.0` внутри
+контейнера, а допуск к AI ограничен настроенными тестовыми Caller ID.
+
+Если конфигурация ключей новая, зарегистрируйте её audit key явной командой
+`node dist/commands/audit-key-register.js --key-id <id>` до запуска backend.
+Используйте миграционную/операторскую роль отдельно от постоянно работающего
+сервиса. Для живого звонка также нужна настроенная тестовая мастерская.
+
 ## Запуск health-каркаса
 
 Создайте локальный `.env` по [.env.example](.env.example), не перезаписывая

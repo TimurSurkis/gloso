@@ -5,7 +5,7 @@ import { createApp } from './http/app.js';
 import { createHttpServer } from './http/server.js';
 import { StartupCoordinator } from './shared/application/startup.js';
 import { databaseStartupChecks } from './infrastructure/database/startup-checks.js';
-import { readLocalDatabaseConfig } from './infrastructure/database/local-config.js';
+import { readBackendDatabaseConfig } from './infrastructure/database/local-config.js';
 import { readLocalKeyring } from './infrastructure/keyring.js';
 import { verifyKeyConfiguration } from './infrastructure/database/verify-keys.js';
 import { cleanupExpiredData } from './infrastructure/database/retention.js';
@@ -67,7 +67,7 @@ const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
 try {
   const config = readConfig(process.env);
-  const databaseConfig = readLocalDatabaseConfig(process.env);
+  const databaseConfig = readBackendDatabaseConfig(process.env);
   const keys = readLocalKeyring(process.env, config.adminTokens);
   if (keys !== undefined && databaseConfig === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
   if (config.twilioVoice !== undefined && (keys === undefined || databaseConfig === undefined))

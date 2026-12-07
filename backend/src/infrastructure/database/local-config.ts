@@ -1,6 +1,13 @@
 import type { ClientConfig } from 'pg';
 import { ConfigurationError } from '../../config.js';
 import { readMigrationConfig } from './migration-config.js';
+import { readNeonStagingRuntimeConfig } from './neon-staging-config.js';
+
+export function readBackendDatabaseConfig(env: NodeJS.ProcessEnv): ClientConfig | undefined {
+  return env.GLOSO_NEON_STAGING === undefined
+    ? readLocalDatabaseConfig(env)
+    : readNeonStagingRuntimeConfig(env);
+}
 
 /** Opt-in local DB preparation. Never fall back to migration/working DB URLs. */
 export function readLocalDatabaseConfig(env: NodeJS.ProcessEnv): ClientConfig | undefined {

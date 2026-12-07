@@ -8,7 +8,8 @@ const telegramChatId = z.string().regex(/^-?[0-9]{1,20}$/);
 const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PROVIDER_MODE: z.enum(['mock', 'twilio']),
-  HTTP_HOST: z.literal('127.0.0.1').default('127.0.0.1'),
+  HTTP_HOST: z.enum(['127.0.0.1', '0.0.0.0']).optional(),
+  GLOSO_NEON_STAGING: z.literal('enabled').optional(),
   HTTP_PORT: z.string().regex(/^(0|[1-9][0-9]{0,4})$/).default('3000')
     .transform(Number).pipe(z.number().int().min(0).max(65_535)),
   ADMIN_API_TOKEN: token,
@@ -50,7 +51,7 @@ export class ConfigurationError extends Error {
 export interface RuntimeConfig {
   readonly environment: 'development' | 'test' | 'production';
   readonly providerMode: 'mock' | 'twilio';
-  readonly host: '127.0.0.1';
+  readonly host: '127.0.0.1' | '0.0.0.0';
   readonly port: number;
   readonly adminTokens: readonly string[];
   /** Local external mock control plane; absent means a fail-closed Calendar. */
@@ -79,6 +80,9 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   if (!result.success) throw new ConfigurationError('CONFIGURATION_INVALID');
   const value = result.data;
   assertLocalRuntime(value.NODE_ENV, value.PROVIDER_MODE);
+  const staging = value.GLOSO_NEON_STAGING === 'enabled';
+  if ((staging && (value.NODE_ENV !== 'test' || value.PROVIDER_MODE !== 'twilio'))
+    || (!staging && value.HTTP_HOST === '0.0.0.0')) throw new ConfigurationError('CONFIGURATION_INVALID');
   if (value.ADMIN_API_TOKEN === value.ADMIN_API_PREVIOUS_TOKEN) {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }
@@ -112,7 +116,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   return Object.freeze({
     environment: value.NODE_ENV,
     providerMode: value.PROVIDER_MODE,
-    host: value.HTTP_HOST,
+    host: value.HTTP_HOST ?? (staging ? '0.0.0.0' : '127.0.0.1'),
     port: value.HTTP_PORT,
     adminTokens: Object.freeze(adminTokens),
     ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),

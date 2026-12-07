@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadMigrations } from '../../src/infrastructure/database/migrations.js';
 import { readMigrationConfig } from '../../src/infrastructure/database/migration-config.js';
+import { readNeonStagingMigrationConfig } from '../../src/infrastructure/database/neon-staging-config.js';
 import { withTemporaryMigrations } from '../helpers/temporary-migrations.js';
 
 const valid = () => ({ NODE_ENV: 'test', PROVIDER_MODE: 'mock',
@@ -39,6 +40,37 @@ describe('local explicit migration configuration', () => {
     { MIGRATION_DATABASE_URL: 'postgresql://fixture@127.0.0.1/gloso%2Fother' },
   ])('rejects unsafe or ambiguous config %# without echo', (overrides) => {
     expect(() => readMigrationConfig({ ...valid(), ...overrides })).toThrow(/^MIGRATION_CONFIGURATION_INVALID$/);
+  });
+});
+
+describe('hosted staging migration configuration', () => {
+  const host = 'ep-fixture-123.eu-central-1.aws.neon.tech';
+  const url = `postgresql://fixture:synthetic@${host}/gloso_staging?sslmode=require`;
+  const staging = { NODE_ENV: 'test', PROVIDER_MODE: 'twilio', GLOSO_NEON_STAGING: 'enabled',
+    STAGING_MIGRATION_DATABASE_URL: url, STAGING_MIGRATION_CONFIRM_DATABASE: 'gloso_staging' };
+
+  it('uses the direct Frankfurt endpoint with verified TLS', () => {
+    expect(readNeonStagingMigrationConfig({ ...staging, DATABASE_URL: 'unused', PGSSLMODE: 'disable' }))
+      .toMatchObject({ host, database: 'gloso_staging', ssl: { rejectUnauthorized: true, servername: host },
+        enableChannelBinding: true });
+    const cellHost = host.replace('.eu-central-1', '.c-9.eu-central-1');
+    expect(readNeonStagingMigrationConfig({ ...staging, STAGING_MIGRATION_DATABASE_URL: url.replace(host, cellHost) }))
+      .toMatchObject({ host: cellHost, ssl: { servername: cellHost } });
+  });
+
+  it.each([
+    { NODE_ENV: 'production' }, { PROVIDER_MODE: 'mock' }, { GLOSO_NEON_STAGING: undefined },
+    { MIGRATION_DATABASE_URL: 'postgresql://fixture@127.0.0.1/gloso_local' },
+    { STAGING_MIGRATION_CONFIRM_DATABASE: 'other' },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('123.', '123-pooler.') },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('123.', '123-pooler.c-9.') },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('eu-central-1', 'us-east-1') },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('neon.tech', 'neon.tech.example.com') },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('sslmode=require', 'sslmode=disable') },
+    { STAGING_MIGRATION_DATABASE_URL: url + '&sslmode=require' },
+    { STAGING_MIGRATION_DATABASE_URL: url.replace('/gloso_staging', '/neondb') },
+  ])('rejects unsafe or ambiguous staging parameters %#', (overrides) => {
+    expect(() => readNeonStagingMigrationConfig({ ...staging, ...overrides })).toThrow(/^MIGRATION_CONFIGURATION_INVALID$/);
   });
 });
 

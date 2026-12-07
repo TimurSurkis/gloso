@@ -1,0 +1,12 @@
+# Whitelist inputs to the backend image build.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!.npmrc
+!tsconfig.json
+!tsconfig.build.json
+!src/
+!src/**
+!drizzle/
+!drizzle/**

@@ -1,5 +1,5 @@
 import { Client } from 'pg';
-import { readLocalDatabaseConfig } from '../infrastructure/database/local-config.js';
+import { readBackendDatabaseConfig } from '../infrastructure/database/local-config.js';
 import { registerAuditKey } from '../infrastructure/database/audit-budget.js';
 import { verifyDatabaseSchema } from '../infrastructure/database/verify-schema.js';
 import { readLocalKeyring } from '../infrastructure/keyring.js';
@@ -12,7 +12,7 @@ const fail = () => {
   process.stderr.write('{"module":"audit","code":"AUDIT_KEY_REGISTRATION_FAILED"}\n');
 };
 try {
-  const config = readLocalDatabaseConfig(process.env);
+  const config = readBackendDatabaseConfig(process.env);
   const keys = readLocalKeyring(process.env, [process.env.ADMIN_API_TOKEN, process.env.ADMIN_API_PREVIOUS_TOKEN].filter((value): value is string => value !== undefined));
   const args = process.argv.slice(2);
   const keyId = args[1];

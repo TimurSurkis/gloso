@@ -22,7 +22,8 @@ try {
   const faultTest = mode === '--fault-test';
   const inactivePilot = mode === '--inactive-pilot';
   const expiryTest = mode === '--pilot-expiry-test';
-  if ((mode !== undefined && !faultTest && !inactivePilot && !expiryTest) || process.argv.length > 3
+  const minutesTest = mode === '--pilot-minutes-test';
+  if ((mode !== undefined && !faultTest && !inactivePilot && !expiryTest && !minutesTest) || process.argv.length > 3
     || ((faultTest || expiryTest) && !process.stdin.isTTY))
     throw new Error('TWILIO_LOCAL_ARGUMENTS_INVALID');
   const probeUrl = process.env.TWILIO_VOICE_PROBE_URL;
@@ -46,7 +47,10 @@ try {
   const voice = runtime.twilioVoice!;
   await withAdmissionFixture(async ({ makeTenant, fixture, client, config, keys }) => {
     if (stop.signal.aborted) return;
-    const tenantId = await makeTenant({ pilot: inactivePilot ? 'NOT_ACTIVATED' : 'ACTIVE' });
+    const tenantId = await makeTenant({
+      pilot: inactivePilot ? 'NOT_ACTIVATED' : 'ACTIVE',
+      usedMinutes: minutesTest ? 39 : 0,
+    });
     await client.query('UPDATE public.tenant_config SET voice_phone=$1,voice_profile_ref=$2 WHERE tenant_id=$3',
       [voice.TWILIO_VOICE_NUMBER, twilioVoiceProfile, tenantId]);
     await registerAuditKey(client, keys.writerId('audit'));

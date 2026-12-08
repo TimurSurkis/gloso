@@ -11,7 +11,7 @@ import type { EncryptionPermit } from '../modules/audit/application/ports.js';
 import type { DispatchBooking } from '../modules/bookings/application/dispatch-booking.js';
 import type { DispatchRelay } from '../modules/relay/application/dispatch-relay.js';
 import { renderRelayBody } from '../modules/relay/application/relay-sms.js';
-import type { RelayBodyInput } from '../modules/relay/application/relay-sms.js';
+import type { RelayBodyInput, RelaySmsReason } from '../modules/relay/application/relay-sms.js';
 import { checkSmsBody } from '../modules/relay/domain/sms-body.js';
 import type { CalendarEventContent, CalendarPort } from '../modules/bookings/domain/calendar-port.js';
 import type { SlotTokenCodec } from '../modules/scheduling/domain/slot-token.js';
@@ -502,7 +502,7 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
 
     // Canonical reason order (R-05 §9): intent -> mode -> recovery -> signed
     // dynamic proof. The last three reasons are never synthesized from text.
-    let reason: string;
+    let reason: RelaySmsReason;
     if (req.intent === 'RESCHEDULE_REQUEST') reason = 'RESCHEDULE_REQUEST';
     else if (req.intent === 'CANCEL_REQUEST') reason = 'CANCEL_REQUEST';
     else if (flags.mode === 'RELAY') reason = 'WORKSHOP_RELAY_MODE';

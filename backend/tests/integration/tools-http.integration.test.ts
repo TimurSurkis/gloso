@@ -241,9 +241,11 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect((await call(base, '/tools/relay', tenant, { ...request, problem_description: 'Stuk przy skręcie 🚗' })).body)
           .toMatchObject({ status: 'RELAY_ACCEPTED_BY_PROVIDER' });
         expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain('name=Łucja Żak');
-        expect(sent[0]).toContain('problem=Stuk przy skręcie 🚗');
-        expect(sent[0]).toContain('preferred=Środa po południu');
+        expect(sent[0]).toBe([
+          'Gloso: nowe zgłoszenie', 'Wizyta niepotwierdzona.', 'Warsztat obsługuje zgłoszenia ręcznie.', '',
+          'Klient: Łucja Żak', `Kontakt: ${REQ_COMMON.contact_phone}`, 'Pojazd: Fiat Panda',
+          'Problem: Stuk przy skręcie 🚗', 'Preferowany termin: Środa po południu',
+        ].join('\n'));
         expect((await call(base, '/tools/relay', tenant, oversized)).body)
           .toMatchObject({ status: 'OPERATION_REPLAY', result_scope: 'ORIGINAL_OPERATION' });
         expect(permits).toBe(1);
@@ -284,13 +286,14 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           expect((await call(base, '/tools/relay', tenant, { ...request, intent, ...token })).body).toEqual({
             status: 'RELAY_ACCEPTED_BY_PROVIDER', reason, visit_confirmed: false,
           });
-          expect(sent.at(-1)).toContain(`intent=${intent} reason=${reason} visit_confirmed=false`);
-          expect(sent.at(-1)).toContain('preferred=ANY');
+          expect(sent.at(-1)).toContain('Wizyta niepotwierdzona.');
+          expect(sent.at(-1)).toContain('Preferowany termin: dowolny');
         }
         expect(sent).toHaveLength(4);
-        expect(sent[1]).toContain('manual calendar check required');
-        expect(sent[2]).toContain('no change performed; no OTP');
-        expect(sent[3]).toContain('no change performed; no OTP');
+        expect(sent[0]).toContain('Brak pasujących wolnych terminów.');
+        expect(sent[1]).toContain('Kalendarz wymaga ręcznego sprawdzenia.');
+        expect(sent[2]).toContain('Gloso: prośba o zmianę terminu\nWizyta niepotwierdzona.\nWizyty nie przełożono. Nie użyto kodu SMS.');
+        expect(sent[3]).toContain('Gloso: prośba o odwołanie wizyty\nWizyta niepotwierdzona.\nWizyty nie odwołano. Nie użyto kodu SMS.');
         expect([reads, writes, inspections]).toEqual([1, 0, 0]);
         expect(await d.bookingGate(scenarios[1]!.tenant.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED' });
       } finally { await new Promise<void>((r) => server.close(() => r())); }

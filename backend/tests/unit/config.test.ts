@@ -77,7 +77,8 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...valid(), ...sms })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, ...sms, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, ...sms, TWILIO_API_KEY_SECRET: undefined })).toThrow('CONFIGURATION_INVALID');
-    expect(() => readConfig({ ...env, ...sms, TWILIO_TEST_CALLER_NUMBER: sms.TWILIO_SMS_TEST_RECIPIENT }))
+    expect(readConfig({ ...env, ...sms, TWILIO_TEST_CALLER_NUMBER: sms.TWILIO_SMS_TEST_RECIPIENT }).twilioSms).toEqual(sms);
+    expect(() => readConfig({ ...env, ...sms, TWILIO_VOICE_NUMBER: sms.TWILIO_SMS_TEST_RECIPIENT }))
       .toThrow('CONFIGURATION_INVALID');
     const hosted = { ...env, GLOSO_NEON_STAGING: 'enabled' };
     expect(readConfig(hosted).host).toBe('0.0.0.0');

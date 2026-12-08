@@ -24,7 +24,7 @@ import { withAdmissionFixture } from '../helpers/admission-fixtures.js';
 const config = readConfig({
   NODE_ENV: 'test', PROVIDER_MODE: 'twilio', ADMIN_API_TOKEN: '1'.repeat(64),
   TWILIO_PUBLIC_ORIGIN: 'https://voice.example', TWILIO_ACCOUNT_SID: `AC${'2'.repeat(32)}`,
-  TWILIO_AUTH_TOKEN: '3'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
+  TWILIO_AUTH_TOKEN: '3'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+48500111222',
   TWILIO_SECOND_TEST_CALLER_NUMBER: '+15005550003',
   ELEVENLABS_SIP_USERNAME: 'voice-test', ELEVENLABS_SIP_PASSWORD: 'a&"<', ELEVENLABS_TOOLS_TOKEN: '4'.repeat(64),
   TWILIO_API_KEY_SID: `SK${'1'.repeat(32)}`, TWILIO_API_KEY_SECRET: '9'.repeat(32),

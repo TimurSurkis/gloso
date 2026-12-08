@@ -112,8 +112,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   if (Object.keys(twilioSmsSchema.shape).some((key) => env[key] !== undefined)) {
     const sms = twilioSmsSchema.safeParse(env);
     if (!sms.success || value.NODE_ENV !== 'test' || twilioVoice === undefined
-      || [twilioVoice.TWILIO_VOICE_NUMBER, twilioVoice.TWILIO_TEST_CALLER_NUMBER, twilioVoice.TWILIO_SECOND_TEST_CALLER_NUMBER]
-        .includes(sms.data.TWILIO_SMS_TEST_RECIPIENT)
+      || twilioVoice.TWILIO_VOICE_NUMBER === sms.data.TWILIO_SMS_TEST_RECIPIENT
       || [twilioVoice.TWILIO_AUTH_TOKEN, twilioVoice.ELEVENLABS_TOOLS_TOKEN, ...adminTokens].includes(sms.data.TWILIO_API_KEY_SECRET)) {
       throw new ConfigurationError('CONFIGURATION_INVALID');
     }

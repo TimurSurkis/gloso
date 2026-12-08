@@ -70,6 +70,15 @@ describe('runtime configuration', () => {
       TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
       ELEVENLABS_SIP_USERNAME: 'agent', ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() };
     expect(readConfig(env).twilioVoice?.TWILIO_PUBLIC_ORIGIN).toBe(env.TWILIO_PUBLIC_ORIGIN);
+    expect(readConfig(env).twilioSms).toBeUndefined();
+    const sms = { TWILIO_API_KEY_SID: `SK${'3'.repeat(32)}`, TWILIO_API_KEY_SECRET: '4'.repeat(32),
+      TWILIO_MESSAGING_SERVICE_SID: `MG${'5'.repeat(32)}`, TWILIO_SMS_TEST_RECIPIENT: '+48500111222' };
+    expect(readConfig({ ...env, ...sms }).twilioSms).toEqual(sms);
+    expect(() => readConfig({ ...valid(), ...sms })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ...sms, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ...sms, TWILIO_API_KEY_SECRET: undefined })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ...sms, TWILIO_TEST_CALLER_NUMBER: sms.TWILIO_SMS_TEST_RECIPIENT }))
+      .toThrow('CONFIGURATION_INVALID');
     const hosted = { ...env, GLOSO_NEON_STAGING: 'enabled' };
     expect(readConfig(hosted).host).toBe('0.0.0.0');
     expect(readConfig({ ...hosted, HTTP_HOST: '127.0.0.1' }).host).toBe('127.0.0.1');

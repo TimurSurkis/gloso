@@ -54,6 +54,18 @@ export class PgTwilioVoiceRepository {
     return row && this.keys.has('idempotency', row.keyId) ? `${callId}.${this.mac(callId, row.owner, row.keyId).toString('hex')}` : null;
   }
 
+  async verifyConnectedTool(correlation: string): Promise<string | null> {
+    const match = correlationPattern.exec(correlation);
+    if (!match) return null;
+    const [, callId, suppliedMac] = match;
+    const { rows } = await this.pool.query<{ keyId: string; owner: string }>(`SELECT idempotency_key_id AS "keyId",
+      start_owner_token AS owner FROM public.call_sessions WHERE call_id=$1 AND provider_profile_ref=$2
+        AND provider_call_ref IS NOT NULL AND provider_ai_ref IS NOT NULL AND ai_presence='CONNECTED'
+        AND start_owner_token IS NOT NULL AND expires_at>clock_timestamp()`, [callId, twilioVoiceProfile]);
+    const row = rows[0];
+    return row && this.matchesCorrelation(callId!, suppliedMac!, row) ? callId! : null;
+  }
+
   async authorizeFinish(correlation: string): Promise<FinishAuthorization> {
     const match = correlationPattern.exec(correlation);
     if (!match) return { outcome: 'FORBIDDEN' };
@@ -73,8 +85,7 @@ export class PgTwilioVoiceRepository {
             AND s.tenant_id=${tenantId} AND s.provider_profile_ref=${twilioVoiceProfile} AND s.expires_at>clock_timestamp()
             AND s.start_owner_token IS NOT NULL AND s.provider_call_ref IS NOT NULL`);
       const row = sessions[0];
-      if (!row || !this.keys.has('idempotency', row.keyId)
-        || !timingSafeEqual(this.mac(callId!, row.owner, row.keyId), Buffer.from(suppliedMac!, 'hex'))) {
+      if (!row || !this.matchesCorrelation(callId!, suppliedMac!, row)) {
         return { outcome: 'FORBIDDEN' };
       }
       if (row.requested) return { outcome: 'ALREADY_REQUESTED' };
@@ -83,6 +94,11 @@ export class PgTwilioVoiceRepository {
         WHERE call_id=${callId} AND ai_deadline_at>clock_timestamp() AND expires_at>clock_timestamp()`);
       return updated.rowCount === 1 ? { outcome: 'AUTHORIZED', parentSid: row.parent } : { outcome: 'UNAVAILABLE' };
     });
+  }
+
+  private matchesCorrelation(callId: string, suppliedMac: string, row: { keyId: string; owner: string }): boolean {
+    return this.keys.has('idempotency', row.keyId)
+      && timingSafeEqual(this.mac(callId, row.owner, row.keyId), Buffer.from(suppliedMac, 'hex'));
   }
 
   async unbound(after: string | null) {

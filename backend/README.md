@@ -141,6 +141,26 @@ HTTP-порт `3000` и `GET /health/ready` для проверки готовн
 Используйте миграционную/операторскую роль отдельно от постоянно работающего
 сервиса. Для живого звонка также нужна настроенная тестовая мастерская.
 
+#### Проверка Relay через Twilio IE1
+
+В режиме `NODE_ENV=test`, `PROVIDER_MODE=twilio` добавьте в runtime secrets
+`TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET` (отдельный ключ IE1),
+`TWILIO_MESSAGING_SERVICE_SID` (сервис IE1 с единственным буквенным Sender ID)
+и `TWILIO_SMS_TEST_RECIPIENT` (согласованный польский мобильный номер сотрудника,
+отдельный от Voice-номера и разрешённых Caller ID). Все четыре настройки
+включаются вместе. У тестовой мастерской в режиме `RELAY` назначьте этот же
+`employee_phone` и `sms_profile_ref=twilio-sms-ie1`. Настройки голоса и
+независимый резервный обработчик Twilio сохраняются.
+
+В тестовом агенте ElevenLabs для `POST /tools/relay` используйте тот же
+Bearer и динамический заголовок `X-Gloso-Probe-Correlation`, что у `finish_call`.
+Поля запроса — по [R-05](../docs/specifications/spec-http-api.md#post-toolsrelay);
+для проверки используйте вымышленные данные обращения. В режиме `RELAY`
+`relay_token` не нужен. При успехе ответ — `RELAY_ACCEPTED_BY_PROVIDER` с
+`visit_confirmed: false`; повтор в том же звонке возвращает `OPERATION_REPLAY`
+без нового SMS. Доставку проверяйте отдельно. Маршрут `/tools/context` доступен
+с теми же заголовками, а маршруты бронирования не включаются.
+
 ## Запуск health-каркаса
 
 Создайте локальный `.env` по [.env.example](.env.example), не перезаписывая

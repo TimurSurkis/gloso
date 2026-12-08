@@ -1,14 +1,48 @@
 import type { AddressInfo } from 'node:net';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalMockCallContextResolver } from '../../src/infrastructure/local-call-context.js';
 import { HttpCalendarPort } from '../../src/infrastructure/http-calendar-port.js';
 import { HttpSmsPort } from '../../src/infrastructure/http-sms-port.js';
+import { TwilioSmsPort, twilioSmsProfile } from '../../src/infrastructure/twilio-sms-port.js';
 import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
 import { MockProviderState } from '../../src/infrastructure/mock-provider-state.js';
 import { CALENDAR_PROTOCOL } from '../../src/modules/bookings/domain/calendar-port.js';
 
 const config = { environment: 'test', providerMode: 'mock', host: '127.0.0.1', port: 0, adminTokens: [] } as const;
+
+describe('TwilioSmsPort', () => {
+  const account = `AC${'1'.repeat(32)}`;
+  const sms = { TWILIO_API_KEY_SID: `SK${'2'.repeat(32)}`, TWILIO_API_KEY_SECRET: '3'.repeat(32),
+    TWILIO_MESSAGING_SERVICE_SID: `MG${'4'.repeat(32)}`, TWILIO_SMS_TEST_RECIPIENT: '+48500111222' };
+  const message = { recipient: sms.TWILIO_SMS_TEST_RECIPIENT, senderProfileRef: twilioSmsProfile, body: 'Test' };
+
+  it('refuses any other recipient or profile before network I/O', async () => {
+    const request = vi.fn<typeof fetch>();
+    const sender = new TwilioSmsPort(account, sms, request);
+    expect(await sender.send({ ...message, recipient: '+48500111333' })).toEqual({ status: 'REJECTED_PERMANENT_NO_ACCEPT' });
+    expect(await sender.send({ ...message, senderProfileRef: 'different' })).toEqual({ status: 'REJECTED_PERMANENT_NO_ACCEPT' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [429, { code: 20429 }, 'REJECTED_TRANSIENT_NO_ACCEPT'],
+    [429, { code: 99999 }, 'UNKNOWN'],
+    [400, { code: 21610 }, 'REJECTED_PERMANENT_NO_ACCEPT'],
+    [503, { code: 21610 }, 'UNKNOWN'],
+    [201, { sid: `SM${'7'.repeat(32)}`, account_sid: account, status: 'accepted' }, 'UNKNOWN'],
+  ])('classifies Twilio HTTP %i by verified response rather than status alone', async (httpStatus, reply, status) => {
+    const request = vi.fn<typeof fetch>(async () => Response.json(reply, { status: httpStatus }));
+    expect(await new TwilioSmsPort(account, sms, request).send(message)).toEqual({ status });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a failed transport as unknown without retrying', async () => {
+    const request = vi.fn<typeof fetch>().mockRejectedValue(new Error('synthetic connection failure'));
+    expect(await new TwilioSmsPort(account, sms, request).send(message)).toEqual({ status: 'UNKNOWN' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('LocalMockCallContextResolver', () => {
   const token = randomBytes(32).toString('hex');

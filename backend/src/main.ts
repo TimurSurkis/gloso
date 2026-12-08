@@ -37,7 +37,7 @@ import { ReconcileRecovery } from './modules/bookings/application/reconcile-reco
 import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
 import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
 import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
-import type { ToolsDependencies } from './http/tools-routes.js';
+import type { RelayToolsDependencies, ToolsDependencies } from './http/tools-routes.js';
 import { PgCallOperationRepository } from './infrastructure/database/call-operation-repository.js';
 import { ClaimOperation, AuthorizeOperation, FinalizeOperation } from './modules/calls/application/manage-operation.js';
 import { DispatchBooking } from './modules/bookings/application/dispatch-booking.js';
@@ -45,6 +45,7 @@ import { DispatchRelay } from './modules/relay/application/dispatch-relay.js';
 import { HmacSlotToken } from './infrastructure/slot-token.js';
 import { HmacRelayToken } from './infrastructure/relay-token.js';
 import { HttpSmsPort } from './infrastructure/http-sms-port.js';
+import { TwilioSmsPort } from './infrastructure/twilio-sms-port.js';
 import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
 import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
 import { PgTechnicalAlertRepository } from './infrastructure/database/technical-alert-repository.js';
@@ -61,6 +62,7 @@ import { AdmitCall } from './modules/calls/application/admit-call.js';
 import type { MockCallEventsDependencies } from './http/mock-call-event-routes.js';
 import { TwilioVoiceApi, twilioVoiceProfile } from './infrastructure/twilio-voice-api.js';
 import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-repository.js';
+import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
@@ -87,7 +89,7 @@ try {
   adminPool?.setMaxListeners(16);
   const startup = new StartupCoordinator();
   let admin: AdminActions | undefined;
-  let tools: ToolsDependencies | undefined;
+  let tools: ToolsDependencies | RelayToolsDependencies | undefined;
   let mockCallEvents: MockCallEventsDependencies | undefined;
   let twilioVoice: TwilioVoiceDependencies | undefined;
   let reconciler: ReconcileRecovery | undefined;
@@ -105,6 +107,15 @@ try {
       checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
     }, new PolishHolidayCalendar());
     twilioVoice = { config: voice, api, repository, admit, apply, reserve };
+    if (config.twilioSms !== undefined) {
+      const operations = new PgCallOperationRepository(adminPool, keys, new AesGcmAuditCodec(keys));
+      const dispatchRelay = new DispatchRelay(new ClaimOperation(operations), new AuthorizeOperation(operations),
+        new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms));
+      const resolver = new PgCallContextResolver(adminPool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository));
+      tools = { pool: adminPool, resolver, dispatchRelay, relayToken: new HmacRelayToken(keys),
+        permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
+        isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
+    }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);
     callRecoveryLoop = new BackgroundScanLoop(async () => {

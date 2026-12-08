@@ -4,15 +4,21 @@ import type { AddressInfo } from 'node:net';
 import { expect, it, vi } from 'vitest';
 import { readConfig } from '../../src/config.js';
 import { createApp } from '../../src/http/app.js';
-import { toolsFinishPath, twilioInboundPath, twilioProgressPath } from '../../src/http/twilio-voice-routes.js';
+import { toolsFinishPath, twilioInboundPath, twilioProgressPath, twilioToolTransportVerifier } from '../../src/http/twilio-voice-routes.js';
 import { AesGcmAuditCodec } from '../../src/infrastructure/audit-codec.js';
 import { AuditBudgetStore, registerAuditKey } from '../../src/infrastructure/database/audit-budget.js';
 import { PgCallLifecycleRepository } from '../../src/infrastructure/database/call-lifecycle-repository.js';
+import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
 import { PgTwilioVoiceRepository } from '../../src/infrastructure/database/twilio-voice-repository.js';
+import { PgCallContextResolver } from '../../src/infrastructure/pg-call-context-resolver.js';
+import { HmacRelayToken } from '../../src/infrastructure/relay-token.js';
+import { TwilioSmsPort, twilioSmsProfile } from '../../src/infrastructure/twilio-sms-port.js';
 import { TwilioVoiceApi, twilioVoiceProfile } from '../../src/infrastructure/twilio-voice-api.js';
 import { ApplyAiFacts } from '../../src/modules/calls/application/apply-ai-facts.js';
+import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src/modules/calls/application/manage-operation.js';
 import { ReconcileCallLifecycle } from '../../src/modules/calls/application/reconcile-call-lifecycle.js';
 import { RecoverUnboundVoice } from '../../src/modules/calls/application/recover-unbound-voice.js';
+import { DispatchRelay } from '../../src/modules/relay/application/dispatch-relay.js';
 import { withAdmissionFixture } from '../helpers/admission-fixtures.js';
 
 const config = readConfig({
@@ -21,6 +27,8 @@ const config = readConfig({
   TWILIO_AUTH_TOKEN: '3'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
   TWILIO_SECOND_TEST_CALLER_NUMBER: '+15005550003',
   ELEVENLABS_SIP_USERNAME: 'voice-test', ELEVENLABS_SIP_PASSWORD: 'a&"<', ELEVENLABS_TOOLS_TOKEN: '4'.repeat(64),
+  TWILIO_API_KEY_SID: `SK${'1'.repeat(32)}`, TWILIO_API_KEY_SECRET: '9'.repeat(32),
+  TWILIO_MESSAGING_SERVICE_SID: `MG${'1'.repeat(32)}`, TWILIO_SMS_TEST_RECIPIENT: '+48500111222',
 });
 
 it('discovers a unique dialed child after missing all callbacks and keeps an absent child unresolved', async () => {
@@ -75,7 +83,9 @@ const inactivePilotParent = `CA${'9'.repeat(32)}`;
 it('uses signed Twilio routes, durable finish authorization and metadata-only settlement after restart', async () => {
   await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
     const tenantId = await makeTenant({ pilot: 'NOT_ACTIVATED' });
-    await client.query('UPDATE tenant_config SET voice_profile_ref=$1 WHERE tenant_id=$2', [twilioVoiceProfile, tenantId]);
+    const sms = config.twilioSms!;
+    await client.query('UPDATE tenant_config SET voice_profile_ref=$1, sms_profile_ref=$2, employee_phone=$3 WHERE tenant_id=$4',
+      [twilioVoiceProfile, twilioSmsProfile, sms.TWILIO_SMS_TEST_RECIPIENT, tenantId]);
     await registerAuditKey(client, keys.writerId('audit'));
     const budget = new AuditBudgetStore(fixture.createPool());
     const reserve = () => budget.reserve(keys.writerId('audit'), 3);
@@ -99,10 +109,27 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
     });
     const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, providerFetch);
     const lifecycle = new PgCallLifecycleRepository(pool, codec, twilioVoiceProfile);
+    const repository = new PgTwilioVoiceRepository(pool, keys);
+    const smsFetch = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe(`https://api.dublin.ie1.twilio.com/2010-04-01/Accounts/${voice.TWILIO_ACCOUNT_SID}/Messages.json`);
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+      expect(Object.fromEntries(init!.body as URLSearchParams)).toMatchObject({
+        To: sms.TWILIO_SMS_TEST_RECIPIENT, MessagingServiceSid: sms.TWILIO_MESSAGING_SERVICE_SID,
+        SmartEncoded: 'false', ContentRetention: 'discard', AddressRetention: 'obfuscate',
+      });
+      expect((init!.body as URLSearchParams).get('Body')).toContain('Łucja Próbna');
+      return Response.json({ sid: `SM${'7'.repeat(32)}`, account_sid: voice.TWILIO_ACCOUNT_SID,
+        messaging_service_sid: sms.TWILIO_MESSAGING_SERVICE_SID, status: 'accepted' }, { status: 201 });
+    });
+    const operations = new PgCallOperationRepository(pool, keys, codec);
+    const dispatchRelay = new DispatchRelay(new ClaimOperation(operations), new AuthorizeOperation(operations),
+      new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, sms, smsFetch));
     let ready = false;
     const server = createApp({ config, isReady: () => ready, reportInternalError: vi.fn(),
-      twilioVoice: { config: voice, api, repository: new PgTwilioVoiceRepository(pool, keys), admit,
-        apply: new ApplyAiFacts(lifecycle), reserve } }).listen(0, '127.0.0.1');
+      twilioVoice: { config: voice, api, repository, admit, apply: new ApplyAiFacts(lifecycle), reserve },
+      tools: { pool, resolver: new PgCallContextResolver(pool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository)),
+        dispatchRelay, relayToken: new HmacRelayToken(keys), permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
+        isReady: () => ready, reportInternalError: vi.fn() } }).listen(0, '127.0.0.1');
     let answeredAt: string;
     try {
       await once(server, 'listening');
@@ -151,7 +178,15 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
         method: 'POST', headers: { authorization: `Bearer ${voice.ELEVENLABS_TOOLS_TOKEN}`,
           'x-gloso-probe-correlation': binding, 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
+      const request = { client_name: 'Łucja Próbna', contact_phone: '+12025550190',
+        vehicle: { make: 'Fiat', model: 'Panda' }, problem_description: 'Próba świateł',
+        preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' };
+      const tool = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(origin + path, {
+        method: 'POST', headers: { authorization: `Bearer ${voice.ELEVENLABS_TOOLS_TOKEN}`,
+          'x-gloso-probe-correlation': correlation!, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+      });
       expect((await finish(correlation!)).status).toBe(409);
+      expect((await tool('/tools/relay', request)).status).toBe(401);
       answeredAt = new Date().toUTCString();
       const progress = { AccountSid: voice.TWILIO_ACCOUNT_SID, ParentCallSid: parent, CallSid: child,
         Timestamp: answeredAt, CallStatus: 'in-progress', SequenceNumber: '1', CallbackSource: 'call-progress-events' };
@@ -160,6 +195,22 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
       expect((await post(twilioProgressPath, progress)).status).toBe(204);
       expect((await post(twilioProgressPath, { ...progress, CallSid: `CA${'8'.repeat(32)}` })).status).toBe(403);
       expect((await sessionRow()).ai_state).toBe('ACTIVE');
+      expect((await tool('/tools/bookings', {})).status).toBe(404);
+      expect((await tool('/tools/relay', request, { 'x-test-call-id': 'test-only' })).status).toBe(401);
+      expect((await tool('/tools/relay', request, { 'x-gloso-probe-correlation': `${correlation!.slice(0, -64)}${'0'.repeat(64)}` })).status).toBe(401);
+      expect(await (await tool('/tools/relay', { ...request, contact_phone: null })).json()).toEqual({
+        code: 'INCOMPLETE_REQUEST', missing_fields: ['contact_phone'],
+      });
+      expect(smsFetch).not.toHaveBeenCalled();
+      expect((await client.query('SELECT 1 FROM public.operations WHERE tenant_id=$1', [tenantId])).rowCount).toBe(0);
+      expect(await (await tool('/tools/relay', request)).json()).toEqual({
+        status: 'RELAY_ACCEPTED_BY_PROVIDER', reason: 'WORKSHOP_RELAY_MODE', visit_confirmed: false,
+      });
+      expect(await (await tool('/tools/relay', { ...request, problem_description: 'Inna usterka' })).json())
+        .toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', operation_kind: 'RELAY_SMS' });
+      expect(smsFetch).toHaveBeenCalledTimes(1);
+      expect((await client.query('SELECT status, dispatch_attempt FROM public.operations WHERE tenant_id=$1', [tenantId])).rows)
+        .toEqual([{ status: 'COMPLETED', dispatch_attempt: 1 }]);
       expect((await finish(correlation!, { action: 'finish', callId: competingParent })).status).toBe(400);
       expect((await finish(`${correlation!.slice(0, -64)}${'0'.repeat(64)}`)).status).toBe(403);
       const attempts = await Promise.all([finish(correlation!), finish(correlation!)]);

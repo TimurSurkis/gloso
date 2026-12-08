@@ -41,6 +41,14 @@ const twilioSchema = z.object({
 });
 export type TwilioVoiceConfig = z.infer<typeof twilioSchema>;
 
+const twilioSmsSchema = z.object({
+  TWILIO_API_KEY_SID: z.string().regex(/^SK[0-9a-f]{32}$/i),
+  TWILIO_API_KEY_SECRET: z.string().regex(/^[0-9a-z]{16,128}$/i),
+  TWILIO_MESSAGING_SERVICE_SID: z.string().regex(/^MG[0-9a-f]{32}$/i),
+  TWILIO_SMS_TEST_RECIPIENT: z.string().regex(/^\+48[1-9]\d{8}$/),
+});
+export type TwilioSmsConfig = z.infer<typeof twilioSmsSchema>;
+
 export class ConfigurationError extends Error {
   constructor(readonly code: 'CONFIGURATION_INVALID' | 'PRODUCTION_NOT_SUPPORTED') {
     super(code);
@@ -58,6 +66,7 @@ export interface RuntimeConfig {
   readonly mockProviderUrl?: string;
   readonly mockCallEventsToken?: string;
   readonly twilioVoice?: Readonly<TwilioVoiceConfig>;
+  readonly twilioSms?: Readonly<TwilioSmsConfig>;
   /** Local R-06 Telegram delivery target; absent disables the alert worker. */
   readonly telegram?: {
     readonly apiUrl: string;
@@ -99,6 +108,17 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     }
     twilioVoice = Object.freeze(live.data);
   }
+  let twilioSms: RuntimeConfig['twilioSms'];
+  if (Object.keys(twilioSmsSchema.shape).some((key) => env[key] !== undefined)) {
+    const sms = twilioSmsSchema.safeParse(env);
+    if (!sms.success || value.NODE_ENV !== 'test' || twilioVoice === undefined
+      || [twilioVoice.TWILIO_VOICE_NUMBER, twilioVoice.TWILIO_TEST_CALLER_NUMBER, twilioVoice.TWILIO_SECOND_TEST_CALLER_NUMBER]
+        .includes(sms.data.TWILIO_SMS_TEST_RECIPIENT)
+      || [twilioVoice.TWILIO_AUTH_TOKEN, twilioVoice.ELEVENLABS_TOOLS_TOKEN, ...adminTokens].includes(sms.data.TWILIO_API_KEY_SECRET)) {
+      throw new ConfigurationError('CONFIGURATION_INVALID');
+    }
+    twilioSms = Object.freeze(sms.data);
+  }
   const mockCallEventsToken = value.MOCK_CALL_EVENTS_TOKEN;
   if (mockCallEventsToken !== undefined && (value.MOCK_PROVIDER_URL === undefined
     || adminTokens.includes(mockCallEventsToken) || mockCallEventsToken === env['TOOLS_MOCK_TOKEN'])) {
@@ -122,6 +142,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),
     ...(mockCallEventsToken === undefined ? {} : { mockCallEventsToken }),
     ...(twilioVoice === undefined ? {} : { twilioVoice }),
+    ...(twilioSms === undefined ? {} : { twilioSms }),
     ...(telegram === undefined ? {} : { telegram }),
   });
 }

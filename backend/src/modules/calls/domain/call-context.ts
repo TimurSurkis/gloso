@@ -16,6 +16,8 @@ export interface CallContext {
 export interface TransportCredentials {
   /** Authenticated transport material (headers/token), already verified syntax. */
   readonly authorization: string | null;
+  /** Opaque SIP transport proof; exclusively populated from the provider header. */
+  readonly sipCorrelation?: string;
   /** Local-mock-only test header; production composition must reject it. */
   readonly testCallId: string | null;
 }

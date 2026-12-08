@@ -40,15 +40,11 @@ export type { RelayBodyInput } from '../modules/relay/application/relay-sms.js';
 const TOOLS_BODY_LIMIT = 16 * 1024;
 const CONTEXT_BODY_LIMIT = 2 * 1024;
 
-export interface ToolsDependencies {
+export interface RelayToolsDependencies {
   readonly pool: Pool;
   readonly resolver: CallContextResolver;
-  readonly dispatchBooking: DispatchBooking;
   readonly dispatchRelay: DispatchRelay;
-  readonly slotToken: SlotTokenCodec;
   readonly relayToken: RelayTokenCodec;
-  readonly calendar: CalendarPort;
-  readonly holidays: HolidayCalendar;
   readonly permitProvider: () => Promise<EncryptionPermit>;
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
@@ -56,6 +52,13 @@ export interface ToolsDependencies {
   readonly renderRelayBody?: (input: RelayBodyInput) => string;
   /** Test seam only; production uses the real clock. */
   readonly now?: () => Date;
+}
+
+export interface ToolsDependencies extends RelayToolsDependencies {
+  readonly dispatchBooking: DispatchBooking;
+  readonly slotToken: SlotTokenCodec;
+  readonly calendar: CalendarPort;
+  readonly holidays: HolidayCalendar;
 }
 
 class ToolError extends Error {
@@ -76,17 +79,20 @@ class ToolsRateLimits {
 }
 
 function transportOf(request: Request): TransportCredentials {
-  const auth = request.headers.authorization;
-  const test = request.headers['x-test-call-id'];
+  const auth = request.headersDistinct.authorization;
+  const test = request.headersDistinct['x-test-call-id'];
+  const correlation = request.headersDistinct['x-gloso-probe-correlation'];
   return {
-    authorization: typeof auth === 'string' ? auth : null,
-    testCallId: typeof test === 'string' ? test : null,
+    authorization: auth?.length === 1 ? auth[0]! : null,
+    testCallId: test?.length === 1 ? test[0]! : null,
+    ...(correlation?.length === 1 && test === undefined ? { sipCorrelation: correlation[0]! } : {}),
   };
 }
 
 async function readToolsJson(request: Request, limit: number): Promise<unknown> {
   const ct = request.headers['content-type'];
-  if (typeof ct !== 'string' || !/^application\/json\s*(;\s*charset=utf-8)?$/i.test(ct))
+  if (request.headers['content-encoding'] !== undefined
+    || typeof ct !== 'string' || !/^application\/json\s*(;\s*charset=utf-8)?$/i.test(ct))
     throw new ToolError(415, 'UNSUPPORTED_MEDIA_TYPE');
   const declared = request.headers['content-length'];
   if (declared !== undefined && (declared.trim() === '' || !/^\d+$/.test(declared) || Number(declared) > limit
@@ -190,9 +196,9 @@ async function readAvailabilityState(pool: Pool, tenantId: string, callId: strin
   return result.rows[0] ?? null;
 }
 
-function nowOf(deps: ToolsDependencies): Date { return deps.now?.() ?? new Date(); }
+function nowOf(deps: RelayToolsDependencies): Date { return deps.now?.() ?? new Date(); }
 
-function issueRelayToken(deps: ToolsDependencies, context: CallContext, configVersion: string,
+function issueRelayToken(deps: RelayToolsDependencies, context: CallContext, configVersion: string,
   reason: RelayReason, now: Date, sessionExpiry: Date): string {
   try {
     return deps.relayToken.issue({ tenantId: context.tenantId, callId: context.callId, configVersion, reason },
@@ -210,10 +216,11 @@ function parseStoredSchedule(value: unknown): Schedule {
   return { weekly: parsed.data.weekly, exceptions: parsed.data.exceptions };
 }
 
-export function toolsRoutes(deps: ToolsDependencies): Router {
+export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): Router {
   const router = Router({ caseSensitive: true, strict: true });
   const limits = new ToolsRateLimits();
   const renderRelay = deps.renderRelayBody ?? renderRelayBody;
+  const booking = 'dispatchBooking' in deps ? deps : undefined;
 
   const handler = (path: string, limit: number,
     run: (request: Request, body: unknown, context: CallContext) => Promise<{ status: number; body: unknown }>) => {
@@ -269,7 +276,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     const active = s.aiState === 'ACTIVE' && s.presence === 'CONNECTED';
     const gate = await deps.pool.query<{ state: string }>(`SELECT state FROM public.booking_gates WHERE tenant_id=$1`, [context.tenantId]);
     const gateOpen = (gate.rows[0]?.state ?? 'IDLE') === 'IDLE';
-    const newBookingAllowed = active && handling === 'OPEN' && c.mode === 'CALENDAR' && gateOpen;
+    const newBookingAllowed = booking !== undefined && active && handling === 'OPEN' && c.mode === 'CALENDAR' && gateOpen;
     // Context issues a signed UNKNOWN_SERVICE proof only for an empty enabled
     // catalogue in CALENDAR with no higher-priority mode/recovery reason.
     const now = nowOf(deps);
@@ -286,7 +293,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
   });
 
   // ---- POST /tools/availability ----
-  handler('/tools/availability', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+  if (booking !== undefined) handler('/tools/availability', TOOLS_BODY_LIMIT, async (_request, body, context) => {
     const req = parseAvailabilityRequest(body);
     const state = await readAvailabilityState(deps.pool, context.tenantId, context.callId);
     if (state === null) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
@@ -338,7 +345,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     const bufferMs = state.buffer * 60_000;
     let busy;
     try {
-      busy = await deps.calendar.readBusy(
+      busy = await booking.calendar.readBusy(
         { calendarRef: state.calendarRef, profileRef: state.calendarProfileRef },
         new Date(effectiveStart - bufferMs), new Date(effectiveEnd + bufferMs));
     } catch { busy = { status: 'UNAVAILABLE' as const }; }
@@ -350,7 +357,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     let found;
     try {
       found = findAvailableSlots({
-        now, schedule, holidays: deps.holidays, closeOnPublicHolidays: state.closeOnHolidays,
+        now, schedule, holidays: booking.holidays, closeOnPublicHolidays: state.closeOnHolidays,
         minimumLeadMinutes: state.minimumLead, horizonDays: state.horizonDays,
         slotStepMinutes: state.slotStep, bufferMinutes: state.buffer,
         durationMinutes: service.durationMinutes,
@@ -374,7 +381,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     let slots;
     try {
       slots = selected.map((slot) => ({
-        slot_id: deps.slotToken.issue({ tenantId: context.tenantId, callId: context.callId,
+        slot_id: booking.slotToken.issue({ tenantId: context.tenantId, callId: context.callId,
           serviceId: req.serviceId!, startAt: slot.start, endAt: slot.end, configVersion: state.configVersion },
           now, state.expiresAt),
         start_at: slot.start.toISOString(), end_at: slot.end.toISOString(),
@@ -385,7 +392,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
   });
 
   // ---- POST /tools/bookings ----
-  handler('/tools/bookings', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+  if (booking !== undefined) handler('/tools/bookings', TOOLS_BODY_LIMIT, async (_request, body, context) => {
     // D-078: complete missing scan BEFORE any format check / external action / gate.
     const missing = scanMissing('bookings', body);
     if (missing.length > 0) toolsIncomplete(missing);
@@ -399,14 +406,14 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
 
     // slot token: signature/ownership/format first (403), expiry only safe lookup (STALE_SLOT)
     const now = nowOf(deps);
-    const verification = deps.slotToken.verify(req.slotId, now);
+    const verification = booking.slotToken.verify(req.slotId, now);
     if (verification.status === 'INVALID') throw new ToolError(403, 'FORBIDDEN');
     const claims = verification.claims;
     if (claims.tenantId !== context.tenantId || claims.callId !== context.callId) throw new ToolError(403, 'FORBIDDEN');
 
     // R-05 §10: EXPIRED slot may only find an existing key; never insert.
     if (verification.status === 'EXPIRED') {
-      const lookup = await deps.dispatchBooking.lookup({ tenantId: context.tenantId, callId: context.callId },
+      const lookup = await booking.dispatchBooking.lookup({ tenantId: context.tenantId, callId: context.callId },
         { serviceId: claims.serviceId, startAt: claims.startAt, endAt: claims.endAt, configVersion: claims.configVersion });
       if (lookup?.status === 'DEPENDENCY_UNAVAILABLE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
       if (lookup?.status === 'CALL_CONTEXT_EXPIRED') throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
@@ -419,7 +426,7 @@ export function toolsRoutes(deps: ToolsDependencies): Router {
     };
 
     const permit = await deps.permitProvider();
-    const result = await deps.dispatchBooking.execute({
+    const result = await booking.dispatchBooking.execute({
       trusted: { tenantId: context.tenantId, callId: context.callId },
       slot: { serviceId: claims.serviceId, startAt: claims.startAt, endAt: claims.endAt, configVersion: claims.configVersion },
       content,

@@ -7,7 +7,7 @@ import { adminRoutes } from './admin-routes.js';
 import type { AdminActions } from './admin-routes.js';
 import { AdminRateLimits } from './admin-transport.js';
 import { toolsRoutes } from './tools-routes.js';
-import type { ToolsDependencies } from './tools-routes.js';
+import type { RelayToolsDependencies, ToolsDependencies } from './tools-routes.js';
 import { mockCallEventRoutes } from './mock-call-event-routes.js';
 import type { MockCallEventsDependencies } from './mock-call-event-routes.js';
 import { twilioVoiceRoutes } from './twilio-voice-routes.js';
@@ -18,7 +18,7 @@ export interface AppDependencies {
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
   readonly admin?: AdminActions;
-  readonly tools?: ToolsDependencies;
+  readonly tools?: ToolsDependencies | RelayToolsDependencies;
   readonly mockCallEvents?: MockCallEventsDependencies;
   readonly twilioVoice?: TwilioVoiceDependencies;
 }

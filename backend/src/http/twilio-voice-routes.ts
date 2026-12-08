@@ -3,6 +3,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import type { TwilioVoiceConfig } from '../config.js';
 import type { PgTwilioVoiceRepository } from '../infrastructure/database/twilio-voice-repository.js';
+import type { TransportVerifier } from '../infrastructure/pg-call-context-resolver.js';
 import { twilioCallSid, twilioVoiceProfile, xmlAttribute } from '../infrastructure/twilio-voice-api.js';
 import type { TwilioVoiceApi } from '../infrastructure/twilio-voice-api.js';
 import type { AdmitCall } from '../modules/calls/application/admit-call.js';
@@ -18,6 +19,15 @@ export const toolsFinishPath = '/tools/finish_call';
 const denial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent jest teraz niedostępny. Prosimy spróbować później.</Say><Hangup/></Response>';
 const busyDenial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent prowadzi teraz inną rozmowę. Prosimy zadzwonić ponownie za chwilę.</Say><Hangup/></Response>';
 const terminal = new Set(['completed', 'busy', 'canceled', 'failed', 'no-answer']);
+
+export function twilioToolTransportVerifier(token: string,
+  repository: Pick<PgTwilioVoiceRepository, 'verifyConnectedTool'>): TransportVerifier {
+  return async ({ authorization, sipCorrelation }) => {
+    if (sipCorrelation === undefined || !authenticateBearer(authorization ?? undefined, [token])) return null;
+    const callId = await repository.verifyConnectedTool(sipCorrelation);
+    return callId === null ? null : { callId, providerProfileRef: twilioVoiceProfile };
+  };
+}
 
 export interface TwilioVoiceDependencies {
   readonly config: Readonly<TwilioVoiceConfig>;

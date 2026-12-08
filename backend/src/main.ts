@@ -113,6 +113,7 @@ try {
         new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms));
       const resolver = new PgCallContextResolver(adminPool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository));
       tools = { pool: adminPool, resolver, dispatchRelay, relayToken: new HmacRelayToken(keys),
+        stagingRelayReplay: config.stagingRelayReplay === true,
         permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
         isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
     }

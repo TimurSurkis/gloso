@@ -48,6 +48,7 @@ export interface RelayToolsDependencies {
   readonly permitProvider: () => Promise<EncryptionPermit>;
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
+  readonly stagingRelayReplay?: boolean;
   /** Memory-only SMS body renderer for a single relay request. */
   readonly renderRelayBody?: (input: RelayBodyInput) => string;
   /** Test seam only; production uses the real clock. */
@@ -462,7 +463,7 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
   });
 
   // ---- POST /tools/relay ----
-  handler('/tools/relay', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+  const runRelay = async (_request: Request, body: unknown, context: CallContext) => {
     // D-078: full missing scan first; missing intent is NOT added to missing list.
     const missing = scanMissing('relay', body);
     if (missing.length > 0) toolsIncomplete(missing);
@@ -542,7 +543,35 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       case 'NOT_DISPATCHED': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
       default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
     }
-  });
+  };
+  handler('/tools/relay', TOOLS_BODY_LIMIT, runRelay);
+
+  if (deps.stagingRelayReplay === true) {
+    handler('/tools/staging/relay-replay', TOOLS_BODY_LIMIT, async (request, body, context) => {
+      const { authorization, sipCorrelation } = transportOf(request);
+      if (authorization === null || sipCorrelation === undefined) throw new ToolError(401, 'UNAUTHORIZED');
+      const result = await runRelay(request, body, context);
+      const accepted = result.body as { status?: unknown };
+      if (result.status !== 200 || accepted.status !== 'RELAY_ACCEPTED_BY_PROVIDER') return result;
+
+      // Re-enter the actual HTTP route with the same trusted SIP binding. The destination
+      // is fixed to this listener; no host, URL or extra headers are copied from the caller.
+      let replayCheck = 'NOT_VERIFIED';
+      try {
+        const replay = await fetch(`http://127.0.0.1:${request.socket.localPort}/tools/relay`, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3_000),
+          headers: { authorization, 'x-gloso-probe-correlation': sipCorrelation, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const outcome = await replay.json() as { status?: unknown; operation_kind?: unknown; operation_status?: unknown };
+        if (replay.status === 200 && outcome.status === 'OPERATION_REPLAY'
+          && outcome.operation_kind === 'RELAY_SMS' && outcome.operation_status === 'COMPLETED') {
+          replayCheck = 'OPERATION_REPLAY';
+        }
+      } catch { /* The original provider acceptance still stands. */ }
+      return { status: 200, body: { ...accepted, replay_check: replayCheck } };
+    });
+  }
 
   return router;
 }

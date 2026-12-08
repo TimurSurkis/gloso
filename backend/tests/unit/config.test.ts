@@ -82,6 +82,12 @@ describe('runtime configuration', () => {
       .toThrow('CONFIGURATION_INVALID');
     const hosted = { ...env, GLOSO_NEON_STAGING: 'enabled' };
     expect(readConfig(hosted).host).toBe('0.0.0.0');
+    const replay = { GLOSO_STAGING_RELAY_REPLAY: 'enabled' };
+    expect(readConfig({ ...hosted, ...sms }).stagingRelayReplay).toBeUndefined();
+    expect(readConfig({ ...hosted, ...sms, ...replay }).stagingRelayReplay).toBe(true);
+    expect(() => readConfig({ ...hosted, ...replay })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ...sms, ...replay })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...sms, ...replay, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
     expect(readConfig({ ...hosted, HTTP_HOST: '127.0.0.1' }).host).toBe('127.0.0.1');
     expect(() => readConfig({ ...hosted, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...hosted, PROVIDER_MODE: 'mock' })).toThrow('CONFIGURATION_INVALID');

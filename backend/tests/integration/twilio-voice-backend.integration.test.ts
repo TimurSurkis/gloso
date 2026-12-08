@@ -80,7 +80,17 @@ const child = `CA${'6'.repeat(32)}`;
 const competingParent = `CA${'7'.repeat(32)}`;
 const inactivePilotParent = `CA${'9'.repeat(32)}`;
 
-it('uses signed Twilio routes, durable finish authorization and metadata-only settlement after restart', async () => {
+it.each([
+  {
+    providerOutcome: 'accepted',
+    toolResult: { status: 'RELAY_ACCEPTED_BY_PROVIDER', reason: 'WORKSHOP_RELAY_MODE', visit_confirmed: false },
+    operationStatus: 'COMPLETED',
+  },
+  { providerOutcome: 'timeout', toolResult: { status: 'PENDING_VERIFICATION' }, operationStatus: 'UNCERTAIN' },
+  { providerOutcome: 'rejected', toolResult: { status: 'RELAY_FAILED' }, operationStatus: 'FAILED' },
+])('uses signed Twilio routes, handles SMS $providerOutcome and settles voice after restart', async ({
+  providerOutcome, toolResult, operationStatus,
+}) => {
   await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
     const tenantId = await makeTenant({ pilot: 'NOT_ACTIVATED' });
     const sms = config.twilioSms!;
@@ -118,6 +128,15 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
         SmartEncoded: 'false', ContentRetention: 'discard', AddressRetention: 'obfuscate',
       });
       expect((init!.body as URLSearchParams).get('Body')).toContain('Łucja Próbna');
+      if (providerOutcome === 'timeout') {
+        const signal = init!.signal!;
+        await new Promise<never>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      if (providerOutcome === 'rejected') {
+        return Response.json({ code: 21610, message: 'raw provider detail' }, { status: 400 });
+      }
       return Response.json({ sid: `SM${'7'.repeat(32)}`, account_sid: voice.TWILIO_ACCOUNT_SID,
         messaging_service_sid: sms.TWILIO_MESSAGING_SERVICE_SID, status: 'accepted' }, { status: 201 });
     });
@@ -128,6 +147,7 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
     const server = createApp({ config, isReady: () => ready, reportInternalError: vi.fn(),
       twilioVoice: { config: voice, api, repository, admit, apply: new ApplyAiFacts(lifecycle), reserve },
       tools: { pool, resolver: new PgCallContextResolver(pool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository)),
+        stagingRelayReplay: providerOutcome !== 'rejected',
         dispatchRelay, relayToken: new HmacRelayToken(keys), permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
         isReady: () => ready, reportInternalError: vi.fn() } }).listen(0, '127.0.0.1');
     let answeredAt: string;
@@ -187,6 +207,8 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
       });
       expect((await finish(correlation!)).status).toBe(409);
       expect((await tool('/tools/relay', request)).status).toBe(401);
+      const replayPath = '/tools/staging/relay-replay';
+      expect((await tool(replayPath, request)).status).toBe(providerOutcome === 'rejected' ? 404 : 401);
       answeredAt = new Date().toUTCString();
       const progress = { AccountSid: voice.TWILIO_ACCOUNT_SID, ParentCallSid: parent, CallSid: child,
         Timestamp: answeredAt, CallStatus: 'in-progress', SequenceNumber: '1', CallbackSource: 'call-progress-events' };
@@ -203,14 +225,15 @@ it('uses signed Twilio routes, durable finish authorization and metadata-only se
       });
       expect(smsFetch).not.toHaveBeenCalled();
       expect((await client.query('SELECT 1 FROM public.operations WHERE tenant_id=$1', [tenantId])).rowCount).toBe(0);
-      expect(await (await tool('/tools/relay', request)).json()).toEqual({
-        status: 'RELAY_ACCEPTED_BY_PROVIDER', reason: 'WORKSHOP_RELAY_MODE', visit_confirmed: false,
-      });
+      const relayResponse = await tool(providerOutcome === 'rejected' ? '/tools/relay' : replayPath, request);
+      expect(relayResponse.status).toBe(200);
+      expect(await relayResponse.json()).toEqual(providerOutcome === 'accepted'
+        ? { ...toolResult, replay_check: 'OPERATION_REPLAY' } : toolResult);
       expect(await (await tool('/tools/relay', { ...request, problem_description: 'Inna usterka' })).json())
-        .toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', operation_kind: 'RELAY_SMS' });
+        .toMatchObject({ status: 'OPERATION_REPLAY', operation_status: operationStatus, operation_kind: 'RELAY_SMS' });
       expect(smsFetch).toHaveBeenCalledTimes(1);
       expect((await client.query('SELECT status, dispatch_attempt FROM public.operations WHERE tenant_id=$1', [tenantId])).rows)
-        .toEqual([{ status: 'COMPLETED', dispatch_attempt: 1 }]);
+        .toEqual([{ status: operationStatus, dispatch_attempt: 1 }]);
       expect((await finish(correlation!, { action: 'finish', callId: competingParent })).status).toBe(400);
       expect((await finish(`${correlation!.slice(0, -64)}${'0'.repeat(64)}`)).status).toBe(403);
       const attempts = await Promise.all([finish(correlation!), finish(correlation!)]);

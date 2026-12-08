@@ -11,6 +11,7 @@ const environmentSchema = z.object({
   HTTP_HOST: z.enum(['127.0.0.1', '0.0.0.0']).optional(),
   GLOSO_NEON_STAGING: z.literal('enabled').optional(),
   GLOSO_STAGING_RELAY_REPLAY: z.literal('enabled').optional(),
+  GLOSO_STAGING_RELAY_TIMEOUT: z.literal('enabled').optional(),
   HTTP_PORT: z.string().regex(/^(0|[1-9][0-9]{0,4})$/).default('3000')
     .transform(Number).pipe(z.number().int().min(0).max(65_535)),
   ADMIN_API_TOKEN: token,
@@ -69,6 +70,7 @@ export interface RuntimeConfig {
   readonly twilioVoice?: Readonly<TwilioVoiceConfig>;
   readonly twilioSms?: Readonly<TwilioSmsConfig>;
   readonly stagingRelayReplay?: true;
+  readonly stagingRelayTimeout?: true;
   /** Local R-06 Telegram delivery target; absent disables the alert worker. */
   readonly telegram?: {
     readonly apiUrl: string;
@@ -121,7 +123,8 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     twilioSms = Object.freeze(sms.data);
   }
   const stagingRelayReplay = value.GLOSO_STAGING_RELAY_REPLAY === 'enabled';
-  if (stagingRelayReplay && (!staging || twilioSms === undefined)) {
+  const stagingRelayTimeout = value.GLOSO_STAGING_RELAY_TIMEOUT === 'enabled';
+  if ((stagingRelayReplay || stagingRelayTimeout) && (!staging || twilioSms === undefined)) {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }
   const mockCallEventsToken = value.MOCK_CALL_EVENTS_TOKEN;
@@ -144,6 +147,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     host: value.HTTP_HOST ?? (staging ? '0.0.0.0' : '127.0.0.1'),
     port: value.HTTP_PORT,
     ...(stagingRelayReplay ? { stagingRelayReplay } : {}),
+    ...(stagingRelayTimeout ? { stagingRelayTimeout } : {}),
     adminTokens: Object.freeze(adminTokens),
     ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),
     ...(mockCallEventsToken === undefined ? {} : { mockCallEventsToken }),

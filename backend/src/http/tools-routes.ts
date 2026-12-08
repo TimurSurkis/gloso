@@ -49,6 +49,7 @@ export interface RelayToolsDependencies {
   readonly isReady: () => boolean;
   readonly reportInternalError: () => void;
   readonly stagingRelayReplay?: boolean;
+  readonly stagingRelayTimeout?: DispatchRelay;
   /** Memory-only SMS body renderer for a single relay request. */
   readonly renderRelayBody?: (input: RelayBodyInput) => string;
   /** Test seam only; production uses the real clock. */
@@ -463,7 +464,7 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
   });
 
   // ---- POST /tools/relay ----
-  const runRelay = async (_request: Request, body: unknown, context: CallContext) => {
+  const runRelay = async (dispatchRelay: DispatchRelay, body: unknown, context: CallContext) => {
     // D-078: full missing scan first; missing intent is NOT added to missing list.
     const missing = scanMissing('relay', body);
     if (missing.length > 0) toolsIncomplete(missing);
@@ -490,7 +491,7 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
     // R-05 §10: an existing stable RELAY key is found before any freshness
     // check, so a repeat with a stale/missing proof still returns the original
     // technical result. Lookup never creates an operation intent.
-    const lookup = await deps.dispatchRelay.lookup({ tenantId: context.tenantId, callId: context.callId });
+    const lookup = await dispatchRelay.lookup({ tenantId: context.tenantId, callId: context.callId });
     if (lookup?.status === 'DEPENDENCY_UNAVAILABLE') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
     if (lookup?.status === 'CALL_CONTEXT_EXPIRED') throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
     if (lookup?.status === 'OPERATION_REPLAY') return replayResult(lookup);
@@ -526,7 +527,7 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       throw new ToolError(400, 'INVALID_REQUEST', { invalid_fields: [{ field: '$', code: 'MESSAGE_TOO_LONG' }] });
 
     const permit = await deps.permitProvider();
-    const result = await deps.dispatchRelay.execute({ trusted: { tenantId: context.tenantId, callId: context.callId }, body: rendered.body }, permit);
+    const result = await dispatchRelay.execute({ trusted: { tenantId: context.tenantId, callId: context.callId }, body: rendered.body }, permit);
 
     switch (result.status) {
       case 'COMPLETED': return { status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', reason, visit_confirmed: false } };
@@ -544,13 +545,19 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
     }
   };
-  handler('/tools/relay', TOOLS_BODY_LIMIT, runRelay);
+  handler('/tools/relay', TOOLS_BODY_LIMIT, (_request, body, context) => runRelay(deps.dispatchRelay, body, context));
+
+  const timeoutDispatch = deps.stagingRelayTimeout;
+  if (timeoutDispatch !== undefined) {
+    handler('/tools/staging/relay-timeout', TOOLS_BODY_LIMIT,
+      (_request, body, context) => runRelay(timeoutDispatch, body, context));
+  }
 
   if (deps.stagingRelayReplay === true) {
     handler('/tools/staging/relay-replay', TOOLS_BODY_LIMIT, async (request, body, context) => {
       const { authorization, sipCorrelation } = transportOf(request);
       if (authorization === null || sipCorrelation === undefined) throw new ToolError(401, 'UNAUTHORIZED');
-      const result = await runRelay(request, body, context);
+      const result = await runRelay(deps.dispatchRelay, body, context);
       const accepted = result.body as { status?: unknown };
       if (result.status !== 200 || accepted.status !== 'RELAY_ACCEPTED_BY_PROVIDER') return result;
 

@@ -88,6 +88,12 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...hosted, ...replay })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, ...sms, ...replay })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...hosted, ...sms, ...replay, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+    const timeout = { GLOSO_STAGING_RELAY_TIMEOUT: 'enabled' };
+    expect(readConfig({ ...hosted, ...sms }).stagingRelayTimeout).toBeUndefined();
+    expect(readConfig({ ...hosted, ...sms, ...timeout }).stagingRelayTimeout).toBe(true);
+    expect(() => readConfig({ ...hosted, ...timeout })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, ...sms, ...timeout })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...sms, ...timeout, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
     expect(readConfig({ ...hosted, HTTP_HOST: '127.0.0.1' }).host).toBe('127.0.0.1');
     expect(() => readConfig({ ...hosted, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...hosted, PROVIDER_MODE: 'mock' })).toThrow('CONFIGURATION_INVALID');

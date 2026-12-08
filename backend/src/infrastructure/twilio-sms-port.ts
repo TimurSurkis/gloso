@@ -8,6 +8,16 @@ const acceptedStatuses = new Set(['accepted', 'queued', 'sending', 'sent', 'deli
 // Invalid destination, invalid sender, opted-out recipient, disabled geography.
 const permanentRejections = new Set([21211, 21606, 21610, 21408]);
 
+/** Staging injection: let the adapter's own timeout abort without any network I/O. */
+export const stagingSmsTimeoutFetch: typeof fetch = async (_url, init) => {
+  const signal = init?.signal;
+  if (!signal) throw new Error('STAGING_SMS_TIMEOUT_SIGNAL_MISSING');
+  signal.throwIfAborted();
+  return new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+};
+
 export class TwilioSmsPort implements SmsPort {
   private readonly url: string;
   private readonly authorization: string;

@@ -45,7 +45,7 @@ import { DispatchRelay } from './modules/relay/application/dispatch-relay.js';
 import { HmacSlotToken } from './infrastructure/slot-token.js';
 import { HmacRelayToken } from './infrastructure/relay-token.js';
 import { HttpSmsPort } from './infrastructure/http-sms-port.js';
-import { TwilioSmsPort } from './infrastructure/twilio-sms-port.js';
+import { stagingSmsTimeoutFetch, TwilioSmsPort } from './infrastructure/twilio-sms-port.js';
 import { UnavailableSmsPort } from './infrastructure/unavailable-sms-port.js';
 import { PgCallContextResolver, localMockTransportVerifier } from './infrastructure/pg-call-context-resolver.js';
 import { PgTechnicalAlertRepository } from './infrastructure/database/technical-alert-repository.js';
@@ -108,12 +108,15 @@ try {
     }, new PolishHolidayCalendar());
     twilioVoice = { config: voice, api, repository, admit, apply, reserve };
     if (config.twilioSms !== undefined) {
+      const sms = config.twilioSms;
       const operations = new PgCallOperationRepository(adminPool, keys, new AesGcmAuditCodec(keys));
-      const dispatchRelay = new DispatchRelay(new ClaimOperation(operations), new AuthorizeOperation(operations),
-        new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms));
+      const relayDispatch = (request?: typeof fetch) => new DispatchRelay(
+        new ClaimOperation(operations), new AuthorizeOperation(operations),
+        new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, sms, request));
       const resolver = new PgCallContextResolver(adminPool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository));
-      tools = { pool: adminPool, resolver, dispatchRelay, relayToken: new HmacRelayToken(keys),
+      tools = { pool: adminPool, resolver, dispatchRelay: relayDispatch(), relayToken: new HmacRelayToken(keys),
         stagingRelayReplay: config.stagingRelayReplay === true,
+        ...(config.stagingRelayTimeout ? { stagingRelayTimeout: relayDispatch(stagingSmsTimeoutFetch) } : {}),
         permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
         isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
     }

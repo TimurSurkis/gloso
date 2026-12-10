@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigurationError, assertLocalRuntime, readConfig } from '../../src/config.js';
 import { newToken } from '../helpers/config.js';
@@ -94,6 +95,24 @@ describe('runtime configuration', () => {
     expect(() => readConfig({ ...hosted, ...timeout })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...env, ...sms, ...timeout })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...hosted, ...sms, ...timeout, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const account = { type: 'service_account', client_email: 'staging@example.iam.gserviceaccount.com',
+      private_key: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString() };
+    const google = { GLOSO_STAGING_GOOGLE_CALENDAR_ID: 'fixture@group.calendar.google.com',
+      GLOSO_STAGING_GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify(account) };
+    expect(readConfig({ ...hosted, ...sms }).stagingCalendar).toBeUndefined();
+    expect(readConfig({ ...hosted, ...sms, ...google }).stagingCalendar).toMatchObject({
+      allowedCalendarRef: google.GLOSO_STAGING_GOOGLE_CALENDAR_ID, client_email: account.client_email,
+    });
+    expect(() => readConfig({ ...env, ...sms, ...google })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...google })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...sms, ...google, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+    expect(() => readConfig({ ...hosted, ...sms, ...google, GLOSO_STAGING_GOOGLE_CALENDAR_ID: 'primary' }))
+      .toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...sms, ...google, GLOSO_STAGING_GOOGLE_SERVICE_ACCOUNT_JSON: undefined }))
+      .toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...hosted, ...sms, ...google, GLOSO_STAGING_GOOGLE_SERVICE_ACCOUNT_JSON: 'SECRET_SENTINEL' }))
+      .toThrow(/^CONFIGURATION_INVALID$/);
     expect(readConfig({ ...hosted, HTTP_HOST: '127.0.0.1' }).host).toBe('127.0.0.1');
     expect(() => readConfig({ ...hosted, NODE_ENV: 'development' })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...hosted, PROVIDER_MODE: 'mock' })).toThrow('CONFIGURATION_INVALID');

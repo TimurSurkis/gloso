@@ -55,6 +55,7 @@ one-shot evidence и атомарный positive/negative resolve с аудит�
 | [Ревью готовности к разработке](trackers/track-backend-readiness.md)            | Контракты R-01–R-06 подготовлены; локальная проектная готовность отделена от live-блокеров |
 | [Сквозное ревью R-01–R-06](trackers/track-backend-cross-review.md)              | Проход 29.11.2026: 7 исправленных стыков, SQL/schema/IANA checks; следующий локальный этап — каркас/toolchain |
 | [Проверки провайдеров](trackers/track-backend-validation.md)                    | Неизвестные контракты и блокеры живого пилота                               |
+| [Исправления после тестов](trackers/track-backend-post-test-fixes.md)             | Найденные проблемы и отложенные исправления по итогам живых прогонов        |
 | [План реализации и приёмка](trackers/plan-backend-implementation.md)            | Этапы и проверяемые сценарии                                                |
 
 ## История и источники

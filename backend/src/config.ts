@@ -1,3 +1,4 @@
+import { createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
 
 const token = z.string().regex(/^[0-9a-f]{64}$/);
@@ -51,6 +52,25 @@ const twilioSmsSchema = z.object({
 });
 export type TwilioSmsConfig = z.infer<typeof twilioSmsSchema>;
 
+const stagingCalendarId = z.string().max(1024).regex(/^[A-Za-z0-9._%+-]+@group\.calendar\.google\.com$/);
+const serviceAccountSchema = z.object({
+  type: z.literal('service_account'),
+  client_email: z.email().max(254).endsWith('.iam.gserviceaccount.com'),
+  private_key: z.string().max(16_384),
+});
+
+function readStagingCalendar(calendarRef: string | undefined, json: string | undefined) {
+  try {
+    if (json === undefined || json.length > 32_768) throw new Error();
+    const account = serviceAccountSchema.parse(JSON.parse(json));
+    if (createPrivateKey(account.private_key).asymmetricKeyType !== 'rsa') throw new Error();
+    return Object.freeze({ allowedCalendarRef: stagingCalendarId.parse(calendarRef),
+      client_email: account.client_email, private_key: account.private_key });
+  } catch {
+    throw new ConfigurationError('CONFIGURATION_INVALID');
+  }
+}
+
 export class ConfigurationError extends Error {
   constructor(readonly code: 'CONFIGURATION_INVALID' | 'PRODUCTION_NOT_SUPPORTED') {
     super(code);
@@ -71,6 +91,7 @@ export interface RuntimeConfig {
   readonly twilioSms?: Readonly<TwilioSmsConfig>;
   readonly stagingRelayReplay?: true;
   readonly stagingRelayTimeout?: true;
+  readonly stagingCalendar?: ReturnType<typeof readStagingCalendar>;
   /** Local R-06 Telegram delivery target; absent disables the alert worker. */
   readonly telegram?: {
     readonly apiUrl: string;
@@ -127,6 +148,13 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   if ((stagingRelayReplay || stagingRelayTimeout) && (!staging || twilioSms === undefined)) {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }
+  const calendarId = env['GLOSO_STAGING_GOOGLE_CALENDAR_ID'];
+  const calendarJson = env['GLOSO_STAGING_GOOGLE_SERVICE_ACCOUNT_JSON'];
+  let stagingCalendar: RuntimeConfig['stagingCalendar'];
+  if (calendarId !== undefined || calendarJson !== undefined) {
+    if (!staging || twilioSms === undefined) throw new ConfigurationError('CONFIGURATION_INVALID');
+    stagingCalendar = readStagingCalendar(calendarId, calendarJson);
+  }
   const mockCallEventsToken = value.MOCK_CALL_EVENTS_TOKEN;
   if (mockCallEventsToken !== undefined && (value.MOCK_PROVIDER_URL === undefined
     || adminTokens.includes(mockCallEventsToken) || mockCallEventsToken === env['TOOLS_MOCK_TOKEN'])) {
@@ -148,6 +176,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     port: value.HTTP_PORT,
     ...(stagingRelayReplay ? { stagingRelayReplay } : {}),
     ...(stagingRelayTimeout ? { stagingRelayTimeout } : {}),
+    ...(stagingCalendar === undefined ? {} : { stagingCalendar }),
     adminTokens: Object.freeze(adminTokens),
     ...(value.MOCK_PROVIDER_URL === undefined ? {} : { mockProviderUrl: value.MOCK_PROVIDER_URL }),
     ...(mockCallEventsToken === undefined ? {} : { mockCallEventsToken }),

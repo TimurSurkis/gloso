@@ -35,6 +35,7 @@ import { PgBookingRecoveryRepository } from './infrastructure/database/booking-r
 import { CheckRecovery, ResolveRecovery } from './modules/bookings/application/recover-booking.js';
 import { ReconcileRecovery } from './modules/bookings/application/reconcile-recovery.js';
 import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
+import { GoogleCalendarPort, googleStagingProfile } from './infrastructure/google-calendar-port.js';
 import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
 import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
 import type { RelayToolsDependencies, ToolsDependencies } from './http/tools-routes.js';
@@ -97,28 +98,43 @@ try {
   let callRecoveryLoop: BackgroundScanLoop | undefined;
   if (config.twilioVoice !== undefined && keys !== undefined && adminPool !== undefined && voiceBudgetPool !== undefined) {
     const voice = config.twilioVoice;
+    const codec = new AesGcmAuditCodec(keys);
+    const holidays = new PolishHolidayCalendar();
     const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN);
     const repository = new PgTwilioVoiceRepository(adminPool, keys);
-    const lifecycle = new PgCallLifecycleRepository(adminPool, new AesGcmAuditCodec(keys), twilioVoiceProfile);
+    const lifecycle = new PgCallLifecycleRepository(adminPool, codec, twilioVoiceProfile);
     const apply = new ApplyAiFacts(lifecycle);
     const budget = new AuditBudgetStore(voiceBudgetPool);
     const reserve = () => budget.reserve(keys.writerId('audit'), 3);
     const admit = new AdmitCall(new PgTenantStatusRepository(adminPool), new PgCallAdmissionRepository(adminPool, keys), {
       checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
-    }, new PolishHolidayCalendar());
+    }, holidays);
     twilioVoice = { config: voice, api, repository, admit, apply, reserve };
     if (config.twilioSms !== undefined) {
-      const sms = config.twilioSms;
-      const operations = new PgCallOperationRepository(adminPool, keys, new AesGcmAuditCodec(keys));
-      const relayDispatch = (request?: typeof fetch) => new DispatchRelay(
+      const sms = new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms);
+      const operations = new PgCallOperationRepository(adminPool, keys, codec);
+      const relayDispatch = (port: TwilioSmsPort) => new DispatchRelay(
         new ClaimOperation(operations), new AuthorizeOperation(operations),
-        new FinalizeOperation(operations), new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, sms, request));
+        new FinalizeOperation(operations), port);
       const resolver = new PgCallContextResolver(adminPool, twilioToolTransportVerifier(voice.ELEVENLABS_TOOLS_TOKEN, repository));
-      tools = { pool: adminPool, resolver, dispatchRelay: relayDispatch(), relayToken: new HmacRelayToken(keys),
+      const permitProvider = () => budget.reserve(keys.writerId('audit'), 1);
+      const relayTools: RelayToolsDependencies = { pool: adminPool, resolver, dispatchRelay: relayDispatch(sms), relayToken: new HmacRelayToken(keys),
         stagingRelayReplay: config.stagingRelayReplay === true,
-        ...(config.stagingRelayTimeout ? { stagingRelayTimeout: relayDispatch(stagingSmsTimeoutFetch) } : {}),
-        permitProvider: () => budget.reserve(keys.writerId('audit'), 1),
+        ...(config.stagingRelayTimeout ? { stagingRelayTimeout: relayDispatch(
+          new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms, stagingSmsTimeoutFetch)) } : {}),
+        permitProvider,
         isReady: () => startup.isReady(), reportInternalError: () => log('INTERNAL_ERROR') };
+      tools = relayTools;
+      if (config.stagingCalendar !== undefined) {
+        const calendar = new GoogleCalendarPort(new Map([[googleStagingProfile, config.stagingCalendar]]));
+        const recoveryRepository = new PgBookingRecoveryRepository(adminPool, codec);
+        const recoveryCheck = new CheckRecovery(recoveryRepository, calendar);
+        const recoveryResolve = new ResolveRecovery(recoveryRepository);
+        reconciler = new ReconcileRecovery(recoveryCheck, recoveryResolve, recoveryRepository, permitProvider);
+        const dispatchBooking = new DispatchBooking(new ClaimOperation(operations), new AuthorizeOperation(operations),
+          new FinalizeOperation(operations), calendar, reconciler, { sms });
+        tools = { ...relayTools, dispatchBooking, slotToken: new HmacSlotToken(keys), calendar, holidays };
+      }
     }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);

@@ -162,7 +162,7 @@ Bearer и динамический заголовок `X-Gloso-Probe-Correlation
 `relay_token` не нужен. При успехе ответ — `RELAY_ACCEPTED_BY_PROVIDER` с
 `visit_confirmed: false`; повтор в том же звонке возвращает `OPERATION_REPLAY`
 без нового SMS. Доставку проверяйте отдельно. Маршрут `/tools/context` доступен
-с теми же заголовками, а маршруты бронирования не включаются.
+с теми же заголовками. Без отдельной настройки Calendar маршруты бронирования выключены.
 
 Для разовой проверки повтора на Northflank задайте
 `GLOSO_STAGING_RELAY_REPLAY=enabled` и временно замените путь инструмента
@@ -183,6 +183,25 @@ SIP-аутентификацию и реальный тайм-аут SMS-ада�
 `PENDING_VERIFICATION`, одна операция `UNCERTAIN` с `dispatch_attempt=1`
 и отсутствие SMS. После теста верните URL `/tools/relay`, опубликуйте
 настройки агента и уберите переменную из Northflank.
+
+#### Проверка Calendar на Northflank
+
+В отдельном тестовом сервисе с уже настроенным Twilio Voice и Messaging
+укажите обе runtime-переменные:
+
+- `GLOSO_STAGING_GOOGLE_CALENDAR_ID` — ID выделенного тестового календаря.
+- `GLOSO_STAGING_GOOGLE_SERVICE_ACCOUNT_JSON` — JSON тестового Service Account
+  в хранилище секретов, с правом «Вносить изменения в мероприятия» на этот календарь.
+
+Backend примет только исходное сочетание `calendar_profile_ref=google-staging`
+и заданного ID. Сначала проверьте `/health/ready` (`200`) и `GET /tools/availability`,
+`GET /tools/bookings` (`405`); POST без Bearer и SIP-привязки должен быть отклонён.
+Тестовой мастерской нужны режим `CALENDAR`, этот ID и профиль, рабочее расписание
+и услуга. Admin API на этом стенде не открывается. Availability и bookings используют
+тот же Bearer и `X-Gloso-Probe-Correlation`, что Relay. Бронирование принимает `slot_id`
+из availability для этого разговора; SMS отправляется только выделенному получателю.
+Без обеих переменных маршруты Calendar не включаются; неполная настройка
+останавливает запуск. Production по-прежнему заблокирован.
 
 ## Запуск health-каркаса
 

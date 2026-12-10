@@ -2,18 +2,23 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import express from 'express';
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { describe, expect, it, vi } from 'vitest';
 import { toolsRoutes } from '../../src/http/tools-routes.js';
 import { PgCallContextResolver, localMockTransportVerifier } from '../../src/infrastructure/pg-call-context-resolver.js';
 import { HmacSlotToken } from '../../src/infrastructure/slot-token.js';
 import { HmacRelayToken } from '../../src/infrastructure/relay-token.js';
 import { DispatchBooking } from '../../src/modules/bookings/application/dispatch-booking.js';
+import { CheckRecovery, ResolveRecovery } from '../../src/modules/bookings/application/recover-booking.js';
+import { ReconcileRecovery } from '../../src/modules/bookings/application/reconcile-recovery.js';
 import { DispatchRelay } from '../../src/modules/relay/application/dispatch-relay.js';
 import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src/modules/calls/application/manage-operation.js';
 import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
+import { PgBookingRecoveryRepository } from '../../src/infrastructure/database/booking-recovery-repository.js';
+import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
 import { scanPilotAlerts } from '../../src/infrastructure/database/pilot-alerts.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
-import type { CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
+import { CALENDAR_PROTOCOL, type CalendarCreateResult, type CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
 import type { SmsPort } from '../../src/modules/relay/domain/sms-port.js';
 import type { HolidayCalendar } from '../../src/modules/scheduling/domain/holiday-calendar.js';
 
@@ -28,7 +33,7 @@ const sms: SmsPort = { async send() { return { status: 'ACCEPTED' }; } };
 interface Ctx { tenantId: string; callId: string }
 
 async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: HmacSlotToken; permitProvider: () => Promise<any>;
-  calendar?: CalendarPort; holidays?: HolidayCalendar; sms?: SmsPort;
+  calendar?: CalendarPort; holidays?: HolidayCalendar; sms?: SmsPort; reconcile?: ReconcileRecovery;
   notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }):
   Promise<{ server: Server; base: string }> {
   const app = express();
@@ -41,7 +46,7 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
   app.use(toolsRoutes({
     pool: deps.pool, resolver: new PgCallContextResolver(deps.pool, localMockTransportVerifier(TOKEN)),
     dispatchBooking: new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, usedCalendar,
-      undefined, deps.notification),
+      deps.reconcile, deps.notification),
     dispatchRelay: new DispatchRelay(claimOperation, authorizeOperation, finalizeOperation, deps.sms ?? sms),
     slotToken: deps.slotToken, relayToken: new HmacRelayToken(deps.keys),
     calendar: usedCalendar,
@@ -68,6 +73,212 @@ const ALL_DAY_SCHEDULE = { schema_version: 1, weekly: {
   '5': [{ start: '00:00', end: '24:00' }], '6': [{ start: '00:00', end: '24:00' }],
   '7': [{ start: '00:00', end: '24:00' }],
 }, exceptions: [] };
+
+const googleKeyFile = process.env['GLOSO_LIVE_TEST_GOOGLE_KEY_FILE'];
+const googleTestCalendar = process.env['GLOSO_LIVE_TEST_GOOGLE_CALENDAR'];
+const secondGoogleTestCalendar = process.env['GLOSO_LIVE_TEST_GOOGLE_CALENDAR_B'];
+
+function gateForLiveTest() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { wait, release };
+}
+
+describe.runIf(googleKeyFile !== undefined || googleTestCalendar !== undefined)('Live Google Calendar through local HTTP Tools', () => {
+  const scenarios = ['normal', 'confirmation lost', 'automatic late insert', 'automatic persistent 404'] as const;
+  it.each(scenarios)('books a synthetic visit: %s', async (scenario) => {
+    if (!googleKeyFile || !googleTestCalendar) throw new Error('Provide both Google live-test settings for a dedicated test calendar');
+    let account: { client_email: string; private_key: string };
+    try { account = JSON.parse(await readFile(googleKeyFile, 'utf8')) as typeof account; }
+    catch { throw new Error('Cannot read the Google live-test service account'); }
+
+    await withOperationFixture(async (d) => {
+      const profile = 'google-live-test';
+      const google = new GoogleCalendarPort(new Map([[profile, account]]));
+      const tenant = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE, closeOnPublicHolidays: false });
+      await d.client.query('UPDATE tenant_config SET calendar_ref=$1, calendar_profile_ref=$2 WHERE tenant_id=$3',
+        [googleTestCalendar, profile, tenant.tenantId]);
+
+      let dispatches = 0;
+      let providerResult: CalendarCreateResult | undefined;
+      const automatic = scenario === 'automatic late insert' || scenario === 'automatic persistent 404';
+      const startChecks = gateForLiveTest();
+      const releaseInsert = gateForLiveTest();
+      let delayedInsert: Promise<CalendarCreateResult> | undefined;
+      const liveCalendar: CalendarPort = {
+        readBusy: google.readBusy.bind(google),
+        inspectEvent: google.inspectEvent.bind(google),
+        async createEvent(input) {
+          dispatches += 1;
+          if (scenario === 'automatic late insert') {
+            // Hold the original authorized request until the first Google GET has
+            // completed. No insert is issued by the reconciliation code.
+            delayedInsert = releaseInsert.wait.then(() => google.createEvent(input));
+            return { status: 'UNKNOWN' };
+          }
+          if (scenario === 'automatic persistent 404') return { status: 'UNKNOWN' };
+          providerResult = await google.createEvent(input);
+          return scenario === 'confirmation lost' ? { status: 'UNKNOWN' } : providerResult;
+        },
+      };
+      const repository = new PgBookingRecoveryRepository(d.pool, d.codec);
+      const checker = new CheckRecovery(repository, google);
+      const resolve = new ResolveRecovery(repository);
+      const delays: number[] = [];
+      const reconcile = new ReconcileRecovery(checker, resolve, repository, async () => d.permit, async (ms) => {
+        delays.push(ms);
+        if (delays.length === 1) await startChecks.wait;
+        if (delays.length === 2 && delayedInsert !== undefined) {
+          releaseInsert.release();
+          providerResult = await delayedInsert;
+        }
+      });
+      const afterUnknown = vi.spyOn(reconcile, 'afterUnknown');
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit, calendar: liveCalendar,
+        ...(automatic ? { reconcile } : {}) });
+      try {
+        const range = {
+          range_start: new Date(+d.now + 24 * 3_600_000).toISOString(),
+          range_end: new Date(+d.now + 48 * 3_600_000).toISOString(),
+        };
+        const availability = await call(base, '/tools/availability', tenant, { service_id: tenant.serviceId, ...range });
+        expect(availability.status).toBe(200);
+        expect(availability.body.status).toBe('SLOTS_AVAILABLE');
+        const slot = availability.body.slots[0];
+        const request = { ...REQ_COMMON, client_name: 'Gloso Synthetic Test', contact_phone: '+12025550190',
+          problem_description: 'Synthetic V-04 integration test', slot_id: slot.slot_id };
+        const booked = await call(base, '/tools/bookings', tenant, request);
+        expect(booked.status).toBe(200);
+        const operations = await d.operations(tenant);
+        expect(operations).toHaveLength(1);
+        const operationId: string = operations[0].operation_id;
+        expect(operations[0]).toMatchObject({ kind: 'BOOKING', dispatch_attempt: 1 });
+
+        if (scenario !== 'normal') {
+          expect(booked.body.status).toBe('PENDING_VERIFICATION');
+          expect(operations[0]).toMatchObject({ status: 'UNCERTAIN', result_code: null });
+          expect((await d.audit(tenant.tenantId))?.payload.outcome).toBeNull();
+          const gate = await d.bookingGate(tenant.tenantId);
+          expect(gate).toMatchObject({ state: 'RECOVERY_REQUIRED', operation_id: operationId });
+          const replay = await call(base, '/tools/bookings', tenant, request);
+          expect(replay.body).toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'UNCERTAIN' });
+
+          if (automatic) {
+            expect(afterUnknown).toHaveBeenCalledExactlyOnceWith(tenant.tenantId, operationId);
+            startChecks.release();
+            const result = await afterUnknown.mock.results[0]!.value;
+            const notFound = { status: 'INSUFFICIENT', observation: 'NOT_FOUND' };
+            if (scenario === 'automatic persistent 404') {
+              expect(result).toEqual([notFound, notFound, notFound]);
+              expect(delays).toEqual([0, 1_000, 2_000]);
+              expect(dispatches).toBe(1);
+              expect(await d.operation(operationId)).toMatchObject({ status: 'UNCERTAIN', dispatch_attempt: 1 });
+              expect(await d.bookingGate(tenant.tenantId)).toEqual(gate);
+              expect((await d.audit(tenant.tenantId))?.payload.outcome).toBeNull();
+              return;
+            }
+            expect(result).toMatchObject([notFound, { status: 'RESOLVED', outcome: 'CONFIRMED_CREATED' }]);
+            expect(delays).toEqual([0, 1_000]);
+          } else {
+            const key = { owner_version: gate.owner_version.toString(), operation_id: operationId };
+            const checked = await checker.execute(tenant.tenantId, key);
+            expect(checked).toMatchObject({ status: 'CHECKED',
+              check: { observation: 'MATCHED', eligibleOutcome: 'CONFIRMED_CREATED' } });
+            if (checked.status !== 'CHECKED') throw new Error('Expected evidence from the original Google event');
+            const resolution = { ...key, check_id: checked.check.checkId, outcome: 'CONFIRMED_CREATED' };
+            expect(await resolve.execute(tenant.tenantId, resolution, d.permit)).toMatchObject({ status: 'RESOLVED' });
+            await expect(resolve.execute(tenant.tenantId, resolution, d.permit))
+              .rejects.toMatchObject({ code: 'RECOVERY_VERSION_CONFLICT' });
+          }
+        } else {
+          expect(booked.body.status).toBe('BOOKED');
+          expect(await google.inspectEvent({ calendarRef: googleTestCalendar, profileRef: profile },
+            operations[0].external_ref, { glosoProtocol: CALENDAR_PROTOCOL, glosoOperation: operationId }))
+            .toEqual({ status: 'MATCHED' });
+        }
+
+        const replay = await call(base, '/tools/bookings', tenant, request);
+        expect(replay.body).toMatchObject({ status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', result_code: 'BOOKED' });
+        expect(providerResult?.status).toBe('CREATED');
+        expect(dispatches).toBe(1);
+        expect(await d.operation(operationId)).toMatchObject({ status: 'COMPLETED', result_code: 'BOOKED', dispatch_attempt: 1 });
+        expect(await d.session(tenant)).toMatchObject({ handling_state: 'HANDLED', primary_operation_id: operationId });
+        expect(await d.bookingGate(tenant.tenantId)).toMatchObject({ state: 'IDLE', operation_id: null });
+        expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+      } finally {
+        startChecks.release();
+        await afterUnknown.mock.results[0]?.value;
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+  }, 60_000);
+});
+
+describe.runIf(secondGoogleTestCalendar !== undefined)('Live isolation between two Google test calendars', () => {
+  it('keeps tenant slots, events and booking operations separate with a shared service account', async () => {
+    if (!googleKeyFile || !googleTestCalendar || !secondGoogleTestCalendar || googleTestCalendar === secondGoogleTestCalendar) {
+      throw new Error('Provide a service account file and two distinct dedicated Google test calendars');
+    }
+    let account: { client_email: string; private_key: string };
+    try { account = JSON.parse(await readFile(googleKeyFile, 'utf8')) as typeof account; }
+    catch { throw new Error('Cannot read the Google live-test service account'); }
+
+    await withOperationFixture(async (d) => {
+      const profileRef = 'google-live-test';
+      const google = new GoogleCalendarPort(new Map([[profileRef, account]]));
+      const makeWorkshop = async (calendarRef: string) => {
+        const tenant = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE, closeOnPublicHolidays: false });
+        await d.client.query('UPDATE tenant_config SET calendar_ref=$1, calendar_profile_ref=$2 WHERE tenant_id=$3',
+          [calendarRef, profileRef, tenant.tenantId]);
+        return { tenant, target: { calendarRef, profileRef } };
+      };
+      const first = await makeWorkshop(googleTestCalendar);
+      const second = await makeWorkshop(secondGoogleTestCalendar);
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit, calendar: google });
+      try {
+        const range = {
+          range_start: new Date(+d.now + 48 * 3_600_000).toISOString(),
+          range_end: new Date(+d.now + 72 * 3_600_000).toISOString(),
+        };
+        const slots = async ({ tenant }: typeof first) => {
+          const result = await call(base, '/tools/availability', tenant, { service_id: tenant.serviceId, ...range });
+          expect(result.status).toBe(200);
+          expect(result.body.status).toBe('SLOTS_AVAILABLE');
+          return result.body.slots as { slot_id: string; start_at: string; end_at: string }[];
+        };
+        const [firstSlots, secondSlots] = await Promise.all([slots(first), slots(second)]);
+        const firstSlot = firstSlots.find((slot) => secondSlots.some(({ start_at }) => start_at === slot.start_at));
+        if (firstSlot === undefined) throw new Error('Google test calendars have no common slot in the returned range');
+        const book = ({ tenant }: typeof first, slot_id: string) => call(base, '/tools/bookings', tenant, {
+          ...REQ_COMMON, client_name: 'Gloso Synthetic Isolation Test', contact_phone: '+12025550190',
+          problem_description: 'Synthetic V-04 isolation test', slot_id,
+        });
+
+        expect((await book(second, firstSlot.slot_id)).status).toBe(403);
+        expect(await d.operations(second.tenant)).toHaveLength(0);
+        expect((await book(first, firstSlot.slot_id)).body).toMatchObject({ status: 'BOOKED' });
+        const secondSlot = (await slots(second)).find(({ start_at }) => start_at === firstSlot.start_at);
+        if (secondSlot === undefined) throw new Error('Booking the first calendar affected availability in the second');
+        expect(secondSlot.end_at).toBe(firstSlot.end_at);
+        expect((await book(second, secondSlot.slot_id)).body).toMatchObject({ status: 'BOOKED' });
+
+        for (const [workshop, other] of [[first, second], [second, first]] as const) {
+          const operations = await d.operations(workshop.tenant);
+          expect(operations).toHaveLength(1);
+          const operation = operations[0];
+          expect(operation).toMatchObject({ calendar_ref: workshop.target.calendarRef,
+            status: 'COMPLETED', result_code: 'BOOKED', dispatch_attempt: 1 });
+          const marker = { glosoProtocol: CALENDAR_PROTOCOL, glosoOperation: operation.operation_id } as const;
+          expect(await google.inspectEvent(workshop.target, operation.external_ref, marker)).toEqual({ status: 'MATCHED' });
+          expect(await google.inspectEvent(other.target, operation.external_ref, marker)).toEqual({ status: 'NOT_FOUND' });
+          expect(await d.bookingGate(workshop.tenant.tenantId)).toMatchObject({ state: 'IDLE' });
+        }
+      } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+    });
+  }, 60_000);
+});
 
 describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated PostgreSQL', () => {
   it('rejects unauthenticated, never trusts JSON identity', async () => {

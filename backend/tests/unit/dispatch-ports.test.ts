@@ -1,15 +1,71 @@
 import type { AddressInfo } from 'node:net';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalMockCallContextResolver } from '../../src/infrastructure/local-call-context.js';
 import { HttpCalendarPort } from '../../src/infrastructure/http-calendar-port.js';
+import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
 import { HttpSmsPort } from '../../src/infrastructure/http-sms-port.js';
 import { TwilioSmsPort, twilioSmsProfile } from '../../src/infrastructure/twilio-sms-port.js';
 import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
 import { MockProviderState } from '../../src/infrastructure/mock-provider-state.js';
-import { CALENDAR_PROTOCOL } from '../../src/modules/bookings/domain/calendar-port.js';
+import { CALENDAR_PROTOCOL, type CalendarCreateRequest } from '../../src/modules/bookings/domain/calendar-port.js';
 
 const config = { environment: 'test', providerMode: 'mock', host: '127.0.0.1', port: 0, adminTokens: [] } as const;
+
+describe('GoogleCalendarPort', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const target = { calendarRef: 'fixture@group.calendar.google.com', profileRef: 'fixture' };
+  const profiles = new Map([[target.profileRef, { client_email: 'fixture@example.com',
+    private_key: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString() }]]);
+  const input: CalendarCreateRequest = {
+    target, eventId: 'a'.repeat(32), marker: { glosoProtocol: CALENDAR_PROTOCOL, glosoOperation: randomUUID() },
+    startAt: new Date('2026-12-10T09:00:00Z'), endAt: new Date('2026-12-10T10:00:00Z'),
+    content: { title: 'Synthetic appointment', details: null, contactPhone: null, customerName: null, vehicle: null },
+  };
+  const token = { status: 200, body: { access_token: 'fixture', token_type: 'Bearer' } };
+  type Transport = NonNullable<ConstructorParameters<typeof GoogleCalendarPort>[1]>;
+
+  it.each([302, 401, 409, 503])('does not retry or infer no creation from HTTP %i', async (status) => {
+    const send = vi.fn<Transport>().mockResolvedValueOnce(token).mockResolvedValueOnce({ status, body: null });
+    expect(await new GoogleCalendarPort(profiles, send).createEvent(input)).toEqual({ status: 'UNKNOWN' });
+    expect(send).toHaveBeenCalledTimes(2);
+    const [url, method] = send.mock.calls[1]!;
+    expect(method).toBe('POST');
+    expect(url.searchParams.get('fields')).toBe('id,status,extendedProperties/private');
+  });
+
+  it('keeps an ambiguous insert unknown after a read-only 404', async () => {
+    const send = vi.fn<Transport>().mockResolvedValueOnce(token).mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(token).mockResolvedValueOnce({ status: 404, body: null });
+    const port = new GoogleCalendarPort(profiles, send);
+    expect(await port.createEvent(input)).toEqual({ status: 'UNKNOWN' });
+    expect(await port.inspectEvent(target, input.eventId, input.marker)).toEqual({ status: 'NOT_FOUND' });
+    expect(send.mock.calls.map(([url, method]) => [url.hostname, method])).toEqual([
+      ['oauth2.googleapis.com', 'POST'], ['www.googleapis.com', 'POST'],
+      ['oauth2.googleapis.com', 'POST'], ['www.googleapis.com', 'GET'],
+    ]);
+  });
+
+  it('treats a nested calendar error as unavailable even with empty busy intervals', async () => {
+    const send = vi.fn<Transport>().mockResolvedValueOnce(token).mockResolvedValueOnce({
+      status: 200, body: { calendars: { [target.calendarRef]: { busy: [], errors: [{ reason: 'notFound' }] } } },
+    });
+    expect(await new GoogleCalendarPort(profiles, send).readBusy(target, input.startAt, input.endAt))
+      .toEqual({ status: 'UNAVAILABLE' });
+  });
+
+  it('refuses another profile or calendar before requesting a Google token', async () => {
+    const pinned = new Map([[target.profileRef, { ...profiles.get(target.profileRef)!, allowedCalendarRef: target.calendarRef }]]);
+    const send = vi.fn<Transport>();
+    const port = new GoogleCalendarPort(pinned, send);
+    const foreign = { ...target, calendarRef: 'other@group.calendar.google.com' };
+    expect(await port.readBusy(foreign, input.startAt, input.endAt)).toEqual({ status: 'UNAVAILABLE' });
+    expect(await port.createEvent({ ...input, target: foreign })).toEqual({ status: 'UNKNOWN' });
+    expect(await port.inspectEvent({ ...target, profileRef: 'other' }, input.eventId, input.marker))
+      .toEqual({ status: 'UNAVAILABLE' });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
 
 describe('TwilioSmsPort', () => {
   const account = `AC${'1'.repeat(32)}`;

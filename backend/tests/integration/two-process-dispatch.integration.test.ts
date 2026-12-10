@@ -1,10 +1,14 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import express from 'express';
 import { describe, expect, it } from 'vitest';
 import { HmacSlotToken } from '../../src/infrastructure/slot-token.js';
+import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
 import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
+import type { CalendarCreateRequest } from '../../src/modules/bookings/domain/calendar-port.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
 import { adminHttpProcess } from '../helpers/admin-http-process.js';
 
@@ -12,7 +16,8 @@ import { adminHttpProcess } from '../helpers/admin-http-process.js';
  * A-17/A-18/A-19/A-23 across REAL processes: two independent local backends share
  * one isolated PostgreSQL and one external stateful mock provider. The mock
  * lives outside both backend processes, so restarting a backend neither resets
- * provider state nor aborts an accepted create. No live provider is used.
+ * provider state nor aborts an accepted create. The separate opt-in Google
+ * test below uses a loopback bridge and the dedicated live test calendar.
  */
 
 const TOOLS_TOKEN = randomBytes(32).toString('hex');
@@ -73,6 +78,107 @@ async function waitFor(check: () => Promise<boolean>, label: string): Promise<vo
   }
   throw new Error(`TIMEOUT_${label}`);
 }
+
+const googleKeyFile = process.env['GLOSO_LIVE_TEST_GOOGLE_KEY_FILE'];
+const googleTestCalendar = process.env['GLOSO_LIVE_TEST_GOOGLE_CALENDAR'];
+
+describe.runIf(googleKeyFile !== undefined || googleTestCalendar !== undefined)('Live Google Calendar after backend restart', () => {
+  it('resolves the original event at startup after the first process lost confirmation', async () => {
+    if (!googleKeyFile || !googleTestCalendar) throw new Error('Provide both Google live-test settings for a dedicated test calendar');
+    let account: { client_email: string; private_key: string };
+    try { account = JSON.parse(await readFile(googleKeyFile, 'utf8')) as typeof account; }
+    catch { throw new Error('Cannot read the Google live-test service account'); }
+
+    await withOperationFixture(async (d) => {
+      const target = { calendarRef: googleTestCalendar, profileRef: 'mock' };
+      const google = new GoogleCalendarPort(new Map([[target.profileRef, account]]));
+      const app = express();
+      app.use(express.json());
+      let inserts = 0;
+      let created = false;
+      let inspectEnabled = false;
+      let matchedReads = 0;
+
+      // The loopback bridge keeps the live adapter and test controls outside
+      // the child processes. It can only act on the configured test calendar.
+      app.post('/calendar/busy', async (req, res) => {
+        const busy = await google.readBusy(target, new Date(req.body.rangeStart), new Date(req.body.rangeEnd));
+        res.json(busy.status === 'AVAILABLE' ? { status: 'AVAILABLE', busy: busy.busy.map(({ startAt, endAt }) =>
+          ({ startAt: +startAt, endAt: +endAt })) } : busy);
+      });
+      app.post('/calendar/events', async (req, res) => {
+        inserts += 1;
+        if (inserts !== 1) { res.sendStatus(503); return; }
+        const { eventId, glosoProtocol, glosoOperation, startAt, endAt, content } = req.body as
+          Omit<CalendarCreateRequest, 'target' | 'marker' | 'startAt' | 'endAt'> & {
+            glosoProtocol: CalendarCreateRequest['marker']['glosoProtocol']; glosoOperation: string; startAt: number; endAt: number;
+          };
+        created = (await google.createEvent({ target, eventId, content, startAt: new Date(startAt), endAt: new Date(endAt),
+          marker: { glosoProtocol, glosoOperation } })).status === 'CREATED';
+        res.sendStatus(503);
+      });
+      app.post('/calendar/inspect', async (req, res) => {
+        if (!inspectEnabled) { res.sendStatus(503); return; }
+        const { eventId, glosoProtocol, glosoOperation } = req.body;
+        const result = await google.inspectEvent(target, eventId, { glosoProtocol, glosoOperation });
+        if (result.status === 'MATCHED') matchedReads += 1;
+        res.json(result);
+      });
+      const server = await new Promise<Server>((resolve) => {
+        const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+      });
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      let first: Backend | undefined; let restarted: Backend | undefined;
+      try {
+        const tenant = await d.makeTenant();
+        await d.client.query('UPDATE tenant_config SET calendar_ref=$1 WHERE tenant_id=$2', [googleTestCalendar, tenant.tenantId]);
+        const hour = 3_600_000;
+        const busy = await google.readBusy(target, tenant.startAt, new Date(+tenant.startAt + 12 * hour));
+        if (busy.status !== 'AVAILABLE') throw new Error('Google test calendar is unavailable');
+        const freeStart = Array.from({ length: 12 }, (_, index) => +tenant.startAt + index * hour)
+          .find((start) => !busy.busy.some(({ startAt, endAt }) => +startAt < start + hour && +endAt > start));
+        if (freeStart === undefined) throw new Error('Google test calendar has no free synthetic slot');
+        const slot = new HmacSlotToken(d.keys).issue({ tenantId: tenant.tenantId, callId: tenant.callId,
+          serviceId: tenant.serviceId, startAt: new Date(freeStart), endAt: new Date(freeStart + hour),
+          configVersion: tenant.configVersion }, new Date());
+        const submitBooking = (backend: Backend) => submit(backend, tenant, 'bookings', {
+          slot_id: slot, client_name: 'Gloso Synthetic Restart Test', contact_phone: '+12025550190',
+          problem_description: 'Synthetic V-04 restart test',
+        });
+
+        first = await startBackend(d, base);
+        expect((await submitBooking(first)).body).toMatchObject({ status: 'PENDING_VERIFICATION' });
+        expect(created).toBe(true);
+        const operations = await d.operations(tenant);
+        expect(operations).toHaveLength(1);
+        const operationId: string = operations[0].operation_id;
+        expect(operations[0]).toMatchObject({ status: 'UNCERTAIN', dispatch_attempt: 1 });
+        expect(await d.bookingGate(tenant.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED', operation_id: operationId });
+        expect((await d.audit(tenant.tenantId))?.payload.outcome).toBeNull();
+        expect(matchedReads).toBe(0);
+        first.assertSafeLogs();
+        expect(await first.stop('SIGKILL')).toBeNull();
+        first = undefined;
+
+        inspectEnabled = true;
+        restarted = await startBackend(d, base);
+        expect(matchedReads).toBe(1);
+        expect(await d.operation(operationId)).toMatchObject({ status: 'COMPLETED', result_code: 'BOOKED', dispatch_attempt: 1 });
+        expect(await d.bookingGate(tenant.tenantId)).toMatchObject({ state: 'IDLE', operation_id: null });
+        expect(await d.session(tenant)).toMatchObject({ handling_state: 'HANDLED', primary_operation_id: operationId });
+        expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe('BOOKING_CREATED');
+        expect((await submitBooking(restarted)).body).toMatchObject({
+          status: 'OPERATION_REPLAY', operation_status: 'COMPLETED', result_code: 'BOOKED',
+        });
+        expect(inserts).toBe(1);
+        restarted.assertSafeLogs();
+      } finally {
+        await first?.stop(); await restarted?.stop();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  }, 60_000);
+});
 
 describe('two backend processes + external mock provider on isolated PostgreSQL', () => {
   it('one simultaneous identical booking yields exactly one insert and one outcome', async () => {

@@ -114,8 +114,7 @@
 				Regulamin świadczenia usług „Gloso”
 			</h1>
 			<p class="text-sm text-darkBg/60">
-				Wersja 1.2 | Obowiązuje od dnia:
-				<time datetime="2026-11-19">19 listopada 2026 r.</time>
+				Wersja robocza do zatwierdzenia przed rozpoczęciem Pilotażu.
 			</p>
 			<article
 				class="legal-content text-darkBg/80 text-base leading-relaxed break-words"
@@ -126,8 +125,11 @@
 						Niniejszy Regulamin określa zasady świadczenia usług
 						drogą elektroniczną w rozumieniu ustawy z dnia 18 lipca
 						2002 r. o świadczeniu usług drogą elektroniczną (UŚUDE)
-						w ramach serwisu <b>gloso.pl</b> (dalej: „Serwis” lub
-						„Usługa”).
+						w ramach bezpłatnego pilotażu Gloso (dalej: „Pilotaż”).
+						Świadczenie objęte Pilotażem jest dalej nazywane
+						„Usługą”.
+						Serwis internetowy Gloso jest dostępny pod adresem
+						<b>gloso.pl</b>.
 					</li>
 					<li>
 						Operatorem Serwisu i usługodawcą jest
@@ -194,63 +196,71 @@
 						świadczona jest w jednym z dwóch trybów:
 						<ul>
 							<li>
-								<b>Tryb Kalendarza (Pełna automatyzacja):</b>
-								Asystent AI weryfikuje dostępność terminów w
-								jednym podłączonym cyfrowym kalendarzu Klienta
-								(Google Calendar), zapisuje potwierdzone
-								rezerwacje w wyznaczonych wolnych oknach
-								czasowych (z uwzględnieniem pełnego czasu
-								trwania wybranej usługi) oraz przesyła jednemu
-								wskazanemu pracownikowi Klienta powiadomienie o
-								rezerwacji
-								<b>wyłącznie za pośrednictwem wiadomości SMS</b>
-								z serwisu Gloso (bramka SMSAPI).
+								<b>Tryb Kalendarza:</b> Asystent AI sprawdza
+								dostępność w jednym kalendarzu Google Klienta
+								z uwzględnieniem harmonogramu i czasu trwania
+								wybranej usługi. Po uzgodnieniu konkretnego
+								terminu tworzy nową rezerwację i potwierdza ją
+								dzwoniącemu dopiero po skutecznym zapisie.
+								Po zapisie Gloso podejmuje próbę wysłania
+								przez Twilio SMS z powiadomieniem do jednego
+								wskazanego pracownika Klienta. Nieudana
+								wysyłka nie anuluje rezerwacji.
 							</li>
 							<li>
 								<b>Tryb Zgłoszeniowy (Relay):</b> Asystent AI
-								działa jako pośrednik informacyjny – zbiera dane
-								osoby dzwoniącej, opis sprawy oraz preferowany
-								termin bez sprawdzania dostępności w kalendarzu
-								i bez dokonywania wiążącej rezerwacji, a
-								następnie przesyła jednemu wskazanemu
-								pracownikowi Klienta zgłoszenie
-								<b>wyłącznie za pośrednictwem wiadomości SMS</b>
-								z serwisu Gloso (bramka SMSAPI). Ostateczną
-								dostępność i termin wizyty potwierdza Klient.
-								Tryb ten stosowany jest również awaryjnie przy
-								chwilowej niedostępności kalendarza.
+								przyjmuje zgłoszenie i przekazuje je przez Twilio
+								w wiadomości SMS do jednego wskazanego pracownika
+								Klienta, bez rezerwacji terminu. Przyjęcie SMS
+								do wysyłki przez dostawcę nie potwierdza
+								doręczenia. Termin wizyty potwierdza Klient.
 							</li>
 						</ul>
 						Powiadomienia operacyjne o zgłoszeniach i rezerwacjach
 						nie są wysyłane drogą e-mail ani do osób dzwoniących.
-						Poczta elektroniczna służy wyłącznie do komunikacji
-						formalnej, rozliczeń, reklamacji oraz zawiadomień
-						umownych.
+						Poczta elektroniczna służy m.in. do korespondencji
+						umownej i obsługi reklamacji.
 					</li>
 					<li>
 						<b>Zasady przejmowania połączeń i zakres operacji:</b>
 						<ul>
 							<li>
-								Asystent AI przejmuje połączenia nieodebrane
-								przez Klienta oraz połączenia przy zajętej linii
-								(zarówno w godzinach otwarcia, jak i poza
-								godzinami pracy Klienta) dopiero po upływie
-								skonfigurowanego czasu oczekiwania – domyślnie
-								ok. <b>10 sekund</b>, z zastrzeżeniem
-								technicznych parametrów przekierowania po
-								stronie operatora telekomunikacyjnego Klienta.
-								Poza godzinami pracy Klienta Asystent AI
-								proponuje wizyty wyłącznie w dopuszczonych
-								godzinach roboczych (Tryb Kalendarza) lub
-								przyjmuje zgłoszenia (Tryb Relay).
+								Przekierowanie w razie nieodebrania połączenia
+								lub zajętości linii zależy od konfiguracji u
+								operatora telekomunikacyjnego Klienta. Gloso
+								obsługuje jednocześnie jedną rozmowę AI dla
+								danego Klienta. Maksymalny czas rozmowy AI
+								ustala się przy wdrożeniu. Gdy nowa rozmowa AI
+								nie może się rozpocząć, na trasie telefonicznej Gloso
+								odtwarzany jest komunikat bez udziału AI;
+								połączenie nie trafia do kolejki.
 							</li>
 							<li>
-								W obecnym zakresie Usługa obejmuje wyłącznie
-								przyjmowanie nowych rezerwacji (Tryb Kalendarza)
-								lub nowych zgłoszeń (Tryb Relay). Wyszukiwanie
-								istniejących wizyt, ich zmiana lub odwołanie
-								odbywa się bezpośrednio w kontakcie z Klientem
-								poza systemem Gloso.
+								Gloso może obsłużyć zgłoszenie w Trybie Relay
+								także wtedy, gdy nie można odczytać dostępności
+								kalendarza, nie ma pasującego terminu lub usługi
+								albo nowe rezerwacje są wstrzymane na czas
+								weryfikacji. Prośby o zmianę lub odwołanie
+								istniejącej wizyty są przekazywane w Trybie
+								Relay: Asystent AI nie wyszukuje ani nie zmienia
+								istniejącej rezerwacji.
+							</li>
+							<li>
+								Jeżeli brakuje danych potrzebnych do obsługi
+								sprawy, Asystent AI nie tworzy rezerwacji ani
+								nie wysyła zgłoszenia. Przy niepotwierdzonym
+								wyniku zapisu nie potwierdza wizyty ani nie
+								stwierdza, że rezerwacji na pewno nie ma.
+								Nie ponawia zapisu ani nie przekazuje tej
+								samej sprawy przez Relay. Wynik można wyjaśnić
+								bezpośrednio z Klientem.
+							</li>
+							<li>
+								Rezerwację można utworzyć na termin późniejszy
+								niż koniec Pilotażu, jeżeli mieści się w
+								ustalonym przedziale dostępnych terminów.
+								Zakończenie Pilotażu nie usuwa ani nie odwołuje
+								utworzonych rezerwacji.
 							</li>
 						</ul>
 					</li>
@@ -283,8 +293,8 @@
 							<li>
 								jeden aktywny numer telefonu komórkowego
 								wskazanego pracownika do odbioru powiadomień SMS
-								oraz aktywny adres e-mail do rozliczeń i
-								korespondencji formalnej.
+								oraz aktywny adres e-mail do korespondencji
+								formalnej.
 							</li>
 						</ul>
 					</li>
@@ -322,126 +332,67 @@
 						dokumentowej (w tym wymiana e-maili lub podpis
 						elektroniczny), po uprzednim doręczeniu Klientowi
 						Regulaminu oraz ustaleniu w indywidualnej umowie
-						parametrów wdrożenia (trybu pracy, limitu minut oraz
-						cennika). W przypadku gdy Operator posiada ograniczoną
-						zdolność do czynności prawnych (art. 15 Kodeksu
-						cywilnego), do indywidualnej umowy załącza się pisemną
+						parametrów wdrożenia, w tym trybu pracy i ustawień
+						przekierowania. W przypadku gdy Operator posiada
+						ograniczoną zdolność do czynności prawnych (art. 15
+						Kodeksu cywilnego), do indywidualnej umowy załącza się pisemną
 						zgodę przedstawiciela ustawowego Operatora.
 					</li>
 					<li>
-						Operator może zaoferować nowemu Klientowi bezpłatny
-						okres testowy (Pilotaż) trwający
-						<b>14 dni kalendarzowych</b> od dnia uruchomienia
-						Usługi, z początkowym limitem
-						<b>40 minut obsługi przez AI</b> (chyba że indywidualnie
-						uzgodniono inaczej) i bez automatycznego uruchamiania
-						płatnych pakietów dodatkowych. Po wyczerpaniu limitu lub
-						upływie 14 dni nowe rozmowy AI nie są uruchamiane, a
-						Usługa zostaje wstrzymana i
-						<b
-							>nie przekształca się samoistnie w płatną
-							subskrypcję</b
-						>. Rozmowa rozpoczęta przed wyczerpaniem limitu nie jest
-						przerywana, dlatego rzeczywiste wykorzystanie może
-						przekroczyć 40 minut. Płatna kontynuacja wymaga
-						wyraźnego uzgodnienia Stron.
+						Operator aktywuje Pilotaż ręcznie po zakończeniu
+						konfiguracji. Pilotaż trwa <b>14 dni kalendarzowych</b>
+						od aktywacji, co do zasady do tej samej godziny
+						lokalnej w strefie Europe/Warsaw. Jeżeli ta godzina
+						nie występuje z powodu zmiany czasu, termin przesuwa
+						się do przodu o różnicę wynikającą ze zmiany. Jeżeli
+						godzina występuje dwukrotnie, obowiązuje późniejszy
+						moment.
 					</li>
 					<li>
-						W okresie testowym Usługa świadczona jest w stanie „tak
-						jak jest” (<i>as-is</i>), bez gwarancji dostępności
-						(SLA) i bez odpowiedzialności odszkodowawczej Operatora
-						(z wyłączeniem szkód wyrządzonych z winy umyślnej).
+						Pilotaż jest bezpłatny. Operator nie gwarantuje
+						określonego poziomu dostępności Usługi (SLA). Brak
+						gwarancji dostępności nie wyłącza odpowiedzialności
+						Operatora na zasadach określonych w § 8.
+					</li>
+					<li>
+						Operator nie pobiera opłat za wdrożenie, korzystanie
+						z Pilotażu ani jego wyłączenie. Ewentualne opłaty
+						operatora telekomunikacyjnego Klienta za przekierowanie
+						połączeń są odrębne od opłat za usługę Gloso. Strony
+						ustalają przed aktywacją, czy takie koszty wystąpią i
+						kto je pokryje.
 					</li>
 				</ol>
 
-				<h2>§ 4. Pakiety, rozliczanie minut i płatności</h2>
+				<h2>§ 4. Limit i sposób liczenia minut AI</h2>
 				<ol>
 					<li>
-						<b>Okres rozliczeniowy i dokumenty sprzedaży:</b> Płatna
-						Usługa świadczona jest w modelu subskrypcyjnym w
-						okresach rozliczeniowych wynoszących
-						<b>30 dni kalendarzowych</b>. Opłaty abonamentowe
-						pobierane są z góry na podstawie dokumentu
-						rozliczeniowego wystawianego przez Operatora (rachunku
-						lub faktury bez VAT – zwolnienie podmiotowe na podstawie
-						art. 113 ust. 1 ustawy o VAT). Z chwilą objęcia
-						Operatora ustawowym obowiązkiem korzystania z Krajowego
-						Systemu e-Faktur (KSeF) – w szczególności od dnia 1
-						stycznia 2027 r. dla sprzedaży B2B dokumentowanej
-						fakturami – faktury będą wystawiane w KSeF po uprzednim
-						poinformowaniu Klienta i wskazaniu numeru NIP Operatora.
+						<b>40 minut AI</b> to próg rozpoczęcia nowych rozmów
+						w Pilotażu. Po osiągnięciu tego progu lub upływie 14
+						dni kolejne połączenia nie uruchamiają AI. Upływ
+						terminu, osiągnięcie progu lub ręczna pauza nie
+						przerywają trwającej rozmowy. Łączne wykorzystanie
+						może zatem przekroczyć 40 minut, bez dodatkowej opłaty.
 					</li>
 					<li>
-						<b>Forma i termin płatności:</b> Podstawową formą
-						płatności jest przelew bankowy na rachunek wskazany w
-						dokumencie rozliczeniowym,
-						<b
-							>płatny w terminie 7 dni kalendarzowych od daty
-							wystawienia dokumentu</b
-						>. Za dzień zapłaty uważa się dzień uznania rachunku
-						bankowego Operatora. Operator może udostępnić w
-						przyszłości dodatkowe elektroniczne kanały płatności
-						(np. BLIK, szybkie przelewy).
+						Do limitu wlicza się wyłącznie czas od podłączenia
+						AI do zakończenia tego odcinka rozmowy, potwierdzony
+						na podstawie danych technicznych Twilio. Czas
+						oczekiwania, przekierowanie i komunikaty telefoniczne
+						poza rozmową AI nie zużywają limitu.
 					</li>
 					<li>
-						<b>Zasady naliczania minut AI:</b>
-						<ul>
-							<li>
-								Czas połączeń naliczany jest wyłącznie od
-								momentu podłączenia sesji Asystenta AI do jej
-								zakończenia; wstępny czas oczekiwania przed
-								przejęciem rozmowy (ok. 10 sekund) oraz
-								połączenia odebrane bezpośrednio przez Klienta
-								nie zużywają limitu minut AI.
-							</li>
-							<li>
-								Naliczanie odbywa się minutowo dla każdego
-								połączenia osobno – każda rozpoczęta minuta
-								sesji AI zaokrąglana jest w górę do pełnej
-								minuty (<code>ceil(sekundy_AI / 60)</code>).
-							</li>
-							<li>
-								Do limitu wliczane są wszystkie połączenia
-								obsłużone przez Asystenta AI, w tym połączenia
-								przerwane, pomyłkowe oraz spam/telemarketing.
-								Niewykorzystane minuty nie przechodzą na kolejny
-								okres rozliczeniowy.
-							</li>
-							<li>
-								Podstawą do rozliczeń są wyłącznie pozbawione
-								danych identyfikujących dzwoniących liczniki
-								techniczne systemu Operatora, generowane z
-								uwierzytelnionych zdarzeń telefonii i systemu
-								AI.
-							</li>
-						</ul>
+						Dla każdej rozmowy osobno liczy się każdą rozpoczętą
+						minutę AI; 0 sekund oznacza 0 minut. Dotyczy to
+						także połączeń przerwanych, pomyłkowych i spamu, jeśli
+						AI zostało podłączone.
 					</li>
 					<li>
-						<b>Wyczerpanie limitu i ręczne dokupienie pakietu:</b>
-						Po wyczerpaniu limitu minut (w okresie pilotażowym lub
-						płatnym) nowe sesje Asystenta AI zostają wstrzymane do
-						początku kolejnego opłaconego okresu albo ręcznego
-						dokupienia dodatkowego pakietu minut przez Klienta.
-						System nie dolicza automatycznie nieuzgodnionych opłat
-						za dodatkowe pakiety.
-					</li>
-					<li>
-						<b>Tryb awaryjny (Wstrzymanie Asystenta AI):</b> Po
-						wyczerpaniu limitu rozmowa rozpoczęta wcześniej nie jest
-						przerywana z powodu wyczerpania salda, natomiast kolejne
-						połączenia nie uruchamiają Asystenta AI. O ile
-						skonfigurowano trasę awaryjną po stronie telefonii,
-						kolejne połączenia mogą być kierowane na nagrany
-						komunikat o niedostępności
-						<b>nienaliczający minut pakietu AI</b>.
-						<b
-							>Tryb awaryjny nie zużywa minut AI, jednak nie
-							oznacza bezpłatnej telefonii</b
-						>
-						– ewentualne opłaty za przekierowanie połączeń po
-						stronie operatora telekomunikacyjnego Klienta oraz
-						uzgodnione koszty telekomunikacyjne pozostają poza
-						pakietem minut AI.
+						Jeżeli czasu rozmowy AI nie uda się potwierdzić,
+						Operator nie szacuje minut ani nie wpisuje zera.
+						Nowe rozmowy AI mogą pozostać wstrzymane do czasu
+						wyjaśnienia. Ręczna pauza nie wydłuża Pilotażu ani
+						nie zeruje wykorzystanych minut.
 					</li>
 				</ol>
 
@@ -457,9 +408,10 @@
 						>
 						Klient ponosi wyłączną odpowiedzialność za konfigurację
 						przekierowania połączeń u swojego operatora
-						telekomunikacyjnego oraz za wszelkie koszty z tym
-						związane. Klient gwarantuje, że jest prawnym abonentem
-						lub uprawnionym dysponentem numeru telefonu, z którego
+						telekomunikacyjnego. Koszty przekierowania Strony
+						ustalają zgodnie z § 3 ust. 4. Klient gwarantuje,
+						że jest prawnym abonentem lub uprawnionym
+						dysponentem numeru telefonu, z którego
 						realizuje przekierowanie na infrastrukturę Operatora. W
 						przypadku skierowania roszczeń osób trzecich lub kar
 						administracyjnych wobec Operatora z tytułu
@@ -491,26 +443,25 @@
 						weryfikację zgłoszenia, oddzwonienie i ostateczne
 						potwierdzenie wizyty ponosi Klient. Zgłoszenie nie jest
 						zapisywane w bazie danych Operatora; po przekazaniu SMS
-						dalsza obsługa odbywa się poza systemem Gloso. Gdy
-						kalendarz jest niedostępny i nie utworzono rezerwacji,
-						Asystent informuje o braku możliwości potwierdzenia
-						terminu i przekazuje zgłoszenie w tym trybie.
+						dalsza obsługa odbywa się poza systemem Gloso.
+						Warunki przekazania zgłoszenia zamiast rezerwacji
+						określa § 2.
 					</li>
 					<li>
 						<b
 							>Transparentność (AI Act – art. 50 oraz RODO – art.
 							13):</b
 						>
-						Zgodnie z Rozporządzeniem (UE) 2024/1689 (AI Act) oraz
-						RODO, Asystent AI na początku każdego połączenia
-						automatycznie odtwarza komunikat głosowy informujący
-						dzwoniącego, że rozmowa prowadzona jest z systemem
-						sztucznej inteligencji oraz że jest
-						<b>nagrywana i przetwarzana (w tym transkrybowana)</b>,
-						wskazujący tożsamość Klienta jako Administratora Danych
-						Osobowych oraz miejsce zapoznania się z pełną klauzulą
-						informacyjną. Usunięcie, skrócenie, modyfikacja lub
-						ukrycie tego komunikatu przez Klienta jest niedozwolone.
+						Na początku rozmowy z Asystentem dzwoniący otrzymuje
+						informację, że rozmawia z AI. Dzwoniący otrzymuje
+						również informację o celu przetwarzania danych i,
+						odpowiednio do konfiguracji, o nagrywaniu lub
+						transkrypcji.
+						Klient udostępnia pełną klauzulę informacyjną.
+						Komunikaty głosowe wskazują Klienta jako administratora
+						i sposób zapoznania się z klauzulą. W przypadku
+						połączenia bez uruchomienia AI tę informację przekazuje
+						komunikat telefoniczny.
 					</li>
 				</ol>
 
@@ -562,11 +513,10 @@
 						Operator nie ponosi odpowiedzialności za:
 						<ul>
 							<li>
-								przerwy lub zakłócenia wynikające z awarii lub
-								zmian po stronie dostawców trzecich (m.in.
-								ElevenLabs, OpenAI, Anthropic, Google,
-								Northflank, Neon, Zadarma, SMSAPI) lub operatora
-								telekomunikacyjnego Klienta,
+								przerwy lub zakłócenia wynikające wyłącznie
+								z przyczyn po stronie operatora
+								telekomunikacyjnego Klienta, za które Operator
+								nie odpowiada,
 							</li>
 							<li>
 								utracone korzyści (<i>lucrum cessans</i>)
@@ -579,27 +529,25 @@
 								braku aktualizacji kalendarza przez Klienta,
 							</li>
 							<li>
-								orientacyjne informacje cenowe lub czasowe
-								przekazane przez Asystenta AI – wiążący
-								kosztorys i termin zawsze potwierdza personel
-								Klienta.
+								orientacyjne informacje o cenach lub czasie
+								wykonania usługi przekazane przez Asystenta AI;
+								wiążący kosztorys potwierdza Klient. Zasady
+								potwierdzania terminu wizyty określa § 2.
 							</li>
 						</ul>
 					</li>
 					<li>
-						Całkowita łączna odpowiedzialność odszkodowawcza
-						Operatora z tytułu niewykonania lub nienależytego
-						wykonania umowy (z wyłączeniem szkód wyrządzonych z winy
-						umyślnej oraz przypadków, których odpowiedzialności nie
-						można wyłączyć z mocy prawa) ograniczona jest do kwoty
-						równej opłacie abonamentowej uiszczonej przez Klienta za
-						ostatni 30-dniowy okres rozliczeniowy poprzedzający
-						zdarzenie.
+						W okresie Pilotażu Strony ponoszą odpowiedzialność za
+						niewykonanie lub nienależyte wykonanie umowy na
+						zasadach określonych w przepisach prawa polskiego.
+						Postanowienia niniejszego paragrafu nie ograniczają
+						obowiązków ani odpowiedzialności wynikających z § 11
+						(DPA) lub z bezwzględnie obowiązujących przepisów prawa.
 					</li>
 					<li>
 						Żadna ze Stron nie ponosi odpowiedzialności za
-						niewykonanie lub opóźnienie w wykonaniu zobowiązań (z
-						wyjątkiem zobowiązań płatniczych) spowodowane działaniem
+						niewykonanie lub opóźnienie w wykonaniu zobowiązań
+						spowodowane działaniem
 						Siły Wyższej, tj. zdarzenia zewnętrznego, niemożliwego
 						do przewidzenia i zapobieżenia (w tym rozległych awarii
 						sieci telekomunikacyjnych, klęsk żywiołowych, aktów
@@ -633,47 +581,26 @@
 				<h2>§ 10. Czas trwania, zawieszenie i rozwiązanie umowy</h2>
 				<ol>
 					<li>
-						Umowa o świadczenie płatnej Usługi zawierana jest na
-						czas nieokreślony, chyba że indywidualna umowa stanowi
-						inaczej. Każda ze Stron może wypowiedzieć umowę z
-						zachowaniem <b>7-dniowego okresu wypowiedzenia</b>, ze
-						skutkiem na koniec bieżącego opłaconego 30-dniowego
-						okresu rozliczeniowego. Oświadczenie o wypowiedzeniu
-						(e-mail lub forma pisemna) musi dotrzeć do drugiej
-						Strony najpóźniej na 7 dni kalendarzowych przed końcem
-						bieżącego okresu; w przeciwnym razie umowa ulega
-						rozwiązaniu z końcem kolejnego pełnego okresu
-						rozliczeniowego.
+						Po upływie 14 dni Klient decyduje, czy chce kontynuować
+						usługę. Jeżeli Operator oferuje płatną subskrypcję,
+						jej uruchomienie wymaga odrębnego uzgodnienia warunków
+						i wyraźnej zgody Klienta. Sam koniec Pilotażu ani
+						brak odpowiedzi Klienta nie oznaczają zgody i nie
+						powodują naliczenia opłat.
 					</li>
 					<li>
-						Opłaty abonamentowe uiszczane są z góry i nie podlegają
-						zwrotowi w przypadku zwykłej rezygnacji w trakcie
-						rozpoczętego okresu rozliczeniowego,
-						<b>z wyjątkiem</b> wypowiedzenia umowy przez Klienta z
-						powodu braku akceptacji zmian Regulaminu (§ 12 ust. 2)
-						lub uzasadnionego sprzeciwu wobec zmiany subprocesora (§
-						11 ust. 5). W tych wyjątkowych przypadkach Operator
-						zwraca proporcjonalną część opłaty abonamentowej za
-						niewykorzystane pełne dni opłaconego okresu
-						rozliczeniowego w terminie 14 dni. Wypowiedzenie umowy
-						nie zwalnia Klienta z obowiązku zapłaty za dodatkowo
-						zamówione pakiety wykorzystane do chwili rozwiązania
-						umowy.
+						Klient może zrezygnować z Pilotażu także przed jego
+						końcem, informując Operatora e-mailem lub na piśmie.
+						W razie rezygnacji lub odmowy kontynuacji Operator
+						wyłącza usługę, a Strony uzgadniają wyłączenie
+						przekierowania u operatora telekomunikacyjnego
+						Klienta.
 					</li>
 					<li>
-						W przypadku opóźnienia Klienta w zapłacie o więcej niż
-						<b>3 dni robocze</b> od terminu wskazanego na dokumencie
-						rozliczeniowym, Operator ma prawo zawiesić świadczenie
-						Usługi (wstrzymać Asystenta AI) do czasu uregulowania
-						zaległości.
-					</li>
-					<li>
-						Jeżeli zaległość w płatności przekracza
-						<b>7 dni kalendarzowych</b> od terminu płatności,
-						Operator ma prawo rozwiązać umowę ze skutkiem
-						natychmiastowym po uprzednim bezskutecznym wezwaniu do
-						zapłaty przesłanym drogą mailową z wyznaczeniem
-						dodatkowego, co najmniej 3-dniowego terminu.
+						Do czasu uzgodnienia dalszej obsługi po zakończeniu
+						Pilotażu nowe rozmowy AI pozostają wstrzymane. Po
+						zakończeniu świadczenia Usługi stosuje się zasady
+						postępowania z danymi określone w § 11.
 					</li>
 				</ol>
 
@@ -691,11 +618,13 @@
 						Przetwarzania Danych Osobowych zawieraną pomiędzy
 						Klientem (Administratorem Danych Osobowych – „ADO”) a
 						Operatorem (Podmiotem Przetwarzającym – „Procesorem”) na
-						czas trwania umowy o świadczenie Usługi. Zawarcie umowy
+						czas świadczenia Usługi oraz czynności związanych
+						z jej zakończeniem, opisanych poniżej. Zawarcie umowy
 						o Usługę stanowi udokumentowane polecenie przetwarzania
-						danych w zakresie i celach opisanych poniżej, w tym w
-						zakresie niezbędnych transferów do wskazanych
-						subprocesorów. Jeżeli Operator uzna, że wydane polecenie
+						danych w zakresie i celach opisanych poniżej.
+						Przekazywanie danych zatwierdzonym subprocesorom
+						odbywa się zgodnie z ust. 5. Jeżeli Operator uzna,
+						że wydane polecenie
 						narusza RODO lub inne przepisy o ochronie danych,
 						niezwłocznie informuje o tym ADO.
 					</li>
@@ -709,19 +638,19 @@
 								<b>Kategorie osób:</b> osoby fizyczne dzwoniące
 								na numer Klienta (w szczególności klienci
 								indywidualni i przedstawiciele firm kontaktujący
-								się z warsztatem/firmą Klienta).
+								się z warsztatem Klienta) oraz osoby wskazane
+								przez Klienta do otrzymywania powiadomień.
 							</li>
 							<li>
-								<b>Kategorie danych:</b> numer telefonu (Caller
-								ID lub podany ustnie jako niezweryfikowany przy
-								ukrytym numerze), imię (oraz ewentualnie
-								nazwisko, jeśli zostało podane), marka i model
-								pojazdu (jeśli dotyczy), treść zgłoszenia / opis
-								usterki lub sprawy, preferowany lub
-								zarezerwowany termin wizyty, nagranie głosu i
-								transkrypcja rozmowy (przetwarzane tymczasowo
-								wyłącznie u dostawców AI) oraz techniczne
-								metadane połączenia.
+								<b>Kategorie danych:</b> numer widoczny
+								w telefonii (Caller ID), numer kontaktowy do
+								sprawy, który może być inny niż Caller ID,
+								imię, marka i model pojazdu, opis sprawy,
+								preferowany lub uzgodniony termin, głos
+								i techniczne metadane połączenia. Nagranie
+								i transkrypcja są odrębnymi kategoriami, jeśli
+								powstają w danej konfiguracji. Przetwarzany
+								jest także numer telefonu odbiorcy powiadomień.
 							</li>
 							<li>
 								<b>Charakter i cel:</b> zautomatyzowane
@@ -730,8 +659,12 @@
 								rezerwacji (Tryb Kalendarza) albo przyjęcie i
 								przekazanie zgłoszenia (Tryb Relay), wysyłka
 								powiadomień SMS do wskazanego pracownika
-								Klienta, utrzymanie bezpieczeństwa, obsługa
-								reklamacji oraz rozliczenia minutowe.
+								Klienta, zabezpieczenie obsługi przed
+								powtórzeniem operacji, weryfikacja jej wyniku,
+								liczenie minut Pilotażu oraz potwierdzanie
+								faktu odbycia rozmowy AI w audycie technicznym.
+								Operator nie wykorzystuje danych dzwoniących
+								do własnych celów.
 							</li>
 						</ul>
 					</li>
@@ -757,8 +690,8 @@
 								przetwarzania (art. 6 RODO) oraz treść i
 								spełnienie obowiązku informacyjnego wobec osób
 								dzwoniących (art. 13 RODO). Operator zapewnia
-								techniczne odtworzenie komunikatu początkowego
-								na początku każdego połączenia.
+								techniczne odtworzenie komunikatów opisanych
+								w § 5 ust. 4.
 							</li>
 							<li>
 								<b
@@ -783,9 +716,10 @@
 								minimalnych uprawnień, kryptograficzną
 								weryfikację żądań i webhooków, szyfrowanie
 								audytów technicznych z kluczami przechowywanymi
-								poza bazą danych oraz wyłączenie zapisu audio,
-								transkrypcji i danych osobowych dzwoniących w
-								bazie danych i logach aplikacyjnych.
+								poza bazą danych. W bazie i logach aplikacji
+								nie zapisuje się audio, transkrypcji, imion
+								i numerów telefonów dzwoniących, danych
+								wizyt ani treści zgłoszeń i SMS.
 							</li>
 							<li>
 								<b>Wsparcie ADO (art. 28 ust. 3 lit. e–f):</b>
@@ -803,14 +737,13 @@
 								stwierdzeniu naruszenia ochrony powierzonych
 								danych osobowych Operator powiadamia Klienta
 								drogą mailową bez zbędnej zwłoki,
-								<b>nie później niż w ciągu 36 godzin</b> od
-								stwierdzenia naruszenia, przekazując dostępne
-								informacje wymagane przez art. 33 ust. 3 RODO
+								przekazując dostępne informacje, o których
+								mowa w art. 33 ust. 3 RODO
 								(charakter naruszenia, przybliżoną liczbę
 								osób/rekordów, możliwe konsekwencje oraz podjęte
 								środki zaradcze), aby umożliwić Klientowi
-								dochowanie ustawowego terminu 72 godzin wobec
-								Prezesa UODO.
+								ocenę, czy i w jakim terminie należy zgłosić
+								naruszenie Prezesowi UODO.
 							</li>
 						</ul>
 					</li>
@@ -819,55 +752,36 @@
 							>Podpowierzenie / Subprocesorzy i transfer poza EOG
 							(art. 28 ust. 2 i 4 RODO):</b
 						>
-						Klient wyraża ogólną zgodę na korzystanie przez
-						Operatora z następujących podmiotów podprzetwarzających:
+						Przed uruchomieniem Pilotażu Strony uzgadniają wykaz
+						subprocesorów dla wybranej konfiguracji. Wykaz określa
+						podmioty, zakres powierzonych im czynności i, jeżeli
+						dochodzi do przekazania poza EOG, podstawę i
+						zabezpieczenia przekazania. Dopiero zaakceptowany przez
+						Klienta wykaz określa zakres jego zgody na
+						podpowierzenie. W realizacji Usługi wykorzystywane są:
 						<ul>
 							<li>
-								<b>ElevenLabs Inc. (USA)</b> – rozpoznawanie i
+								<b>Twilio Programmable Voice i Messaging</b> –
+								obsługa połączeń i wysyłka operacyjnych SMS.
+							</li>
+							<li>
+								<b>ElevenLabs</b> – rozpoznawanie i
 								synteza mowy, obsługa dialogu głosowego w czasie
-								rzeczywistym,
+								rzeczywistym.
 							</li>
 							<li>
-								<b
-									>Dostawca modelu językowego LLM (w
-									zależności od aktualnej konfiguracji
-									Asystenta AI, bez prawa do trenowania modeli
-									na powierzonych danych):</b
-								>
-								OpenAI OpCo, LLC (USA) lub Anthropic, PBC (USA)
-								lub Google LLC (USA),
+								<b>Model językowy</b> wykorzystywany w
+								uzgodnionej konfiguracji Asystenta AI.
 							</li>
 							<li>
-								<b>Google LLC (USA)</b> – integracja z Google
-								Calendar API (wyłącznie w Trybie Kalendarza),
+								<b>Google Calendar</b> – kalendarz udostępniony
+								przez Klienta w Trybie Kalendarza.
 							</li>
 							<li>
-								<b>Northflank Ltd (Wielka Brytania)</b> –
-								hosting infrastruktury aplikacyjnej backendu
-								Operatora (decyzja wykonawcza Komisji
-								Europejskiej stwierdzająca odpowiedni stopień
-								ochrony dla Wielkiej Brytanii),
+								<b>Northflank</b> – hosting aplikacji Operatora.
 							</li>
 							<li>
-								<b
-									>Neon Inc. (USA / serwery bazy danych w
-									EOG)</b
-								>
-								– hosting chmurowy bazy danych PostgreSQL z
-								lokalizacją danych na terenie Europejskiego
-								Obszaru Gospodarczego,
-							</li>
-							<li>
-								<b>Zadarma Bulgaria Ltd. (Bułgaria / EOG)</b> –
-								obsługa telefonii VoIP i trunków SIP,
-							</li>
-							<li>
-								<b
-									>LINK Mobility Poland sp. z o.o. – SMSAPI
-									(Polska / EOG)</b
-								>
-								– wysyłka powiadomień SMS do wskazanego
-								pracownika Klienta.
+								<b>Neon</b> – hosting bazy danych PostgreSQL.
 							</li>
 						</ul>
 						Transfery poza EOG odbywają się wyłącznie na podstawie
@@ -885,8 +799,7 @@
 						uzasadniony sprzeciw w terminie 7 dni od powiadomienia;
 						w razie braku możliwości polubownego rozwiązania, Klient
 						może rozwiązać umowę ze skutkiem na dzień wejścia w
-						życie zmiany z prawem do proporcjonalnego zwrotu opłaty
-						zgodnie z § 10 ust. 2.
+						życie zmiany. Stosuje się wówczas § 10 ust. 2–3.
 					</li>
 					<li>
 						<b
@@ -895,72 +808,53 @@
 						>
 						<ul>
 							<li>
-								<b
-									>Nagrania audio i transkrypcje (dostawcy
-									warstwy głosowej AI, np. ElevenLabs):</b
-								>
-								automatycznie usuwane maksymalnie w ciągu
-								<b>72 godzin od zakończenia połączenia</b>.
-								Backend Operatora nie pobiera, nie przechowuje
-								ani nie udostępnia nagrań i transkrypcji.
+								<b>Dane u dostawców:</b> zakres i okresy
+								przechowywania nagrań, transkrypcji, danych
+								modelu językowego oraz danych telefonii i SMS
+								ustala się dla wybranej konfiguracji z uwzględnieniem
+								warunków właściwych dostawców. Klient otrzymuje
+								tę informację przed uruchomieniem Pilotażu.
 							</li>
 							<li>
-								<b>Dostawca modelu LLM (API):</b> dane
-								przesyłane przez API nie służą do trenowania
-								modeli. O ile dla konta Operatora nie aktywowano
-								korporacyjnego trybu
-								<i>Zero Data Retention (ZDR)</i>, dostawca LLM
-								może przechowywać techniczne logi monitorowania
-								nadużyć (<i>abuse monitoring</i>) przez okres do
-								<b>30 dni</b> zgodnie ze swoją polityką
-								bezpieczeństwa, po czym podlegają one
-								automatycznemu usunięciu.
+								<b>Dane konfiguracyjne i operacyjne:</b> baza
+								Operatora obejmuje konfigurację Klienta, numer
+								odbiorcy SMS i łączny licznik minut Pilotażu.
+								Dane techniczne połączeń i operacji służące do
+								dopuszczenia rozmowy, zapobiegania powtórzeniom
+								i weryfikacji wyniku są objęte limitem 7 dni,
+								bez przedłużania tego okresu przy ponowieniu.
+								Po usunięciu powiązań może pozostać informacja
+								o potrzebie weryfikacji na poziomie Klienta,
+								bez identyfikatora połączenia lub operacji.
 							</li>
 							<li>
-								<b
-									>Zaszyfrowane, pozbawione danych
-									identyfikujących audyty techniczne (baza
-									danych Operatora):</b
-								>
-								w bazie danych Operatora (PostgreSQL / Neon)
-								przechowywane są wyłącznie zaszyfrowane,
-								pozbawione danych identyfikujących audyty
-								działań technicznych przez
-								<b
-									>maksymalnie 30 dni od zakończenia
-									połączenia</b
-								>, po czym są trwale usuwane. Audyty nie
-								zawierają imienia, numeru telefonu ani jego
-								fragmentów, danych samochodu, opisu problemu,
-								terminu wizyty, treści zgłoszenia lub SMS,
-								nagrań ani transkrypcji. Samo szyfrowanie nie
-								stanowi anonimizacji, a audyt nie jest zapisem
-								treści rozmowy. Kopie zapasowe i proces
-								odtwarzania nie mogą przywracać audytów po
-								upływie 30 dni.
+								<b>Zaszyfrowany audyt techniczny</b> służy
+								potwierdzeniu, że odbyła się rozmowa AI.
+								Odnotowuje przedział godzinowy, liczbę
+								uwzględnionych pełnych minut i ewentualny wynik
+								techniczny. Nie zawiera imienia, numeru telefonu,
+								danych pojazdu, terminu wizyty, treści rozmowy,
+								zgłoszenia ani SMS. Na przechowywanie audytu
+								przewidziano najwyżej 30 dni od zakończenia
+								odcinka AI (od jego początku, dopóki koniec
+								nie jest potwierdzony). Szyfrowanie nie
+								oznacza anonimizacji.
 							</li>
 							<li>
 								<b
 									>Brak przechowywania zgłoszeń, rezerwacji i
 									treści SMS w bazie Operatora:</b
 								>
-								w bazie danych Operatora nie tworzy się kopii
-								zgłoszeń, danych wizyt ani tekstów wiadomości
-								SMS. Dane osobowe dzwoniącego są przetwarzane
-								wyłącznie tymczasowo w pamięci operacyjnej na
-								czas bieżącej operacji i przekazywane
-								bezpośrednio do kalendarza Google Klienta (Tryb
-								Kalendarza) albo przez SMSAPI do wskazanego
-								pracownika Klienta (Tryb Kalendarza / Relay).
-							</li>
-							<li>
-								<b
-									>Dane księgowo-podatkowe samego Klienta
-									(nieobjęte powierzeniem):</b
-								>
-								przetwarzane przez Operatora jako odrębnego ADO
-								przez 5 lat licząc od końca roku kalendarzowego,
-								w którym upłynął termin płatności podatku.
+								aplikacja Operatora przetwarza treść sprawy
+								w pamięci operacyjnej na czas obsługi oraz
+								ograniczonych ponowień wysyłki SMS. Nie zapisuje
+								jej w bazie danych ani w logach aplikacji.
+								Rezerwacja trafia do kalendarza Google Klienta,
+								a zgłoszenie lub powiadomienie o rezerwacji
+								jest przekazywane przez Twilio do wskazanego
+								pracownika. Przechowywanie danych przez
+								dostawców oraz w kalendarzu lub odebranych SMS
+								jest odrębne od przechowywania w Gloso.
 							</li>
 						</ul>
 					</li>
@@ -971,15 +865,23 @@
 						>
 						<ul>
 							<li>
-								Po wygaśnięciu lub rozwiązaniu umowy Operator w
-								terminie <b>14 dni</b> usuwa z własnej
-								infrastruktury wszelkie pozostałe dane
-								konfiguracyjne i operacyjne powierzone przez
-								Klienta (lub na uprzednie pisemne żądanie zwraca
-								konfigurację w powszechnym formacie, np. JSON),
-								z wyjątkiem danych księgowych wymaganych prawem.
-								Wpisy zapisane w Google Calendar Klienta
-								pozostają w wyłącznej dyspozycji Klienta.
+								Po zakończeniu Usługi Operator wyłącza
+								obsługę Klienta. Na usunięcie danych
+								konfiguracyjnych, w tym kontaktu odbiorcy
+								SMS i licznika minut, oraz odłączenie
+								powiązanych zasobów przewidziano do 14 dni
+								od wyłączenia obsługi. Wpisy w Google Calendar
+								Klienta pozostają w jego dyspozycji.
+							</li>
+							<li>
+								Po zakończeniu świadczenia Usługi Operator,
+								zależnie od decyzji Klienta, usuwa powierzone
+								dane albo zwraca je i usuwa istniejące kopie,
+								chyba że prawo Unii Europejskiej lub prawo
+								państwa członkowskiego wymaga przechowywania
+								danych. Przed Pilotażem Strony uzgadniają
+								procedurę, w tym postępowanie z kopiami
+								zapasowymi i audytem technicznym.
 							</li>
 							<li>
 								Operator udostępnia Klientowi informacje
@@ -1013,9 +915,8 @@
 					<li>
 						<b>Zmiana Regulaminu:</b> Operator zastrzega sobie prawo
 						do zmiany Regulaminu z ważnych przyczyn, do których
-						należą w szczególności: zmiany przepisów prawa (w tym
-						wdrożenie KSeF, RODO, AI Act), zmiany warunków
-						technicznych lub cenników dostawców trzecich, rozwój lub
+						należą w szczególności: zmiany przepisów prawa,
+						zmiany warunków technicznych dostawców, rozwój lub
 						zmiana funkcjonalności Usługi, a także
 						<b
 							>zmiana formy prawnej prowadzenia działalności przez
@@ -1027,10 +928,7 @@
 						<b>14-dniowym wyprzedzeniem</b>. W przypadku braku
 						akceptacji zmian Klient ma prawo wypowiedzieć umowę
 						przed dniem wejścia zmian w życie ze skutkiem
-						natychmiastowym, z prawem do proporcjonalnego zwrotu
-						opłaty abonamentowej za niewykorzystane pełne dni
-						opłaconego 30-dniowego okresu rozliczeniowego w terminie
-						14 dni od rozwiązania umowy.
+						natychmiastowym, na zasadach określonych w § 10.
 					</li>
 					<li>
 						<b>Klauzula salwatoryjna:</b> Jeżeli którekolwiek
@@ -1040,9 +938,6 @@
 						nieważnego stosuje się odpowiednie przepisy prawa
 						polskiego najbardziej zbliżone do pierwotnego celu
 						Stron.
-					</li>
-					<li>
-						Regulamin wchodzi w życie z dniem 19 listopada 2026 r.
 					</li>
 				</ol>
 			</article>

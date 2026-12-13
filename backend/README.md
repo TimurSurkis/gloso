@@ -44,6 +44,43 @@ GLOSO_TEST_PG_BIN=/usr/lib/postgresql/16/bin npm run test:integration
 кластер после остановки, в том числе при ошибке теста. Миграции приложения
 тестируются только внутри этих новых временных БД.
 
+## Локальная проверка польского голосового цикла
+
+`npm run voice:probe` прогоняет встроенные синтетические реплики через телефонное
+аудио G.711 μ-law 8 кГц, `whisper.cpp` (`base` и `small`), локальный
+`llama-server` и Piper. Это отдельный скрипт без базы данных, Twilio, Calendar,
+SMS и Mistral. Скрипт не принимает пользовательские записи, не выводит
+транскрипции или ответы модели и не записывает аудио в файлы.
+
+Подготовьте `whisper-server` из `whisper.cpp`, обе многоязычные модели
+`ggml-base.bin` и `ggml-small.bin`, локальный `llama-server` с моделью GGUF
+для диалога, а также Piper с польскими голосами (`.onnx` и соседний `.onnx.json`).
+Движки и модели устанавливаются отдельно от npm и репозитория. Запустите
+три процесса в отдельных терминалах, подставив свои пути:
+
+```bash
+whisper-server --host 127.0.0.1 --port 8178 -m /path/to/ggml-base.bin -l pl -t 6 -bs 1 -bo 1 -nf >/dev/null 2>&1
+whisper-server --host 127.0.0.1 --port 8179 -m /path/to/ggml-small.bin -l pl -t 6 -bs 1 -bo 1 -nf >/dev/null 2>&1
+llama-server --host 127.0.0.1 --port 8180 -m /path/to/model.gguf -t 6 -c 1024 -np 1 --log-disable >/dev/null 2>&1
+```
+
+Для Whisper используется обычный режим приёма WAV в памяти, без `--convert`.
+Из `backend/` под Node.js 22:
+
+```bash
+VOICE_PIPER_BIN=/path/to/piper \
+VOICE_PIPER_FIXTURE_MODEL=/path/to/pl_PL-gosia-medium.onnx \
+VOICE_PIPER_REPLY_MODEL=/path/to/pl_PL-darkman-medium.onnx \
+npm run voice:probe
+```
+
+`controlMatched` проверяет контрольное значение в распознанном тексте для
+каждой реплики. `EARLY_ENDPOINT` означает, что пауза внутри реплики сработала
+как конец; такой результат не засчитывается. `estimatedAudibleMs` считает
+время от заранее отмеченного конца синтетической реплики до готового звука
+с учётом начальной тишины. В него входит запуск Piper на каждой реплике.
+Это локальная оценка, без воспроизведения в телефонной линии.
+
 ## Явные локальные миграции
 
 - `npm run db:generate` — offline SQL/snapshot по `schema.ts`, без credentials.

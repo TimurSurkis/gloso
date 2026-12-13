@@ -4,6 +4,8 @@
 
 Используется совместно с [состояниями R-01/R-02](spec-call-operation-state.md), [протоколом R-03](spec-booking-recovery.md), [HTTP DTO R-05](spec-http-api.md) и [шифрованием/служебными записями R-06](spec-audit-and-service-state.md). Числовые ограничения, кроме согласованных defaults, — инженерные пределы локального контракта, не документированные ограничения провайдеров.
 
+Поля и проверки `agent_ref` / `agent_profile_ref` ниже описывают действующий контракт прежнего маршрута. По D-081 привязка агента ElevenLabs не является условием допуска через [новый маршрут Media Streams](spec-voice-runtime.md). Изменения схемы, Admin API и порядок перехода определяются в проекте миграции.
+
 Реализация 30.11.2026: [backend](../../backend/README.md) содержит strict create
 settings parser, атомарное создание нового UUID/default state/create ledger и
 activate/pause, ReadTenant/view schema и PATCH/services/schedule replacement.

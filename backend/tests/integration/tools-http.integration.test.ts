@@ -16,6 +16,7 @@ import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src
 import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
 import { PgBookingRecoveryRepository } from '../../src/infrastructure/database/booking-recovery-repository.js';
 import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
+import { TwilioContactInput } from '../../src/infrastructure/twilio-contact-input.js';
 import { scanPilotAlerts } from '../../src/infrastructure/database/pilot-alerts.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
 import { CALENDAR_PROTOCOL, type CalendarCreateResult, type CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
@@ -363,6 +364,67 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           .toMatchObject({ status: 'RELAY_ACCEPTED_BY_PROVIDER' });
         expect([permitRequests, calendarRequests, smsRequests]).toEqual([2, 2, 1]);
       } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('Media Streams contact selection reaches Calendar and Relay through the existing workflows', async () => {
+    await withOperationFixture(async (d) => {
+      const calendarTenant = await d.makeTenant();
+      const relayTenant = await d.makeTenant({ mode: 'RELAY' });
+      const callerPhone = '+12025550190'; // Reserved fictional number.
+      const calendarContact = new TwilioContactInput({
+        call: calendarTenant, streamSid: 'MZcalendar', from: callerPhone, allowedCountries: null,
+      });
+      const relayContact = new TwilioContactInput({
+        call: relayTenant, streamSid: 'MZrelay', from: callerPhone, allowedCountries: null,
+      });
+      const createEvent = vi.fn<CalendarPort['createEvent']>(async () => ({ status: 'CREATED' }));
+      const send = vi.fn<SmsPort['send']>(async () => ({ status: 'ACCEPTED' }));
+      const slotToken = new HmacSlotToken(d.keys);
+      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec, slotToken,
+        permitProvider: async () => d.permit, calendar: { ...calendar, createEvent }, sms: { send } });
+      try {
+        const slot = slotToken.issue({ tenantId: calendarTenant.tenantId, callId: calendarTenant.callId,
+          serviceId: calendarTenant.serviceId, startAt: calendarTenant.startAt, endAt: calendarTenant.endAt,
+          configVersion: calendarTenant.configVersion }, d.now);
+        const bookingRequest = { ...REQ_COMMON, slot_id: slot };
+        const relayRequest = { ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' };
+        const book = (ctx: Ctx, request: unknown) => call(base, '/tools/bookings', ctx, request);
+        const relay = (ctx: Ctx, request: unknown) => call(base, '/tools/relay', ctx, request);
+
+        expect(calendarContact.state).toBe('CONFIRM_CALLER_ID');
+        expect(await calendarContact.submit(bookingRequest, book)).toEqual({ status: 'CONTACT_REQUIRED' });
+        expect(relayContact.enterOtherContact()).toBe('ENTER_CONTACT');
+        for (const [index, digit] of [...'000000000#'].entries()) {
+          relayContact.receive({ event: 'dtmf', streamSid: 'MZrelay', sequenceNumber: String(index + 1),
+            dtmf: { track: 'inbound_track', digit } });
+        }
+        expect(await relayContact.submit(relayRequest, relay)).toEqual({ status: 'CONTACT_REQUIRED' });
+        expect(await d.operations(calendarTenant)).toEqual([]);
+        expect(await d.operations(relayTenant)).toEqual([]);
+        expect(createEvent).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+
+        expect(calendarContact.confirmCallerId()).toBe('CONTACT_READY');
+        for (const [index, digit] of [...'500111333#'].entries()) {
+          relayContact.receive({ event: 'dtmf', streamSid: 'MZrelay', sequenceNumber: String(index + 11),
+            dtmf: { track: 'inbound_track', digit } });
+        }
+        const booked = await calendarContact.submit(bookingRequest, book);
+        const relayed = await relayContact.submit(relayRequest, relay);
+        expect(booked).toMatchObject({ result: { status: 200, body: { status: 'BOOKED' } } });
+        expect(relayed).toMatchObject({ result: { status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER' } } });
+        expect(createEvent).toHaveBeenCalledTimes(1);
+        expect(createEvent.mock.calls[0]?.[0].content.contactPhone).toBe(callerPhone);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[0].body).toContain('Kontakt: +48500111333');
+        expect(send.mock.calls[0]?.[0].body).not.toContain(callerPhone);
+        expect(JSON.stringify([booked, relayed])).not.toMatch(/2025550190|500111333/);
+      } finally {
+        calendarContact.close();
+        relayContact.close();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     });
   });
 

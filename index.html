@@ -89,8 +89,9 @@
 				opacity: 0;
 				transform: translateY(0.5rem);
 			}
-			#mobileCta {
-				padding-bottom: max(12px, env(safe-area-inset-bottom));
+			/* Anchors stop below the sticky header instead of under it */
+			html {
+				scroll-padding-top: calc(var(--header-h, 4.5rem) + 0.75rem);
 			}
 			#audioSoonToast {
 				position: fixed;
@@ -218,7 +219,7 @@
 		</style>
 	</head>
 	<body
-		class="font-sans text-darkBg bg-bgWhite antialiased selection:bg-terracotta selection:text-white overflow-x-hidden"
+		class="font-sans text-darkBg bg-bgWhite antialiased selection:bg-terracotta selection:text-white"
 	>
 		<a
 			href="#main"
@@ -231,11 +232,11 @@
 			class="border-b border-terracotta/40 bg-bgWhite/95 backdrop-blur sticky top-0 z-50"
 		>
 			<div
-				class="max-w-7xl mx-auto px-6 lg:px-8 py-4 flex items-center justify-between"
+				class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 sm:py-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
 			>
 				<a
 					href="#top"
-					class="flex items-center gap-2"
+					class="flex items-center gap-2 min-h-[44px] shrink-0"
 					aria-label="Gloso — na górę strony"
 				>
 					<span
@@ -272,13 +273,80 @@
 						>FAQ</a
 					>
 				</nav>
-				<a
-					href="#"
-					data-open-trial
-					class="bg-terracottaDeep hover:bg-terracottaDark text-white px-5 py-2.5 rounded-lg font-semibold text-sm transition-colors shadow-sm"
+				<div class="flex items-center gap-1 md:gap-3">
+					<a
+						href="#"
+						data-open-trial
+						class="bg-terracottaDeep hover:bg-terracottaDark text-white px-4 sm:px-5 py-2.5 rounded-lg font-semibold text-sm transition-colors shadow-sm inline-flex items-center min-h-[44px] whitespace-nowrap"
+					>
+						Wypróbuj
+					</a>
+					<button
+						type="button"
+						id="menuToggle"
+						class="md:hidden w-11 h-11 -mr-1 inline-flex items-center justify-center rounded-lg text-darkBg/80 hover:text-darkBg hover:bg-darkBg/5 transition-colors"
+						aria-label="Otwórz menu"
+						aria-expanded="false"
+						aria-controls="mobileMenu"
+					>
+						<svg
+							class="menu-icon-open w-6 h-6"
+							viewBox="0 0 24 24"
+							fill="none"
+							aria-hidden="true"
+						>
+							<path
+								d="M4 7h16M4 12h16M4 17h16"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+							/>
+						</svg>
+						<svg
+							class="menu-icon-close hidden w-6 h-6"
+							viewBox="0 0 24 24"
+							fill="none"
+							aria-hidden="true"
+						>
+							<path
+								d="M6 6l12 12M18 6L6 18"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+							/>
+						</svg>
+					</button>
+				</div>
+			</div>
+			<div
+				id="mobileMenu"
+				class="md:hidden hidden border-t border-terracotta/20 bg-bgWhite"
+			>
+				<nav
+					class="max-w-7xl mx-auto px-4 py-1 flex flex-col"
+					aria-label="Sekcje strony"
 				>
-					Wypróbuj
-				</a>
+					<a
+						href="#how-it-works"
+						class="py-3 min-h-[44px] flex items-center text-base font-medium text-darkBg/80 hover:text-terracottaDeep transition-colors border-b border-darkBg/5"
+						>Jak to działa</a
+					>
+					<a
+						href="#branze"
+						class="py-3 min-h-[44px] flex items-center text-base font-medium text-darkBg/80 hover:text-terracottaDeep transition-colors border-b border-darkBg/5"
+						>Branże</a
+					>
+					<a
+						href="#cennik"
+						class="py-3 min-h-[44px] flex items-center text-base font-medium text-darkBg/80 hover:text-terracottaDeep transition-colors border-b border-darkBg/5"
+						>Cennik</a
+					>
+					<a
+						href="#faq"
+						class="py-3 min-h-[44px] flex items-center text-base font-medium text-darkBg/80 hover:text-terracottaDeep transition-colors"
+						>FAQ</a
+					>
+				</nav>
 			</div>
 		</header>
 
@@ -286,37 +354,41 @@
 			<!-- Hero -->
 			<section
 				id="top"
-				class="pt-12 md:pt-20 pb-24 md:pb-28 px-6 lg:px-8 max-w-7xl mx-auto scroll-mt-20"
+				class="pt-8 sm:pt-14 md:pt-20 pb-12 sm:pb-16 md:pb-24 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto"
 			>
-				<div class="grid lg:grid-cols-2 gap-12 lg:gap-16 items-center">
-					<div class="max-w-xl">
-						<div class="flex items-center gap-2 mb-6">
+				<div
+					class="grid lg:grid-cols-2 gap-10 sm:gap-12 lg:gap-20 items-center"
+				>
+					<div class="max-w-xl min-w-0">
+						<div class="flex items-center gap-2 mb-4 sm:mb-6">
 							<span
 								class="w-2.5 h-2.5 bg-terracotta rounded-sm"
 							></span>
 							<span
-								class="font-mono text-xs tracking-widest uppercase text-terracottaDeep"
+								class="font-mono text-[11px] sm:text-xs tracking-widest uppercase text-terracottaDeep"
 								>Dla lokalnych firm usługowych</span
 							>
 						</div>
 						<h1
-							class="text-[2.75rem] sm:text-5xl lg:text-6xl font-serif font-bold leading-[1.05] sm:leading-[1.1] mb-6 text-darkBg"
+							class="text-[2.25rem] sm:text-5xl lg:text-6xl font-serif font-bold leading-[1.05] sm:leading-[1.1] mb-4 sm:mb-6 text-darkBg break-words"
 						>
 							Telefon dzwoni.<br />
 							<span class="text-terracotta">Ręce zajęte.</span>
 						</h1>
-						<p class="text-lg text-darkBg/70 mb-8 leading-relaxed">
+						<p
+							class="text-base sm:text-lg text-darkBg/70 mb-8 sm:mb-10 leading-relaxed"
+						>
 							Nie odbierasz, bo pracujesz? Po 10 sekundach
 							asystent odbierze, zbierze zgłoszenie z preferowanym
 							terminem i od razu wyśle Ci SMS.
 						</p>
 						<div
-							class="flex flex-col sm:flex-row gap-4 sm:gap-5 items-stretch sm:items-center"
+							class="flex flex-col sm:flex-row gap-4 sm:gap-6 items-stretch sm:items-center"
 						>
 							<a
 								href="#"
 								data-open-trial
-								class="group flex shrink-0 items-center justify-center gap-3 whitespace-nowrap bg-terracottaDeep hover:bg-terracottaDark text-white px-8 py-4 rounded-xl font-semibold text-lg transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5"
+								class="group flex shrink-0 items-center justify-center gap-3 text-center bg-terracottaDeep hover:bg-terracottaDark text-white px-6 sm:px-8 py-3.5 sm:py-4 rounded-xl font-semibold text-base sm:text-lg transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5 w-full sm:w-auto"
 							>
 								Wypróbuj za darmo
 								<svg
@@ -335,7 +407,7 @@
 								</svg>
 							</a>
 							<span
-								class="text-sm text-darkBg/70 font-medium text-center sm:text-left sm:max-w-[12.5rem] leading-snug [text-wrap:balance]"
+								class="text-[13px] sm:text-sm text-darkBg/70 font-medium text-center sm:text-left sm:max-w-[12.5rem] leading-snug [text-wrap:balance]"
 								>14 dni bezpłatnego pilotażu dla pierwszych 5
 								firm</span
 							>
@@ -347,21 +419,16 @@
 						<div
 							id="callDemo"
 							data-state="idle"
-							class="relative z-10 bg-white rounded-2xl shadow-xl border border-darkBg/5 overflow-hidden"
+							class="relative z-10 bg-white rounded-2xl shadow-lg border border-darkBg/5 overflow-hidden"
 						>
 							<div
-								class="flex items-center gap-3 px-5 sm:px-6 py-4 border-b border-darkBg/5"
+								class="flex items-center gap-3 px-4 sm:px-6 py-2.5 sm:py-4 border-b border-darkBg/5"
 							>
 								<div class="min-w-0">
 									<p
 										class="text-sm font-semibold leading-tight truncate"
 									>
 										Warsztat samochodowy
-									</p>
-									<p
-										class="text-xs text-darkBg/70 leading-tight"
-									>
-										Prawdziwe nagranie rozmowy
 									</p>
 								</div>
 								<span
@@ -372,27 +439,29 @@
 										id="demoDot"
 										class="w-1.5 h-1.5 rounded-full bg-darkBg/40"
 									></span>
-									<span id="demoChipText">Gotowe</span>
+									<span id="demoChipText">Wkrótce</span>
 								</span>
 							</div>
 
 							<div
-								class="px-5 sm:px-6 py-6 min-h-[18.5rem] flex flex-col"
+								class="px-4 sm:px-6 py-6 sm:py-8 min-h-[15rem] sm:min-h-[18.5rem] flex flex-col"
 							>
 								<!-- idle -->
 								<div
 									data-stage="idle"
 									class="flex-1 flex flex-col items-center justify-center text-center"
 								>
-									<div class="relative w-20 h-20 mb-5">
+									<div
+										class="relative w-14 h-14 sm:w-20 sm:h-20 mb-4 sm:mb-6"
+									>
 										<span
 											class="absolute inset-0 rounded-full border-2 border-terracotta/30 scale-125"
 										></span>
 										<div
-											class="relative w-20 h-20 rounded-full bg-stone flex items-center justify-center"
+											class="relative w-14 h-14 sm:w-20 sm:h-20 rounded-full bg-stone flex items-center justify-center"
 										>
 											<svg
-												class="w-8 h-8 text-darkBg"
+												class="w-6 h-6 sm:w-8 sm:h-8 text-darkBg"
 												viewBox="0 0 24 24"
 												fill="currentColor"
 												aria-hidden="true"
@@ -404,17 +473,17 @@
 										</div>
 									</div>
 									<p
-										class="font-serif text-xl sm:text-2xl font-bold leading-snug mb-4"
+										class="font-serif text-lg sm:text-2xl font-bold leading-snug mb-3 sm:mb-5"
 									>
 										Dzwoni klient. Nikt nie odbiera.
 									</p>
 									<button
 										type="button"
 										id="demoStart"
-										class="inline-flex items-center gap-3 bg-darkBg hover:bg-darkBg/90 text-bgWhite pl-4 pr-5 py-2 rounded-full font-semibold transition-colors"
+										class="inline-flex flex-wrap items-center justify-center gap-3 max-w-full bg-darkBg hover:bg-darkBg/90 text-bgWhite pl-4 pr-5 py-2 min-h-[44px] rounded-full font-semibold text-sm sm:text-base transition-colors"
 									>
 										<span
-											class="w-9 h-9 rounded-full bg-terracottaDeep flex items-center justify-center"
+											class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-terracottaDeep flex items-center justify-center"
 											aria-hidden="true"
 											><svg
 												class="w-4 h-4 ml-0.5"
@@ -431,6 +500,27 @@
 											id="demoDur"
 											>1:09</span
 										>
+									</button>
+									<button
+										type="button"
+										id="demoSeeSms"
+										class="mt-4 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg border border-terracottaDeep text-sm font-semibold text-terracottaDeep hover:bg-terracottaDeep hover:text-white transition-colors"
+									>
+										Zobacz przykładowe zgłoszenie
+										<svg
+											class="w-4 h-4"
+											viewBox="0 0 20 20"
+											fill="none"
+											aria-hidden="true"
+										>
+											<path
+												d="M4 10h12M11 5l5 5-5 5"
+												stroke="currentColor"
+												stroke-width="2"
+												stroke-linecap="round"
+												stroke-linejoin="round"
+											/>
+										</svg>
 									</button>
 								</div>
 
@@ -564,7 +654,7 @@
 										<div class="flex-1 min-w-0">
 											<div
 												id="demoWave"
-												class="audio-waveform has-started flex items-end gap-[2px] sm:gap-[3px] h-10 overflow-hidden rounded-sm"
+												class="audio-waveform has-started flex items-end gap-[1.5px] sm:gap-[3px] h-9 sm:h-10 overflow-hidden rounded-sm"
 												role="slider"
 												tabindex="0"
 												aria-label="Pozycja nagrania"
@@ -679,9 +769,10 @@
 											<b>Nowe zgłoszenie</b> ·
 											Autoserwis<br />
 											Tomasz, tel. 600 123 456<br />
-											Wymiana klocków hamulcowych, wymiana oleju:
-											Skoda Octavia 2018 <br />
-											Preferowany termin: 12 listopada 09:00.
+											Wymiana klocków hamulcowych, wymiana
+											oleju: Skoda Octavia 2018 <br />
+											Preferowany termin: 12 listopada
+											09:00.
 										</p>
 									</div>
 									<div
@@ -699,7 +790,7 @@
 							</div>
 							<audio
 								id="demoAudio"
-								preload="metadata"
+								preload="none"
 								src="audio/Autoserwis.wav"
 								aria-label="Nagranie rozmowy z botem autoserwisu"
 							></audio>
@@ -710,30 +801,30 @@
 
 			<!-- Calculator -->
 			<section
-				class="relative z-20 px-6 -mt-10 mb-20 max-w-5xl mx-auto"
+				class="relative z-20 px-4 sm:px-6 mb-14 md:mb-20 max-w-5xl mx-auto"
 				aria-labelledby="calcTitle"
 			>
 				<div
-					class="bg-white rounded-2xl shadow-lg border border-darkBg/5 p-6 sm:p-7 md:p-9"
+					class="bg-white rounded-2xl shadow-md border border-darkBg/5 p-6 sm:p-8 md:p-10"
 				>
 					<h2
 						id="calcTitle"
-						class="text-2xl md:text-3xl font-serif font-bold text-darkBg mb-6"
+						class="text-xl sm:text-2xl md:text-3xl font-serif font-bold text-darkBg mb-6 sm:mb-8"
 					>
 						Ile pieniędzy tracisz?
 					</h2>
 					<div
-						class="grid md:grid-cols-[1fr_auto_1fr] gap-8 items-start"
+						class="grid md:grid-cols-[1fr_auto_1fr] gap-8 md:gap-10 items-start"
 					>
 						<div>
 							<p
-								class="text-sm text-darkBg/70 mb-4"
+								class="text-sm text-darkBg/70 mb-4 sm:mb-5"
 								id="callsLabel"
 							>
 								Ile połączeń tygodniowo zostaje bez odpowiedzi?
 							</p>
 							<div
-								class="flex w-full max-w-sm border border-terracottaDeep rounded-lg overflow-hidden mb-4"
+								class="flex w-full max-w-sm border border-terracottaDeep rounded-lg overflow-hidden mb-4 sm:mb-5"
 								id="callButtons"
 								role="group"
 								aria-labelledby="callsLabel"
@@ -742,7 +833,7 @@
 									type="button"
 									data-calls="3"
 									aria-pressed="false"
-									class="calc-btn flex-1 px-2 sm:px-6 py-2.5 font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 transition-colors"
+									class="calc-btn flex-1 min-w-0 [overflow-wrap:anywhere] px-1 sm:px-6 py-3 min-h-[44px] font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 transition-colors"
 								>
 									3
 								</button>
@@ -750,7 +841,7 @@
 									type="button"
 									data-calls="5"
 									aria-pressed="true"
-									class="calc-btn flex-1 px-2 sm:px-6 py-2.5 font-medium text-sm sm:text-base bg-terracottaDeep text-white transition-colors border-x border-terracottaDeep"
+									class="calc-btn flex-1 min-w-0 [overflow-wrap:anywhere] px-1 sm:px-6 py-3 min-h-[44px] font-medium text-sm sm:text-base bg-terracottaDeep text-white transition-colors border-x border-terracottaDeep"
 								>
 									5
 								</button>
@@ -758,13 +849,15 @@
 									type="button"
 									data-calls="7"
 									aria-pressed="false"
-									class="calc-btn flex-1 px-2 sm:px-6 py-2.5 font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 transition-colors"
+									class="calc-btn flex-1 min-w-0 [overflow-wrap:anywhere] px-1 sm:px-6 py-3 min-h-[44px] font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 transition-colors"
 								>
 									7 i więcej
 								</button>
 							</div>
-							<div class="text-xs text-darkBg/70">
-								Gloso zwraca się po 2 odebranych telefonach w miesiącu (abonament 299 zł, śr. zlecenie 150 zł).
+							<div class="hidden md:block text-xs text-darkBg/70">
+								Gloso zwraca się po 2 odebranych telefonach w
+								miesiącu (abonament 299 zł, śr. zlecenie 150
+								zł).
 							</div>
 						</div>
 						<div
@@ -773,11 +866,23 @@
 						></div>
 						<div aria-live="polite">
 							<div
-								class="text-5xl sm:text-6xl tracking-tight font-serif font-bold text-terracottaDeep border-b-2 border-terracotta/50 inline-block pb-2 mb-2 tabular-nums"
+								class="flex items-center gap-1.5 sm:gap-2 text-[2.75rem] sm:text-7xl leading-none tracking-tight font-serif font-bold text-terracottaDeep tabular-nums"
 							>
-								− <span id="lostMoney">3 000 zł</span>
+								<span
+									class="shrink-0 text-[0.55em] font-sans font-semibold"
+									aria-hidden="true"
+									>−</span
+								><span
+									id="lostMoney"
+									class="min-w-0 [overflow-wrap:anywhere]"
+									>3 000 zł</span
+								>
 							</div>
-							<div class="text-sm text-darkBg/80">
+							<div
+								class="mt-3 h-1 w-16 rounded-full bg-terracotta/60"
+								aria-hidden="true"
+							></div>
+							<div class="text-sm text-darkBg/80 mt-3">
 								straconych <strong>co miesiąc</strong>
 							</div>
 							<!-- NEW: show the math so the number is believable -->
@@ -796,75 +901,166 @@
 			<!-- How it works -->
 			<section
 				id="how-it-works"
-				class="on-dark bg-darkBg text-bgWhite py-20 md:py-24 px-6 overflow-hidden scroll-mt-16"
+				class="on-dark bg-darkBg text-bgWhite py-16 md:py-24 px-4 sm:px-6 overflow-hidden"
 			>
 				<div class="max-w-5xl mx-auto">
-					<div class="text-center md:text-left mb-14 md:mb-16">
-						<h2 class="text-3xl md:text-4xl font-serif font-bold leading-tight mb-3">
+					<div class="text-left mb-10 md:mb-16">
+						<h2
+							class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold leading-tight mb-2 md:mb-3"
+						>
 							Jak to działa?
 						</h2>
-						<p class="text-bgWhite/70 max-w-xl mx-auto md:mx-0">
+						<p
+							class="text-sm sm:text-base text-bgWhite/70 max-w-xl"
+						>
 							Działa na Twoim obecnym numerze. Włączasz
 							przekierowanie u operatora i gotowe.
 						</p>
 					</div>
-					<div class="grid md:grid-cols-3 gap-0 relative" id="howItWorks">
-						<div class="hidden md:block absolute top-10 left-[16%] right-[16%] h-px bg-bgWhite/15" aria-hidden="true"></div>
+					<div
+						class="grid md:grid-cols-3 gap-0 relative"
+						id="howItWorks"
+					>
+						<div
+							class="hidden md:block absolute top-10 left-[16%] right-[16%] h-px bg-bgWhite/15"
+							aria-hidden="true"
+						></div>
 						<div
 							class="hidden md:block absolute top-10 left-[16%] h-px bg-terracotta transition-[width] duration-[1400ms] ease-out"
 							id="howItWorksLine"
 							style="width: 68%"
 							aria-hidden="true"
 						></div>
-						<div class="md:hidden absolute left-1/2 -translate-x-1/2 w-px bg-bgWhite/15" id="howItWorksLineVBase" style="top: 0; height: 0" aria-hidden="true"></div>
-						<div class="md:hidden absolute left-1/2 -translate-x-1/2 w-px bg-terracotta transition-[height] duration-[1400ms] ease-out" id="howItWorksLineV" style="top: 0; height: 0" aria-hidden="true"></div>
+						<div
+							class="md:hidden absolute left-1/2 -translate-x-1/2 w-px bg-bgWhite/15"
+							id="howItWorksLineVBase"
+							style="top: 0; height: 0"
+							aria-hidden="true"
+						></div>
+						<div
+							class="md:hidden absolute left-1/2 -translate-x-1/2 w-px bg-terracotta transition-[height] duration-[1400ms] ease-out"
+							id="howItWorksLineV"
+							style="top: 0; height: 0"
+							aria-hidden="true"
+						></div>
 
-						<div class="how-step flex flex-col items-center text-center px-4 transition-all duration-500 ease-out mb-12 md:mb-0" style="transition-delay: 0ms">
-							<div class="w-20 h-20 bg-bgWhite rounded-2xl flex items-center justify-center mb-5 shadow-md relative z-10">
-								<svg class="w-7 h-7 text-darkBg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5562 12.9062L16.1007 13.359C16.1007 13.359 15.0181 14.4355 12.0631 11.4972C9.10812 8.55901 10.1907 7.48257 10.1907 7.48257L10.4775 7.19738C11.1841 6.49484 11.2507 5.36691 10.6342 4.54348L9.37326 2.85908C8.61028 1.83992 7.13596 1.70529 6.26145 2.57483L4.69185 4.13552C4.25823 4.56668 3.96765 5.12559 4.00289 5.74561C4.09304 7.33182 4.81071 10.7447 8.81536 14.7266C13.0621 18.9492 17.0468 19.117 18.6763 18.9651C19.1917 18.9171 19.6399 18.6546 20.0011 18.2954L21.4217 16.883C22.3806 15.9295 22.1102 14.2949 20.8833 13.628L18.9728 12.5894C18.1672 12.1515 17.1858 12.2801 16.5562 12.9062Z" /></svg>
+						<div
+							class="how-step flex items-start md:flex-col md:items-center gap-4 md:gap-0 text-left md:text-center px-0 md:px-4 transition-all duration-500 ease-out mb-10 md:mb-0"
+							style="transition-delay: 0ms"
+						>
+							<div
+								class="w-14 h-14 md:w-20 md:h-20 bg-bgWhite rounded-2xl flex items-center justify-center shrink-0 md:mb-5 shadow-md relative z-10"
+							>
+								<svg
+									class="w-6 h-6 md:w-7 md:h-7 text-darkBg"
+									viewBox="0 0 24 24"
+									fill="currentColor"
+									aria-hidden="true"
+								>
+									<path
+										d="M16.5562 12.9062L16.1007 13.359C16.1007 13.359 15.0181 14.4355 12.0631 11.4972C9.10812 8.55901 10.1907 7.48257 10.1907 7.48257L10.4775 7.19738C11.1841 6.49484 11.2507 5.36691 10.6342 4.54348L9.37326 2.85908C8.61028 1.83992 7.13596 1.70529 6.26145 2.57483L4.69185 4.13552C4.25823 4.56668 3.96765 5.12559 4.00289 5.74561C4.09304 7.33182 4.81071 10.7447 8.81536 14.7266C13.0621 18.9492 17.0468 19.117 18.6763 18.9651C19.1917 18.9171 19.6399 18.6546 20.0011 18.2954L21.4217 16.883C22.3806 15.9295 22.1102 14.2949 20.8833 13.628L18.9728 12.5894C18.1672 12.1515 17.1858 12.2801 16.5562 12.9062Z"
+									/>
+								</svg>
 							</div>
-							<h3 class="font-semibold text-lg relative z-10 bg-darkBg px-2">Klient dzwoni</h3>
-							<p class="text-sm text-bgWhite/70 mt-1 relative z-10 bg-darkBg px-2">a Ty masz zajęte ręce</p>
+							<div class="min-w-0 md:w-full">
+								<h3
+									class="font-semibold text-base sm:text-lg md:mt-5"
+								>
+									Klient dzwoni
+								</h3>
+								<p class="text-sm text-bgWhite/70 mt-1">
+									a Ty masz zajęte ręce
+								</p>
+							</div>
 						</div>
 
-						<div class="how-step flex flex-col items-center text-center px-4 relative transition-all duration-500 ease-out mb-12 md:mb-0" style="transition-delay: 450ms">
-							<div class="w-20 h-20 bg-bgWhite rounded-2xl flex items-center justify-center mb-5 shadow-md relative z-10">
-								<svg class="w-8 h-8 text-darkBg" viewBox="0 0 56 56" fill="currentColor" aria-hidden="true"><path d="M 1.6437 32.5493 L 8.3327 32.5493 C 8.9491 32.5493 9.5198 32.1840 9.6796 31.5220 L 10.3417 28.5770 L 13.5606 43.4845 C 13.8574 44.8543 16.0946 44.8543 16.3001 43.4617 L 19.0852 25.1526 L 22.3498 53.3924 C 22.5553 55.0818 24.9752 55.0589 25.1122 53.3924 L 28.1256 19.7192 L 31.1163 53.3696 C 31.2761 55.0818 33.6731 55.0818 33.8786 53.3696 L 37.1432 25.1526 L 39.9512 43.4845 C 40.1566 44.8771 42.3711 44.8771 42.6909 43.4845 L 45.8641 28.7596 L 46.5486 31.5220 C 46.7543 32.2753 47.2794 32.5493 47.8956 32.5493 L 54.3795 32.5493 C 55.2926 32.5493 56.0000 31.8416 56.0000 30.9512 C 56.0000 30.0609 55.2926 29.3304 54.3795 29.3304 L 48.9004 29.3304 L 47.0741 22.2533 C 46.6632 20.7237 44.6770 20.7237 44.3572 22.2533 L 41.5264 35.5856 L 38.3075 14.5598 C 38.0564 12.8933 35.7506 12.9390 35.5451 14.5827 L 32.6687 39.5351 L 29.5182 3.9214 C 29.3812 2.2092 26.8700 2.2092 26.7102 3.9214 L 23.5598 39.5351 L 20.6833 14.5827 C 20.5007 12.8933 18.1949 12.8933 17.9210 14.5598 L 14.7020 35.5856 L 11.8940 22.2533 C 11.5744 20.8379 9.5426 20.8379 9.1545 22.2533 L 7.3282 29.3304 L 1.6437 29.3304 C .7305 29.3304 0 30.0609 0 30.9512 C 0 31.8416 .7305 32.5493 1.6437 32.5493 Z" /></svg>
+						<div
+							class="how-step flex items-start md:flex-col md:items-center gap-4 md:gap-0 text-left md:text-center px-0 md:px-4 relative transition-all duration-500 ease-out mb-10 md:mb-0"
+							style="transition-delay: 450ms"
+						>
+							<div
+								class="w-14 h-14 md:w-20 md:h-20 bg-bgWhite rounded-2xl flex items-center justify-center shrink-0 md:mb-5 shadow-md relative z-10"
+							>
+								<svg
+									class="w-6 h-6 md:w-8 md:h-8 text-darkBg"
+									viewBox="0 0 56 56"
+									fill="currentColor"
+									aria-hidden="true"
+								>
+									<path
+										d="M 1.6437 32.5493 L 8.3327 32.5493 C 8.9491 32.5493 9.5198 32.1840 9.6796 31.5220 L 10.3417 28.5770 L 13.5606 43.4845 C 13.8574 44.8543 16.0946 44.8543 16.3001 43.4617 L 19.0852 25.1526 L 22.3498 53.3924 C 22.5553 55.0818 24.9752 55.0589 25.1122 53.3924 L 28.1256 19.7192 L 31.1163 53.3696 C 31.2761 55.0818 33.6731 55.0818 33.8786 53.3696 L 37.1432 25.1526 L 39.9512 43.4845 C 40.1566 44.8771 42.3711 44.8771 42.6909 43.4845 L 45.8641 28.7596 L 46.5486 31.5220 C 46.7543 32.2753 47.2794 32.5493 47.8956 32.5493 L 54.3795 32.5493 C 55.2926 32.5493 56.0000 31.8416 56.0000 30.9512 C 56.0000 30.0609 55.2926 29.3304 54.3795 29.3304 L 48.9004 29.3304 L 47.0741 22.2533 C 46.6632 20.7237 44.6770 20.7237 44.3572 22.2533 L 41.5264 35.5856 L 38.3075 14.5598 C 38.0564 12.8933 35.7506 12.9390 35.5451 14.5827 L 32.6687 39.5351 L 29.5182 3.9214 C 29.3812 2.2092 26.8700 2.2092 26.7102 3.9214 L 23.5598 39.5351 L 20.6833 14.5827 C 20.5007 12.8933 18.1949 12.8933 17.9210 14.5598 L 14.7020 35.5856 L 11.8940 22.2533 C 11.5744 20.8379 9.5426 20.8379 9.1545 22.2533 L 7.3282 29.3304 L 1.6437 29.3304 C .7305 29.3304 0 30.0609 0 30.9512 C 0 31.8416 .7305 32.5493 1.6437 32.5493 Z"
+									/>
+								</svg>
 							</div>
-							<p class="text-sm text-bgWhite/70 relative z-10 bg-darkBg px-2">po 10s</p>
-							<h3 class="font-semibold text-lg relative z-10 bg-darkBg px-2">Bot odbiera</h3>
-							<p class="text-sm text-bgWhite/70 mt-1 relative z-10 bg-darkBg px-2">zbiera zgłoszenie i preferowany termin</p>
+							<div class="min-w-0 md:w-full">
+								<p
+									class="font-mono text-[11px] tracking-widest uppercase text-terracotta md:font-sans md:text-sm md:normal-case md:tracking-normal md:text-bgWhite/70"
+								>
+									po 10s
+								</p>
+								<h3
+									class="font-semibold text-base sm:text-lg mt-0.5 md:mt-0"
+								>
+									Bot odbiera
+								</h3>
+								<p class="text-sm text-bgWhite/70 mt-1">
+									zbiera zgłoszenie i preferowany termin
+								</p>
+							</div>
 						</div>
 
-						<div class="how-step flex flex-col items-center text-center px-4 transition-all duration-500 ease-out" style="transition-delay: 900ms">
-							<div class="w-20 h-20 bg-white rounded-2xl flex items-center justify-center mb-5 shadow-md relative z-10">
-								<svg class="w-7 h-7 text-darkBg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M23 6V18C23 19.6523 21.6523 21 20 21H4C2.34772 21 1 19.6523 1 18V6C1 4.34315 2.34315 3 4 3H20C21.6569 3 23 4.34315 23 6ZM3.10658 5.55395C3.27196 5.22692 3.61204 5 4 5H20C20.388 5 20.728 5.22692 20.8934 5.55395L12 11.7793L3.10658 5.55395ZM3 7.92066L10.8531 13.4178C11.5417 13.8999 12.4583 13.8999 13.1469 13.4178L21 7.92066V18C21 18.5477 20.5477 19 20 19H4C3.45228 19 3 18.5477 3 18V7.92066Z" /></svg>
+						<div
+							class="how-step flex items-start md:flex-col md:items-center gap-4 md:gap-0 text-left md:text-center px-0 md:px-4 transition-all duration-500 ease-out"
+							style="transition-delay: 900ms"
+						>
+							<div
+								class="w-14 h-14 md:w-20 md:h-20 bg-white rounded-2xl flex items-center justify-center shrink-0 md:mb-5 shadow-md relative z-10"
+							>
+								<svg
+									class="w-6 h-6 md:w-7 md:h-7 text-darkBg"
+									viewBox="0 0 24 24"
+									fill="currentColor"
+									aria-hidden="true"
+								>
+									<path
+										fill-rule="evenodd"
+										clip-rule="evenodd"
+										d="M23 6V18C23 19.6523 21.6523 21 20 21H4C2.34772 21 1 19.6523 1 18V6C1 4.34315 2.34315 3 4 3H20C21.6569 3 23 4.34315 23 6ZM3.10658 5.55395C3.27196 5.22692 3.61204 5 4 5H20C20.388 5 20.728 5.22692 20.8934 5.55395L12 11.7793L3.10658 5.55395ZM3 7.92066L10.8531 13.4178C11.5417 13.8999 12.4583 13.8999 13.1469 13.4178L21 7.92066V18C21 18.5477 20.5477 19 20 19H4C3.45228 19 3 18.5477 3 18V7.92066Z"
+									/>
+								</svg>
 							</div>
-							<h3 class="font-semibold text-lg relative z-10 bg-darkBg px-2">Dostajesz SMS lub e-mail</h3>
-							<p class="text-sm text-bgWhite/70 mt-1 relative z-10 bg-darkBg px-2">i oddzwaniasz, kiedy masz chwilę</p>
+							<div class="min-w-0 md:w-full">
+								<h3
+									class="font-semibold text-base sm:text-lg md:mt-5"
+								>
+									Dostajesz SMS lub e-mail
+								</h3>
+								<p class="text-sm text-bgWhite/70 mt-1">
+									i oddzwaniasz, kiedy masz chwilę
+								</p>
+							</div>
 						</div>
 					</div>
 				</div>
 			</section>
 
 			<!-- Niches -->
-			<section
-				id="branze"
-				class="bg-bgWhite py-20 md:py-24 px-6 scroll-mt-16"
-			>
+			<section id="branze" class="bg-bgWhite py-16 md:py-24 px-4 sm:px-6">
 				<div class="max-w-4xl mx-auto">
 					<h2
-						class="text-[1.85rem] md:text-4xl font-serif font-bold leading-tight text-darkBg mb-3"
+						class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold leading-tight text-darkBg mb-2 md:mb-3"
 					>
 						Zobacz, jak to wygląda w Twojej branży
 					</h2>
-					<p class="text-darkBg/70 mb-8">
-						Wybierz branżę i posłuchaj przykładowej rozmowy.
+					<p
+						class="text-sm sm:text-base text-darkBg/70 mb-8 md:mb-10"
+					>
+						Wybierz branżę i zobacz, jak Gloso zbiera zgłoszenie.
 					</p>
 
 					<div
 						id="nicheTabs"
-						class="flex w-full sm:w-auto sm:inline-flex border border-terracottaDeep rounded-lg overflow-hidden mb-6"
+						class="flex w-full sm:w-auto sm:inline-flex border border-terracottaDeep rounded-lg overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden mb-6 md:mb-8"
 						role="group"
 						aria-label="Wybierz branżę"
 					>
@@ -872,7 +1068,7 @@
 							type="button"
 							data-tab="auto"
 							aria-pressed="true"
-							class="niche-tab flex-1 sm:flex-initial px-2 sm:px-6 py-3 font-medium text-sm sm:text-base bg-terracottaDeep text-white transition-colors"
+							class="niche-tab flex-1 sm:flex-initial px-2 sm:px-6 py-3 min-h-[44px] font-medium text-sm sm:text-base bg-terracottaDeep text-white transition-colors"
 						>
 							Autoserwisy
 						</button>
@@ -880,7 +1076,7 @@
 							type="button"
 							data-tab="mistrzowie"
 							aria-pressed="false"
-							class="niche-tab flex-1 sm:flex-initial px-2 sm:px-6 py-3 font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 border-l border-terracottaDeep transition-colors"
+							class="niche-tab flex-1 sm:flex-initial px-2 sm:px-6 py-3 min-h-[44px] font-medium text-sm sm:text-base text-terracottaDeep hover:bg-terracotta/10 border-l border-terracottaDeep transition-colors"
 						>
 							Fachowcy
 						</button>
@@ -888,19 +1084,19 @@
 
 					<div
 						id="nicheContent"
-						class="bg-stone rounded-2xl px-3 py-6 sm:p-8 border border-darkBg/5 transition-all duration-300 ease-in-out"
+						class="bg-stone rounded-2xl px-5 py-7 sm:p-8 border border-darkBg/5 transition-all duration-300 ease-in-out"
 						aria-live="polite"
 					>
 						<div
-							class="flex items-start sm:items-center gap-4 mb-6"
+							class="flex items-start sm:items-center gap-3 sm:gap-4 mb-6 sm:mb-8"
 						>
 							<div
-								class="w-14 h-14 rounded-full bg-darkBg flex items-center justify-center shrink-0"
+								class="w-12 h-12 md:w-14 md:h-14 rounded-full bg-darkBg flex items-center justify-center shrink-0"
 								id="nicheIconWrap"
 								aria-hidden="true"
 							>
 								<svg
-									class="w-6 h-6 text-bgWhite"
+									class="w-5 h-5 md:w-6 md:h-6 text-bgWhite"
 									viewBox="0 0 122.88 122.88"
 									fill="currentColor"
 									id="nicheIcon"
@@ -912,7 +1108,7 @@
 							</div>
 							<p
 								id="nicheText"
-								class="text-lg sm:text-xl font-serif text-darkBg leading-snug"
+								class="text-base sm:text-xl font-serif text-darkBg leading-snug"
 							>
 								Mechanik ma ręce w oleju i
 								<span class="font-bold text-terracottaDeep"
@@ -923,15 +1119,18 @@
 						</div>
 						<div
 							id="nicheAudioWrap"
-							class="bg-white rounded-xl p-4 border border-darkBg/5"
+							class="bg-white rounded-xl p-3 sm:p-4 border border-darkBg/5"
 						>
 							<p
 								id="nicheAudioTitle"
-								class="text-sm font-semibold text-darkBg mb-3"
+								class="text-sm font-semibold text-darkBg mb-1"
 							>
 								Przykładowa rozmowa z botem autoserwisu
 							</p>
-							<div class="audio-player flex items-center gap-4">
+							<p class="text-xs text-darkBg/70 mb-3"></p>
+							<div
+								class="audio-player flex items-center gap-3 sm:gap-4"
+							>
 								<button
 									type="button"
 									class="audio-play-button w-12 h-12 shrink-0 bg-terracottaDeep hover:bg-terracottaDark transition-colors rounded-lg flex items-center justify-center shadow-sm"
@@ -977,7 +1176,7 @@
 								</button>
 								<div class="flex-1 min-w-0">
 									<div
-										class="audio-waveform flex items-end gap-[2px] sm:gap-[3px] h-9 overflow-hidden rounded-sm"
+										class="audio-waveform flex items-end gap-[1.5px] sm:gap-[3px] h-9 overflow-hidden rounded-sm"
 										role="slider"
 										tabindex="0"
 										aria-label="Pozycja nagrania"
@@ -989,7 +1188,7 @@
 									<div
 										class="audio-time text-xs text-darkBg/70 mt-2 tabular-nums"
 									>
-										0:00 / –:––
+										Nagranie wkrótce
 									</div>
 								</div>
 							</div>
@@ -1007,7 +1206,7 @@
 							</p>
 							<audio
 								class="sample-audio hidden"
-								preload="metadata"
+								preload="none"
 								src="audio/Autoserwis.wav"
 								aria-label="Nagranie rozmowy z botem autoserwisu"
 							></audio>
@@ -1019,23 +1218,23 @@
 			<!-- Pricing -->
 			<section
 				id="cennik"
-				class="on-dark bg-darkBg py-20 md:py-24 px-6 scroll-mt-16"
+				class="on-dark bg-darkBg py-16 md:py-24 px-4 sm:px-6"
 			>
 				<div class="max-w-5xl mx-auto">
-					<div class="text-center mb-12 md:mb-14">
+					<div class="text-center mb-10 md:mb-14">
 						<h2
-							class="text-3xl md:text-4xl font-serif font-bold leading-tight text-bgWhite mb-3"
+							class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold leading-tight text-bgWhite mb-2 md:mb-3"
 						>
 							Cennik
 						</h2>
-						<p class="text-bgWhite/70">
+						<p class="text-sm sm:text-base text-bgWhite/70">
 							Zacznij od 14 dni za darmo. Bez karty, bez
 							zobowiązań.
 						</p>
 					</div>
 					<div class="max-w-md mx-auto">
 						<div
-							class="bg-bgWhite text-darkBg rounded-2xl p-7 sm:p-9 shadow-lg"
+							class="bg-bgWhite text-darkBg rounded-2xl p-7 sm:p-10 shadow-lg"
 						>
 							<p
 								class="font-mono text-xs tracking-widest uppercase text-terracottaDeep mb-3"
@@ -1043,34 +1242,35 @@
 								Pilotaż · 5 miejsc
 							</p>
 							<p
-								class="text-3xl font-serif font-bold leading-tight mb-4"
+								class="text-2xl sm:text-3xl font-serif font-bold leading-tight mb-4"
 							>
 								14 dni za darmo
 							</p>
-							<div
-								class="border-t border-terracotta/40 pt-5"
-							>
-							<div
-							class="text-2xl font-serif font-bold mb-1"
-							>
-							299
-							<span
-							class="text-base text-darkBg/70 font-sans font-normal"
-							>zł/mies</span
-							>
-						</div>
-						<p class="text-darkBg/50 text-sm mb-5 sm:mb-7">
-							<span class="font-serif font-bold">549 zł</span> za pierwszy miesiąc z konfiguracją
-						</p>
-							<a
-								href="#"
-								data-open-trial
-								class="block w-full py-3.5 rounded-lg bg-terracottaDeep text-white text-center font-bold hover:bg-terracottaDark transition-colors mb-3 sm:mb-4"
-								>Zgłoś się do pilotażu</a
-							>
-							<p class="text-darkBg/60 text-xs leading-snug">
-								Bez automatycznego przedłużenia · zwolnione z VAT · okres 30 dni.
-							</p>
+							<div class="border-t border-terracotta/40 pt-6">
+								<div class="text-2xl font-serif font-bold mb-1">
+									299
+									<span
+										class="text-base text-darkBg/70 font-sans font-normal"
+										>zł/mies</span
+									>
+								</div>
+								<p class="text-darkBg/70 text-sm mb-6 sm:mb-7">
+									<span class="font-serif font-bold"
+										>549 zł</span
+									>
+									za pierwszy miesiąc z konfiguracją
+								</p>
+								<a
+									href="#"
+									data-open-trial
+									class="block w-full py-3.5 min-h-[44px] rounded-lg bg-terracottaDeep text-white text-center font-bold hover:bg-terracottaDark transition-colors mb-3 sm:mb-4"
+									>Zgłoś się do pilotażu</a
+								>
+								<p class="text-darkBg/70 text-xs leading-snug">
+									Bez automatycznego przedłużenia · zwolnione
+									z VAT · okres 30 dni.
+								</p>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -1079,10 +1279,10 @@
 			<!-- FAQ -->
 			<section
 				id="faq"
-				class="py-20 md:py-24 px-6 max-w-2xl mx-auto scroll-mt-16"
+				class="py-16 md:py-24 px-4 sm:px-6 max-w-2xl mx-auto"
 			>
 				<h2
-					class="text-3xl md:text-4xl font-serif font-bold leading-tight text-darkBg mb-8 md:mb-10"
+					class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold leading-tight text-darkBg mb-8 md:mb-10"
 				>
 					To normalne, że masz wątpliwości
 				</h2>
@@ -1092,42 +1292,49 @@
 					>
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Czy to brzmi jak robot?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content open" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Nie udajemy, że to człowiek — ale rozmawia
 								naturalnie i rozumie, o co pyta klient.
 								<a
 									href="#heroPlayer"
+									data-demo-sms
 									class="text-terracottaDeep underline underline-offset-2 hover:text-darkBg"
-									>Posłuchaj nagrania</a
+									>Zobacz przykładowe zgłoszenie</a
 								>
-								i oceń samodzielnie.
+								z takiej rozmowy.
 							</p>
 						</div>
 					</div>
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Co jeśli bot nie będzie znał odpowiedzi?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Mówi klientowi, że to sprawdzi, i od razu wysyła
 								Ci powiadomienie SMS lub e-mail. Oddzwaniasz,
 								gdy masz chwilę — klient nie zostaje bez
@@ -1138,17 +1345,20 @@
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Skąd bot wie, kiedy jestem wolny?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Jeśli korzystasz z Google Calendar, bot sprawdza
 								go przed zaproponowaniem terminu i zapisuje
 								rezerwację. Bez podłączonego kalendarza działa w
@@ -1163,18 +1373,21 @@
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Czy mogę zrezygnować, czy to kontrakt na rok?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
 							<div
-								class="pb-5 text-darkBg/70 leading-relaxed space-y-3"
+								class="pb-6 text-darkBg/70 leading-relaxed space-y-3"
 							>
 								<p>
 									<b class="text-darkBg"
@@ -1202,17 +1415,20 @@
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Czy muszę zmieniać numer telefonu lub sprzęt?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Nie. Włączasz przekierowanie u operatora na
 								swoim obecnym numerze — bot odbiera, jeśli nie
 								odpowiesz przez 10 sekund albo linia jest
@@ -1225,17 +1441,20 @@
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Czy to jest zgodne z RODO?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Tak — dane klientów przetwarzamy zgodnie z RODO,
 								a umowę powierzenia przetwarzania danych (DPA)
 								zawieramy z każdym klientem w ramach § 11
@@ -1250,17 +1469,20 @@
 					<div class="accordion-item border-b border-terracotta/40">
 						<button
 							type="button"
-							class="accordion-btn w-full py-5 text-left font-medium text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
+							class="accordion-btn w-full py-5 sm:py-6 min-h-[44px] text-left font-medium text-base sm:text-lg flex items-center justify-between gap-4 hover:text-terracottaDeep transition-colors"
 						>
 							Co, jeśli klient pilnie potrzebuje usługi?
 							<span
-								class="icon-rotate text-2xl leading-none text-terracottaDeep"
+								class="shrink-0 w-6 h-6 flex items-center justify-center overflow-hidden"
 								aria-hidden="true"
-								>+</span
+								><span
+									class="icon-rotate text-2xl leading-none text-terracottaDeep"
+									>+</span
+								></span
 							>
 						</button>
 						<div class="accordion-content" role="region">
-							<p class="pb-5 text-darkBg/70 leading-relaxed">
+							<p class="pb-6 text-darkBg/70 leading-relaxed">
 								Bot zbiera zgłoszenie i od razu wysyła Ci SMS
 								lub e-mail z numerem klienta. Możesz oddzwonić,
 								gdy tylko masz chwilę.
@@ -1273,22 +1495,24 @@
 			<!-- Final CTA -->
 			<section
 				id="cta"
-				class="bg-stone/60 border-t border-terracotta/40 pt-20 md:pt-24 pb-20 px-6 text-center"
+				class="bg-stone/60 border-t border-terracotta/40 pt-16 sm:pt-20 md:pt-24 pb-16 sm:pb-20 px-4 sm:px-6 text-center"
 			>
 				<div class="max-w-2xl mx-auto">
 					<h2
-						class="text-4xl md:text-5xl font-serif font-bold leading-[1.1] text-darkBg mb-4"
+						class="text-3xl sm:text-4xl md:text-5xl font-serif font-bold leading-[1.1] text-darkBg mb-3 sm:mb-4"
 					>
 						Przestań tracić klientów.
 					</h2>
-					<p class="text-lg text-darkBg/70 mb-9">
+					<p
+						class="text-base sm:text-lg text-darkBg/70 mb-8 sm:mb-10"
+					>
 						Następny telefon, którego nie odbierzesz, może odebrać
 						Gloso.
 					</p>
 					<button
 						type="button"
 						data-open-trial
-						class="group bg-terracottaDeep hover:bg-terracottaDark text-white text-lg font-bold px-6 md:px-10 py-5 rounded-xl inline-flex items-center gap-3 transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5"
+						class="group w-full sm:w-auto justify-center bg-terracottaDeep hover:bg-terracottaDark text-white text-base sm:text-lg font-bold px-6 md:px-10 py-4 sm:py-5 rounded-xl inline-flex items-center gap-3 transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5"
 					>
 						Wypróbuj w swojej firmie
 						<svg
@@ -1306,7 +1530,7 @@
 							/>
 						</svg>
 					</button>
-					<p class="mt-6 text-darkBg/70 font-medium text-sm">
+					<p class="mt-7 text-darkBg/70 font-medium text-sm">
 						14 dni bezpłatnego pilotażu dla pierwszych 5 firm.
 					</p>
 				</div>
@@ -1315,10 +1539,10 @@
 
 		<footer
 			id="siteFooter"
-			class="on-dark bg-darkBg text-bgWhite/70 pt-12 pb-8 px-6"
+			class="on-dark bg-darkBg text-bgWhite/70 pt-14 pb-10 px-6"
 		>
 			<div
-				class="max-w-7xl mx-auto grid gap-8 md:grid-cols-3 md:items-start text-center md:text-left"
+				class="max-w-7xl mx-auto grid gap-10 md:grid-cols-3 md:items-start text-center md:text-left"
 			>
 				<div>
 					<a
@@ -1343,28 +1567,28 @@
 				<div class="text-sm space-y-1.5">
 					<p class="text-bgWhite font-semibold mb-2">Kontakt</p>
 					<p>Kielce, Świętokrzyskie</p>
-					<p
-						class="flex items-center justify-center md:justify-start gap-2"
+					<div
+						class="flex flex-wrap items-center justify-center md:justify-start gap-x-2 gap-y-1"
 					>
 						<a
 							href="tel:+48888571698"
-							class="hover:text-bgWhite transition-colors tabular-nums"
+							class="hover:text-bgWhite transition-colors tabular-nums py-2"
 							>+48 888 571 698</a
 						>
 						<button
 							type="button"
 							id="copyPhone"
 							data-copy="+48 888 571 698"
-							class="text-xs font-semibold px-2 py-0.5 rounded border border-bgWhite/25 hover:border-bgWhite/60 hover:text-bgWhite transition-colors"
+							class="inline-flex items-center justify-center min-h-[44px] min-w-[44px] text-xs font-semibold px-3 rounded-lg border border-bgWhite/25 hover:border-bgWhite/60 hover:text-bgWhite transition-colors"
 						>
 							Kopiuj
 						</button>
-						<span
-							id="copyStatus"
-							class="text-xs text-bgWhite"
-							aria-live="polite"
-						></span>
-					</p>
+					</div>
+					<p
+						id="copyStatus"
+						class="text-xs text-bgWhite min-h-[1.25rem]"
+						aria-live="polite"
+					></p>
 					<p>
 						<a
 							href="mailto:kontakt@gloso.pl"
@@ -1410,7 +1634,7 @@
 		<!-- Trial modal -->
 		<div
 			id="trialModal"
-			class="fixed inset-0 z-[100] hidden items-center justify-center p-4 sm:p-6"
+			class="fixed inset-0 z-[100] hidden items-end sm:items-center justify-center p-0 sm:p-6"
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="trialTitle"
@@ -1421,299 +1645,313 @@
 			></div>
 			<div
 				id="trialPanel"
-				class="relative w-full max-w-md max-h-full overflow-y-auto bg-bgWhite rounded-2xl shadow-2xl border border-darkBg/10 opacity-0 translate-y-3 transition-all duration-200"
+				tabindex="-1"
+				class="relative w-full max-w-md flex flex-col max-h-[100dvh] sm:max-h-[calc(100dvh-3rem)] bg-bgWhite rounded-t-2xl sm:rounded-2xl shadow-2xl border border-darkBg/10 opacity-0 translate-y-3 transition-all duration-200 focus:outline-none"
 			>
-				<button
-					type="button"
-					id="trialClose"
-					aria-label="Zamknij"
-					class="absolute top-3 right-3 w-10 h-10 rounded-lg flex items-center justify-center text-darkBg/70 hover:text-darkBg hover:bg-darkBg/5 transition-colors"
+				<div
+					class="shrink-0 flex items-start justify-between gap-3 px-5 sm:px-8 pt-4 sm:pt-8 pb-1"
 				>
-					<svg
-						class="w-5 h-5"
-						viewBox="0 0 20 20"
-						fill="none"
-						aria-hidden="true"
-					>
-						<path
-							d="M5 5l10 10M15 5L5 15"
-							stroke="currentColor"
-							stroke-width="2"
-							stroke-linecap="round"
-						/>
-					</svg>
-				</button>
-
-				<!-- Section 1: call -->
-				<div class="p-6 sm:p-8 pb-6">
 					<h2
 						id="trialTitle"
-						class="text-2xl font-serif font-bold text-darkBg mb-2 pr-10"
+						class="text-xl sm:text-2xl font-serif font-bold text-darkBg"
 					>
 						Wypróbuj Gloso
 					</h2>
-					<p class="text-sm text-darkBg/70 mb-5">
-						Najszybciej: zadzwoń i sprawdź, jak bot odbiera telefon.
-					</p>
-					<a
-						id="trialPhone"
-						href="tel:+48500600700"
-						class="flex items-center justify-center gap-3 w-full bg-terracottaDeep hover:bg-terracottaDark text-white px-6 py-4 rounded-xl font-semibold text-lg transition-colors shadow-md tabular-nums"
+					<button
+						type="button"
+						id="trialClose"
+						aria-label="Zamknij"
+						class="-mt-1.5 -mr-1.5 w-11 h-11 shrink-0 rounded-lg flex items-center justify-center text-darkBg/70 hover:text-darkBg hover:bg-darkBg/5 transition-colors"
 					>
 						<svg
 							class="w-5 h-5"
-							viewBox="0 0 24 24"
-							fill="currentColor"
+							viewBox="0 0 20 20"
+							fill="none"
 							aria-hidden="true"
 						>
 							<path
-								d="M16.5562 12.9062L16.1007 13.359C16.1007 13.359 15.0181 14.4355 12.0631 11.4972C9.10812 8.55901 10.1907 7.48257 10.1907 7.48257L10.4775 7.19738C11.1841 6.49484 11.2507 5.36691 10.6342 4.54348L9.37326 2.85908C8.61028 1.83992 7.13596 1.70529 6.26145 2.57483L4.69185 4.13552C4.25823 4.56668 3.96765 5.12559 4.00289 5.74561C4.09304 7.33182 4.81071 10.7447 8.81536 14.7266C13.0621 18.9492 17.0468 19.117 18.6763 18.9651C19.1917 18.9171 19.6399 18.6546 20.0011 18.2954L21.4217 16.883C22.3806 15.9295 22.1102 14.2949 20.8833 13.628L18.9728 12.5894C18.1672 12.1515 17.1858 12.2801 16.5562 12.9062Z"
+								d="M5 5l10 10M15 5L5 15"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
 							/>
 						</svg>
-						+48 500 600 700
-					</a>
+					</button>
 				</div>
 
 				<div
-					class="flex items-center gap-4 px-6 sm:px-8"
-					aria-hidden="true"
+					id="trialScroll"
+					class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-8 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-8"
 				>
-					<div class="flex-1 h-px bg-terracotta/40"></div>
-					<span
-						class="font-mono text-xs tracking-widest uppercase text-darkBg/70"
-						>lub</span
-					>
-					<div class="flex-1 h-px bg-terracotta/40"></div>
-				</div>
+					<!-- Section 1: call -->
+					<div class="pt-2 sm:pt-3">
+						<p class="text-sm text-darkBg/70 mb-4">
+							Najszybciej: zadzwoń i sprawdź, jak bot odbiera
+							telefon.
+						</p>
+						<a
+							id="trialPhone"
+							href="tel:+48500600700"
+							class="flex items-center justify-center gap-3 w-full bg-terracottaDeep hover:bg-terracottaDark text-white px-6 py-4 rounded-xl font-semibold text-lg transition-colors shadow-md tabular-nums"
+						>
+							<svg
+								class="w-5 h-5"
+								viewBox="0 0 24 24"
+								fill="currentColor"
+								aria-hidden="true"
+							>
+								<path
+									d="M16.5562 12.9062L16.1007 13.359C16.1007 13.359 15.0181 14.4355 12.0631 11.4972C9.10812 8.55901 10.1907 7.48257 10.1907 7.48257L10.4775 7.19738C11.1841 6.49484 11.2507 5.36691 10.6342 4.54348L9.37326 2.85908C8.61028 1.83992 7.13596 1.70529 6.26145 2.57483L4.69185 4.13552C4.25823 4.56668 3.96765 5.12559 4.00289 5.74561C4.09304 7.33182 4.81071 10.7447 8.81536 14.7266C13.0621 18.9492 17.0468 19.117 18.6763 18.9651C19.1917 18.9171 19.6399 18.6546 20.0011 18.2954L21.4217 16.883C22.3806 15.9295 22.1102 14.2949 20.8833 13.628L18.9728 12.5894C18.1672 12.1515 17.1858 12.2801 16.5562 12.9062Z"
+								/>
+							</svg>
+							+48 500 600 700
+						</a>
+					</div>
 
-				<!-- Section 2: form -->
-				<div class="p-6 sm:p-8 pt-6">
-					<form
-						id="trialForm"
-						action="https://formsubmit.co/kontakt@gloso.pl"
-						method="POST"
-						novalidate
+					<div
+						class="flex items-center gap-4 mt-5"
+						aria-hidden="true"
 					>
-						<input
-							type="hidden"
-							name="_subject"
-							value="Nowa prośba o kontakt — Gloso"
-						/>
-						<input type="hidden" name="_template" value="table" />
-						<input type="hidden" name="_captcha" value="false" />
-						<input
-							type="hidden"
-							name="_url"
-							value="https://gloso.pl/"
-						/>
-						<div class="hidden" aria-hidden="true">
-							<label for="trialWebsite">Website</label>
+						<div class="flex-1 h-px bg-terracotta/40"></div>
+						<span
+							class="font-mono text-xs tracking-widest uppercase text-darkBg/70"
+							>lub</span
+						>
+						<div class="flex-1 h-px bg-terracotta/40"></div>
+					</div>
+
+					<!-- Section 2: form -->
+					<div class="pt-4">
+						<form
+							id="trialForm"
+							action="https://api.web3forms.com/submit"
+							method="POST"
+							novalidate
+						>
 							<input
-								id="trialWebsite"
-								type="text"
-								name="_honey"
+								type="hidden"
+								name="access_key"
+								value="80a6c88a-75e7-4ac2-b96d-d9f77cb8b1dc"
+							/>
+							<input
+								type="hidden"
+								name="subject"
+								value="Nowa prośba o kontakt — Gloso"
+							/>
+							<input
+								type="hidden"
+								name="from_name"
+								value="Gloso"
+							/>
+							<input
+								type="checkbox"
+								name="botcheck"
+								class="hidden"
+								style="display: none"
 								tabindex="-1"
 								autocomplete="off"
 							/>
-						</div>
-						<p class="text-sm text-darkBg/70 mb-5">
-							Zostaw dane, a oddzwonimy do Ciebie.
-						</p>
-						<div class="mb-4">
-							<label
-								for="trialBusiness"
-								class="block text-sm font-medium text-darkBg mb-1.5"
-								>Nazwa firmy</label
-							>
-							<input
-								id="trialBusiness"
-								name="business"
-								type="text"
-								autocomplete="organization"
-								required
-								maxlength="100"
-								placeholder="np. Serwis Kowalski"
-								aria-describedby="trialBusinessError"
-								class="field w-full px-4 py-3 rounded-lg bg-white border border-darkBg/50 text-darkBg placeholder:text-darkBg/50 focus:outline-none focus:border-terracottaDeep focus:ring-2 focus:ring-terracotta/25 aria-[invalid=true]:border-red-700 aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-red-700/15 transition-colors"
-							/>
-							<p
-								id="trialBusinessError"
-								class="field-error hidden mt-1.5 text-sm text-red-700 flex items-center gap-1.5"
-							>
-								<svg
-									class="w-4 h-4 shrink-0"
-									viewBox="0 0 20 20"
-									fill="currentColor"
-									aria-hidden="true"
-								>
-									<path
-										fill-rule="evenodd"
-										d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm-.75-11.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4ZM10 14.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
-										clip-rule="evenodd"
-									/>
-								</svg>
-								<span></span>
+							<p class="text-sm text-darkBg/70 mb-5">
+								Zostaw dane, a oddzwonimy do Ciebie.
 							</p>
-						</div>
-						<div class="mb-5">
-							<label
-								for="trialPhoneInput"
-								class="block text-sm font-medium text-darkBg mb-1.5"
-								>Numer telefonu</label
-							>
-							<!-- NEW: prefix and input share one border, so focus and error wrap both -->
-							<div
-								id="phoneGroup"
-								class="flex items-stretch rounded-lg bg-white border border-darkBg/50 focus-within:border-terracottaDeep focus-within:ring-2 focus-within:ring-terracotta/25 data-[invalid=true]:border-red-700 data-[invalid=true]:ring-2 data-[invalid=true]:ring-red-700/15 transition-colors"
-							>
-								<span
-									class="flex items-center px-4 border-r border-darkBg/15 text-darkBg/70 select-none tabular-nums"
-									>+48</span
+							<div class="mb-4">
+								<label
+									for="trialBusiness"
+									class="block text-sm font-medium text-darkBg mb-1.5"
+									>Nazwa firmy</label
 								>
 								<input
-									id="trialPhoneInput"
-									name="phone"
-									type="tel"
-									inputmode="tel"
-									autocomplete="tel-national"
+									id="trialBusiness"
+									name="business"
+									type="text"
+									autocomplete="organization"
 									required
-									maxlength="20"
-									placeholder="500 600 700"
-									aria-describedby="trialPhoneHint trialPhoneError"
-									class="w-full min-w-0 px-4 py-3 rounded-r-lg bg-transparent text-darkBg placeholder:text-darkBg/50 focus:outline-none tabular-nums"
+									maxlength="100"
+									placeholder="np. Serwis Kowalski"
+									aria-describedby="trialBusinessError"
+									class="field w-full px-4 py-3 rounded-lg bg-white border border-darkBg/50 text-darkBg placeholder:text-darkBg/50 focus:outline-none focus:border-terracottaDeep focus:ring-2 focus:ring-terracotta/25 aria-[invalid=true]:border-red-700 aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-red-700/15 transition-colors"
 								/>
+								<p
+									id="trialBusinessError"
+									class="field-error hidden mt-1.5 text-sm text-red-700 flex items-center gap-1.5"
+								>
+									<svg
+										class="w-4 h-4 shrink-0"
+										viewBox="0 0 20 20"
+										fill="currentColor"
+										aria-hidden="true"
+									>
+										<path
+											fill-rule="evenodd"
+											d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm-.75-11.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4ZM10 14.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+											clip-rule="evenodd"
+										/>
+									</svg>
+									<span></span>
+								</p>
 							</div>
-							<p
-								id="trialPhoneError"
-								class="field-error hidden mt-1.5 text-sm text-red-700 flex items-center gap-1.5"
+							<div class="mb-5">
+								<label
+									for="trialPhoneInput"
+									class="block text-sm font-medium text-darkBg mb-1.5"
+									>Numer telefonu</label
+								>
+								<!-- NEW: prefix and input share one border, so focus and error wrap both -->
+								<div
+									id="phoneGroup"
+									class="flex items-stretch rounded-lg bg-white border border-darkBg/50 focus-within:border-terracottaDeep focus-within:ring-2 focus-within:ring-terracotta/25 data-[invalid=true]:border-red-700 data-[invalid=true]:ring-2 data-[invalid=true]:ring-red-700/15 transition-colors"
+								>
+									<span
+										class="flex items-center px-4 border-r border-darkBg/15 text-darkBg/70 select-none tabular-nums"
+										>+48</span
+									>
+									<input
+										id="trialPhoneInput"
+										name="phone"
+										type="tel"
+										inputmode="tel"
+										autocomplete="tel-national"
+										required
+										maxlength="20"
+										placeholder="500 600 700"
+										aria-describedby="trialPhoneHint trialPhoneError"
+										class="w-full min-w-0 px-4 py-3 rounded-r-lg bg-transparent text-darkBg placeholder:text-darkBg/50 focus:outline-none tabular-nums"
+									/>
+								</div>
+								<p
+									id="trialPhoneError"
+									class="field-error hidden mt-1.5 text-sm text-red-700 flex items-center gap-1.5"
+								>
+									<svg
+										class="w-4 h-4 shrink-0"
+										viewBox="0 0 20 20"
+										fill="currentColor"
+										aria-hidden="true"
+									>
+										<path
+											fill-rule="evenodd"
+											d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm-.75-11.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4ZM10 14.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+											clip-rule="evenodd"
+										/>
+									</svg>
+									<span></span>
+								</p>
+							</div>
+
+							<div
+								id="trialError"
+								class="hidden mb-4 rounded-lg border border-red-700/30 bg-red-50 p-3 text-sm text-red-800"
+								role="alert"
+							>
+								<p class="font-semibold mb-0.5">
+									Nie udało się wysłać zgłoszenia.
+								</p>
+								<p>
+									Spróbuj ponownie,
+									<a
+										id="trialEmailFallback"
+										href="mailto:kontakt@gloso.pl"
+										class="underline underline-offset-2 font-semibold"
+										>wyślij e-mailem</a
+									>
+									albo zadzwoń:
+									<a
+										href="tel:+48888571698"
+										class="underline underline-offset-2 font-semibold tabular-nums"
+										>+48 888 571 698</a
+									>.
+								</p>
+							</div>
+
+							<button
+								type="submit"
+								id="trialSubmit"
+								class="w-full py-3.5 min-h-[44px] rounded-lg bg-darkBg text-bgWhite font-bold hover:bg-darkBg/90 disabled:opacity-80 disabled:cursor-wait transition-colors inline-flex items-center justify-center gap-2"
 							>
 								<svg
-									class="w-4 h-4 shrink-0"
-									viewBox="0 0 20 20"
-									fill="currentColor"
+									class="submit-spinner hidden w-5 h-5 animate-spin"
+									viewBox="0 0 24 24"
+									fill="none"
+									aria-hidden="true"
+								>
+									<circle
+										cx="12"
+										cy="12"
+										r="9"
+										stroke="currentColor"
+										stroke-opacity=".3"
+										stroke-width="3"
+									/>
+									<path
+										d="M21 12a9 9 0 0 0-9-9"
+										stroke="currentColor"
+										stroke-width="3"
+										stroke-linecap="round"
+									/>
+								</svg>
+								<span class="submit-label"
+									>Oddzwońcie do mnie</span
+								>
+							</button>
+							<p class="mt-3 text-xs text-darkBg/70 text-center">
+								Bez karty kredytowej. 14 dni bezpłatnego
+								pilotażu dla pierwszych 5 firm.
+							</p>
+							<p
+								class="mt-3 text-xs text-darkBg/70 text-center leading-relaxed"
+							>
+								Informacje o przetwarzaniu danych znajdziesz w
+								<a
+									href="polityka-prywatnosci.html"
+									class="text-terracottaDeep underline underline-offset-2 hover:text-darkBg"
+									>Polityce prywatności</a
+								>.
+							</p>
+						</form>
+
+						<div
+							id="trialSuccess"
+							class="hidden text-center py-4 focus-visible:outline-none"
+							role="status"
+							tabindex="-1"
+						>
+							<div
+								class="w-14 h-14 mx-auto mb-4 rounded-full bg-terracotta/15 flex items-center justify-center"
+							>
+								<svg
+									class="w-7 h-7 text-terracottaDeep"
+									viewBox="0 0 24 24"
+									fill="none"
 									aria-hidden="true"
 								>
 									<path
-										fill-rule="evenodd"
-										d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm-.75-11.5a.75.75 0 0 1 1.5 0v4a.75.75 0 0 1-1.5 0v-4ZM10 14.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
-										clip-rule="evenodd"
+										d="M5 12.5l4.5 4.5L19 7.5"
+										stroke="currentColor"
+										stroke-width="2.5"
+										stroke-linecap="round"
+										stroke-linejoin="round"
 									/>
 								</svg>
-								<span></span>
+							</div>
+							<h3 class="font-serif font-bold text-2xl mb-2">
+								Dziękujemy!
+							</h3>
+							<p class="text-darkBg/70">
+								Oddzwonimy na numer
+								<b
+									class="text-darkBg tabular-nums whitespace-nowrap"
+									id="trialSuccessPhone"
+								></b>
+								najszybciej, jak to możliwe.
 							</p>
-						</div>
-
-						<div
-							id="trialError"
-							class="hidden mb-4 rounded-lg border border-red-700/30 bg-red-50 p-3 text-sm text-red-800"
-							role="alert"
-						>
-							<p class="font-semibold mb-0.5">
-								Nie udało się wysłać zgłoszenia.
-							</p>
-							<p>
-								Spróbuj ponownie,
-								<a
-									id="trialEmailFallback"
-									href="mailto:kontakt@gloso.pl"
-									class="underline underline-offset-2 font-semibold"
-									>wyślij e-mailem</a
-								>
-								albo zadzwoń:
-								<a
-									href="tel:+48888571698"
-									class="underline underline-offset-2 font-semibold tabular-nums"
-									>+48 888 571 698</a
-								>.
-							</p>
-						</div>
-
-						<button
-							type="submit"
-							id="trialSubmit"
-							class="w-full py-3.5 rounded-lg bg-darkBg text-bgWhite font-bold hover:bg-darkBg/90 disabled:opacity-80 disabled:cursor-wait transition-colors inline-flex items-center justify-center gap-2"
-						>
-							<svg
-								class="submit-spinner hidden w-5 h-5 animate-spin"
-								viewBox="0 0 24 24"
-								fill="none"
-								aria-hidden="true"
+							<button
+								type="button"
+								id="trialDone"
+								class="mt-6 w-full py-3.5 min-h-[44px] rounded-lg border-2 border-darkBg/20 font-bold hover:border-darkBg/50 transition-colors"
 							>
-								<circle
-									cx="12"
-									cy="12"
-									r="9"
-									stroke="currentColor"
-									stroke-opacity=".3"
-									stroke-width="3"
-								/>
-								<path
-									d="M21 12a9 9 0 0 0-9-9"
-									stroke="currentColor"
-									stroke-width="3"
-									stroke-linecap="round"
-								/>
-							</svg>
-							<span class="submit-label">Oddzwońcie do mnie</span>
-						</button>
-						<p class="mt-3 text-xs text-darkBg/70 text-center">
-							Bez karty kredytowej. 14 dni bezpłatnego pilotażu
-							dla pierwszych 5 firm.
-						</p>
-						<p
-							class="mt-3 text-xs text-darkBg/70 text-center leading-relaxed"
-						>
-							Informacje o przetwarzaniu danych znajdziesz w
-							<a
-								href="polityka-prywatnosci.html"
-								class="text-terracottaDeep underline underline-offset-2 hover:text-darkBg"
-								>Polityce prywatności</a
-							>.
-						</p>
-					</form>
-
-					<div
-						id="trialSuccess"
-						class="hidden text-center py-4 focus-visible:outline-none"
-						role="status"
-						tabindex="-1"
-					>
-						<div
-							class="w-14 h-14 mx-auto mb-4 rounded-full bg-terracotta/15 flex items-center justify-center"
-						>
-							<svg
-								class="w-7 h-7 text-terracottaDeep"
-								viewBox="0 0 24 24"
-								fill="none"
-								aria-hidden="true"
-							>
-								<path
-									d="M5 12.5l4.5 4.5L19 7.5"
-									stroke="currentColor"
-									stroke-width="2.5"
-									stroke-linecap="round"
-									stroke-linejoin="round"
-								/>
-							</svg>
+								Zamknij
+							</button>
 						</div>
-						<h3 class="font-serif font-bold text-2xl mb-2">
-							Dziękujemy!
-						</h3>
-						<p class="text-darkBg/70">
-							Oddzwonimy na numer
-							<b
-								class="text-darkBg tabular-nums whitespace-nowrap"
-								id="trialSuccessPhone"
-							></b>
-							najszybciej, jak to możliwe.
-						</p>
-						<button
-							type="button"
-							id="trialDone"
-							class="mt-6 w-full py-3.5 rounded-lg border-2 border-darkBg/20 font-bold hover:border-darkBg/50 transition-colors"
-						>
-							Zamknij
-						</button>
 					</div>
 				</div>
 			</div>
@@ -1752,10 +1990,7 @@
 				(event) => {
 					const target = event.target
 					if (!(target instanceof Element)) return
-					if (target.closest('a[href="#heroPlayer"]')) {
-						showAudioSoon()
-						return
-					}
+					if (target.closest('[data-demo-sms]')) return
 					if (!target.closest(audioControlSelector)) return
 					event.preventDefault()
 					event.stopImmediatePropagation()
@@ -1815,12 +2050,6 @@
 					lostMoney.textContent =
 						formatted + ' zł' + (more ? ' +' : '')
 					lostMath.textContent = `${calls}${more ? '+' : ''} ${plural(calls)} × 150 zł × 4 tygodnie`
-					document.getElementById('lostYear').textContent =
-						(money * 12)
-							.toString()
-							.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') +
-						' zł' +
-						(more ? ' +' : '')
 				})
 			})
 
@@ -1861,7 +2090,7 @@
 				wave.innerHTML = arr
 					.map(
 						(h) =>
-							`<span class="wave-bar flex-1 min-w-[2px]" style="height:${h}%"></span>`,
+							`<span class="wave-bar flex-1 min-w-0" style="height:${h}%"></span>`,
 					)
 					.join('')
 			}
@@ -1873,7 +2102,6 @@
 				const waveform = player.querySelector('.audio-waveform')
 				const time = player.querySelector('.audio-time')
 				const errorEl = box.querySelector('.audio-error')
-				const barsCount = 56
 				renderBars(waveform, audio.getAttribute('src'))
 
 				const setIcon = (state) => {
@@ -1900,7 +2128,9 @@
 					const d = audio.duration
 					const p = d ? audio.currentTime / d : 0
 					time.textContent = `${formatAudioTime(audio.currentTime)} / ${formatAudioTime(d)}`
-					const played = Math.floor(p * barsCount)
+					const played = Math.floor(
+						p * waveform.querySelectorAll('.wave-bar').length,
+					)
 					waveform
 						.querySelectorAll('.wave-bar')
 						.forEach((bar, i) =>
@@ -2006,7 +2236,7 @@
 				[48, 'Bot podsumowuje i kończy rozmowę'],
 			]
 			const CHIP = {
-				idle: 'Gotowe',
+				idle: 'Wkrótce',
 				ring: 'Połączenie przychodzące',
 				live: 'Gloso rozmawia',
 				done: 'SMS wysłany',
@@ -2059,7 +2289,9 @@
 				const d = demoTotal()
 				const p = Math.min(1, t / d)
 				demoTime.textContent = `${formatAudioTime(t)} / ${formatAudioTime(demoAudio.duration)}`
-				const played = Math.floor(p * 56)
+				const played = Math.floor(
+					p * demoWave.querySelectorAll('.wave-bar').length,
+				)
 				demoWave
 					.querySelectorAll('.wave-bar')
 					.forEach((b, i) =>
@@ -2131,6 +2363,19 @@
 			document
 				.getElementById('demoReplay')
 				.addEventListener('click', startDemo)
+			document
+				.getElementById('demoSeeSms')
+				.addEventListener('click', () => showStage('done'))
+			document.querySelectorAll('[data-demo-sms]').forEach((link) => {
+				link.addEventListener('click', (event) => {
+					event.preventDefault()
+					showStage('done')
+					document.getElementById('heroPlayer').scrollIntoView({
+						behavior: reduceMotion ? 'auto' : 'smooth',
+						block: 'start',
+					})
+				})
+			})
 			document
 				.getElementById('demoSkip')
 				.addEventListener('click', () => {
@@ -2256,6 +2501,8 @@
 				const b = tiles[tiles.length - 1].getBoundingClientRect()
 				const top = a.top - g.top + a.height / 2
 				const h = b.top - g.top + b.height / 2 - top
+				const left = a.left - g.left + a.width / 2
+				lineVBase.style.left = lineV.style.left = left + 'px'
 				lineVBase.style.top = lineV.style.top = top + 'px'
 				lineVBase.style.height = h + 'px'
 				lineV.dataset.fullHeight = h + 'px'
@@ -2289,6 +2536,10 @@
 			}
 			layoutVerticalLine()
 			window.addEventListener('resize', layoutVerticalLine)
+			if ('ResizeObserver' in window)
+				new ResizeObserver(layoutVerticalLine).observe(howGrid)
+			if (document.fonts && document.fonts.ready)
+				document.fonts.ready.then(layoutVerticalLine)
 
 			// Trial modal
 			const trialModal = document.getElementById('trialModal')
@@ -2303,7 +2554,9 @@
 			const trialEmailFallback =
 				document.getElementById('trialEmailFallback')
 			const phoneGroup = document.getElementById('phoneGroup')
+			const trialScroll = document.getElementById('trialScroll')
 			let trialLastFocus = null
+			let trialScrollTop = 0
 
 			const setFieldError = (input, msg) => {
 				const el = document.getElementById(
@@ -2324,7 +2577,10 @@
 			}
 			const openTrial = () => {
 				trialLastFocus = document.activeElement
+				trialScrollTop = window.scrollY
+				audioSoonToast.classList.remove('is-visible')
 				resetForm()
+				trialScroll.scrollTop = 0
 				trialModal.classList.remove('hidden')
 				trialModal.classList.add('flex')
 				document.body.style.overflow = 'hidden'
@@ -2332,10 +2588,9 @@
 					trialBackdrop.classList.remove('opacity-0')
 					trialPanel.classList.remove('opacity-0', 'translate-y-3')
 				})
-				setTimeout(
-					() => document.getElementById('trialPhone').focus(),
-					50,
-				)
+				// Focus the panel, not a field: no keyboard on open, screen
+				// readers still announce the dialog title.
+				setTimeout(() => trialPanel.focus({ preventScroll: true }), 50)
 			}
 			const closeTrial = () => {
 				trialBackdrop.classList.add('opacity-0')
@@ -2345,7 +2600,9 @@
 					trialModal.classList.add('hidden')
 					trialModal.classList.remove('flex')
 				}, 200)
-				if (trialLastFocus) trialLastFocus.focus()
+				if (trialLastFocus)
+					trialLastFocus.focus({ preventScroll: true })
+				requestAnimationFrame(() => window.scrollTo(0, trialScrollTop))
 			}
 			document.querySelectorAll('[data-open-trial]').forEach((el) =>
 				el.addEventListener('click', (e) => {
@@ -2406,6 +2663,13 @@
 					? 'Wysyłanie…'
 					: 'Oddzwońcie do mnie'
 			}
+			const focusField = (input, errorEl) => {
+				input.focus({ preventScroll: true })
+				;(errorEl || input).scrollIntoView({
+					block: 'center',
+					behavior: reduceMotion ? 'auto' : 'smooth',
+				})
+			}
 
 			trialForm.addEventListener('submit', async (e) => {
 				e.preventDefault()
@@ -2420,8 +2684,16 @@
 						: 'Podaj numer telefonu.'
 				setFieldError(trialBusiness, businessMsg)
 				setFieldError(trialPhoneInput, phoneMsg)
-				if (businessMsg) return trialBusiness.focus()
-				if (phoneMsg) return trialPhoneInput.focus()
+				if (businessMsg)
+					return focusField(
+						trialBusiness,
+						document.getElementById('trialBusinessError'),
+					)
+				if (phoneMsg)
+					return focusField(
+						trialPhoneInput,
+						document.getElementById('trialPhoneError'),
+					)
 
 				const phone = `+48${national}`
 				const prettyPhone = national.replace(
@@ -2441,7 +2713,7 @@
 				const timeout = setTimeout(() => controller.abort(), 10000)
 				try {
 					const response = await fetch(
-						'https://formsubmit.co/ajax/kontakt@gloso.pl',
+						'https://api.web3forms.com/submit',
 						{
 							method: 'POST',
 							headers: {
@@ -2449,12 +2721,12 @@
 								Accept: 'application/json',
 							},
 							body: JSON.stringify({
+								access_key:
+									'80a6c88a-75e7-4ac2-b96d-d9f77cb8b1dc',
 								business,
 								phone,
-								_subject: 'Nowa prośba o kontakt — Gloso',
-								_template: 'table',
-								_captcha: 'false',
-								_url: window.location.href.split('#')[0],
+								subject: 'Nowa prośba o kontakt — Gloso',
+								from_name: 'Gloso',
 							}),
 							signal: controller.signal,
 						},
@@ -2470,6 +2742,7 @@
 						'+48 ' + prettyPhone
 					trialForm.classList.add('hidden')
 					trialSuccess.classList.remove('hidden')
+					trialScroll.scrollTop = 0
 					trialSuccess.focus()
 					trialForm.reset()
 				} catch (err) {
@@ -2502,6 +2775,7 @@
 					'aria-expanded',
 					String(content.classList.contains('open')),
 				)
+				content.inert = !content.classList.contains('open')
 				updateAccordionHeight(content)
 				accordionRO.observe(content.firstElementChild)
 				btn.addEventListener('click', () => {
@@ -2509,6 +2783,7 @@
 					parent.classList.toggle('open', !isOpen)
 					content.classList.toggle('open', !isOpen)
 					btn.setAttribute('aria-expanded', String(!isOpen))
+					content.inert = isOpen
 					updateAccordionHeight(content)
 				})
 			})
@@ -2529,32 +2804,53 @@
 					: done('')
 			})
 
-			// Mobile sticky CTA: visible after the hero button scrolls away, hidden near the final CTA/footer
-			const mobileCta = document.getElementById('mobileCta')
-			const mobileCtaLink = mobileCta.querySelector('a')
-			const heroCta = document.querySelector('#top [data-open-trial]')
-			const endZones = [
-				document.getElementById('cta'),
-				document.getElementById('siteFooter'),
-			]
-			const vis = new Map()
-			const syncMobileCta = () => {
-				const pastHero =
-					vis.get(heroCta) === false &&
-					heroCta.getBoundingClientRect().top < 0
-				const nearEnd = endZones.some((z) => vis.get(z))
-				const show = pastHero && !nearEnd
-				mobileCta.classList.toggle('translate-y-full', !show)
-				mobileCta.setAttribute('aria-hidden', String(!show))
-				mobileCtaLink.tabIndex = show ? 0 : -1
+			// Mobile menu
+			const menuToggle = document.getElementById('menuToggle')
+			const mobileMenu = document.getElementById('mobileMenu')
+			const menuOpenIcon = menuToggle.querySelector('.menu-icon-open')
+			const menuCloseIcon = menuToggle.querySelector('.menu-icon-close')
+			const setMenu = (open) => {
+				mobileMenu.classList.toggle('hidden', !open)
+				menuToggle.setAttribute('aria-expanded', String(open))
+				menuToggle.setAttribute(
+					'aria-label',
+					open ? 'Zamknij menu' : 'Otwórz menu',
+				)
+				menuOpenIcon.classList.toggle('hidden', open)
+				menuCloseIcon.classList.toggle('hidden', !open)
 			}
-			if ('IntersectionObserver' in window) {
-				const ctaIO = new IntersectionObserver((entries) => {
-					entries.forEach((e) => vis.set(e.target, e.isIntersecting))
-					syncMobileCta()
-				})
-				;[heroCta, ...endZones].forEach((el) => ctaIO.observe(el))
+			menuToggle.addEventListener('click', () =>
+				setMenu(mobileMenu.classList.contains('hidden')),
+			)
+			mobileMenu
+				.querySelectorAll('a')
+				.forEach((link) =>
+					link.addEventListener('click', () => setMenu(false)),
+				)
+			document.addEventListener('keydown', (e) => {
+				if (
+					e.key === 'Escape' &&
+					!mobileMenu.classList.contains('hidden')
+				)
+					setMenu(false)
+			})
+			const desktopQuery = window.matchMedia('(min-width: 768px)')
+			desktopQuery.addEventListener('change', (e) => {
+				if (e.matches) setMenu(false)
+			})
+
+			// Anchors stop below the sticky header, so keep its height in sync
+			const header = document.querySelector('header')
+			const syncHeaderHeight = () => {
+				document.documentElement.style.setProperty(
+					'--header-h',
+					header.offsetHeight + 'px',
+				)
 			}
+			syncHeaderHeight()
+			if ('ResizeObserver' in window)
+				new ResizeObserver(syncHeaderHeight).observe(header)
+			window.addEventListener('resize', syncHeaderHeight)
 		</script>
 	</body>
 </html>

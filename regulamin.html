@@ -455,9 +455,9 @@
 						>
 						Na początku rozmowy z Asystentem dzwoniący otrzymuje
 						informację, że rozmawia z AI. Dzwoniący otrzymuje
-						również informację o celu przetwarzania danych i,
-						odpowiednio do konfiguracji, o nagrywaniu lub
-						transkrypcji.
+						również informację o celu przetwarzania danych, o
+						przetwarzaniu mowy na tekst w trakcie połączenia i o
+						tym, czy rozmowa jest nagrywana w używanej konfiguracji.
 						Klient udostępnia pełną klauzulę informacyjną.
 						Komunikaty głosowe wskazują Klienta jako administratora
 						i sposób zapoznania się z klauzulą. W przypadku
@@ -647,11 +647,13 @@
 								w telefonii (Caller ID), numer kontaktowy do
 								sprawy, który może być inny niż Caller ID,
 								imię, marka i model pojazdu, opis sprawy,
-								preferowany lub uzgodniony termin, głos
-								i techniczne metadane połączenia. Nagranie
-								i transkrypcja są odrębnymi kategoriami, jeśli
-								powstają w danej konfiguracji. Przetwarzany
-								jest także numer telefonu odbiorcy powiadomień.
+								preferowany lub uzgodniony termin, głos,
+								tymczasowa transkrypcja i techniczne metadane
+								połączenia. Caller ID staje się numerem
+								kontaktowym po potwierdzeniu przez dzwoniącego;
+								inny numer można wprowadzić klawiaturą telefonu.
+								Przetwarzany jest także numer telefonu odbiorcy
+								powiadomień.
 							</li>
 							<li>
 								<b>Charakter i cel:</b> zautomatyzowane
@@ -665,7 +667,12 @@
 								liczenie minut Pilotażu oraz potwierdzanie
 								faktu odbycia rozmowy AI w audycie technicznym.
 								Operator nie wykorzystuje danych dzwoniących
-								do własnych celów.
+								do własnych celów. Operator rozpoznaje mowę
+								i syntezuje odpowiedzi w module Gloso.
+								Przed przekazaniem tekstu do modelu językowego
+								ogranicza go do niezbędnych informacji
+								i zastępuje dane znacznikami. Dźwięk i pierwotna
+								transkrypcja nie są przekazywane modelowi.
 							</li>
 						</ul>
 					</li>
@@ -717,8 +724,11 @@
 								minimalnych uprawnień, kryptograficzną
 								weryfikację żądań i webhooków, szyfrowanie
 								audytów technicznych z kluczami przechowywanymi
-								poza bazą danych. W bazie i logach aplikacji
-								nie zapisuje się audio, transkrypcji, imion
+								poza bazą danych. Dźwięk i pierwotne
+								transkrypcje są przetwarzane w pamięci
+								operacyjnej Gloso bez zapisu w plikach,
+								bazie danych, logach lub zrzutach pamięci.
+								Baza i logi aplikacji nie zawierają imion
 								i numerów telefonów dzwoniących, danych
 								wizyt ani treści zgłoszeń i SMS.
 							</li>
@@ -759,30 +769,29 @@
 						dochodzi do przekazania poza EOG, podstawę i
 						zabezpieczenia przekazania. Dopiero zaakceptowany przez
 						Klienta wykaz określa zakres jego zgody na
-						podpowierzenie. W realizacji Usługi wykorzystywane są:
+						podpowierzenie. W planowanej konfiguracji Usługi
+						przewidziano:
 						<ul>
 							<li>
-								<b>Twilio Programmable Voice i Messaging</b> –
-								obsługa połączeń i wysyłka operacyjnych SMS.
+								<b>Twilio Programmable Voice (Media Streams)
+								i Messaging</b> – obsługa połączeń, przekazanie
+								dźwięku do Gloso i wysyłka SMS.
 							</li>
 							<li>
-								<b>ElevenLabs</b> – rozpoznawanie i
-								synteza mowy, obsługa dialogu głosowego w czasie
-								rzeczywistym.
-							</li>
-							<li>
-								<b>Model językowy</b> wykorzystywany w
-								uzgodnionej konfiguracji Asystenta AI.
+								<b>Mistral AI</b> – model językowy, który
+								otrzymuje ograniczony tekst z danymi
+								zastąpionymi znacznikami, bez dźwięku,
+								pierwotnej transkrypcji i cyfr wpisywanych
+								klawiaturą telefonu.
 							</li>
 							<li>
 								<b>Google Calendar</b> – kalendarz udostępniony
 								przez Klienta w Trybie Kalendarza.
 							</li>
 							<li>
-								<b>Northflank</b> – hosting aplikacji Operatora.
-							</li>
-							<li>
-								<b>Neon</b> – hosting bazy danych PostgreSQL.
+								<b>Dostawcy hostingu aplikacji i bazy danych</b>
+								– wskazani w wykazie uzgodnionym z Klientem
+								dla konfiguracji Pilotażu.
 							</li>
 						</ul>
 						Transfery poza EOG odbywają się wyłącznie na podstawie
@@ -809,12 +818,14 @@
 						>
 						<ul>
 							<li>
-								<b>Dane u dostawców:</b> zakres i okresy
-								przechowywania nagrań, transkrypcji, danych
-								modelu językowego oraz danych telefonii i SMS
-								ustala się dla wybranej konfiguracji z uwzględnieniem
-								warunków właściwych dostawców. Klient otrzymuje
-								tę informację przed uruchomieniem Pilotażu.
+								<b>Dane u dostawców:</b> przed uruchomieniem
+								Pilotażu Operator informuje Klienta o
+								ustawieniach nagrywania w Twilio, zakresie i
+								okresach przechowywania danych telefonii i SMS
+								oraz zasadach przechowywania, usuwania
+								i ewentualnego wykorzystywania tekstu przez
+								Mistral do trenowania modeli w wybranej
+								konfiguracji Usługi.
 							</li>
 							<li>
 								<b>Dane konfiguracyjne i operacyjne:</b> baza
@@ -831,15 +842,18 @@
 							<li>
 								<b>Zaszyfrowany audyt techniczny</b> służy
 								potwierdzeniu, że odbyła się rozmowa AI.
-								Odnotowuje przedział godzinowy, liczbę
-								uwzględnionych pełnych minut i ewentualny wynik
+								Odnotowuje przedział godzinowy, liczbę minut
+								zaliczonych do limitu Pilotażu i ewentualny wynik
 								techniczny. Nie zawiera imienia, numeru telefonu,
 								danych pojazdu, terminu wizyty, treści rozmowy,
 								zgłoszenia ani SMS. Na przechowywanie audytu
-								przewidziano najwyżej 30 dni od zakończenia
-								odcinka AI (od jego początku, dopóki koniec
-								nie jest potwierdzony). Szyfrowanie nie
-								oznacza anonimizacji.
+								przewidziano 30 dni od początku godziny UTC,
+								w której zakończył się odcinek AI, ustalonej
+								na podstawie potwierdzonych danych. Jeżeli
+								moment zakończenia nie jest znany, okres liczy
+								się tymczasowo od początku godziny UTC
+								rozpoczęcia odcinka AI. Szyfrowanie nie oznacza
+								anonimizacji.
 							</li>
 							<li>
 								<b

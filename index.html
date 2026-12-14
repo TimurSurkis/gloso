@@ -1541,7 +1541,34 @@
 
 				<!-- Section 2: form -->
 				<div class="p-6 sm:p-8 pt-6">
-					<form id="trialForm" novalidate>
+					<form
+						id="trialForm"
+						action="https://formsubmit.co/kontakt@gloso.pl"
+						method="POST"
+						novalidate
+					>
+						<input
+							type="hidden"
+							name="_subject"
+							value="Nowa prośba o kontakt — Gloso"
+						/>
+						<input type="hidden" name="_template" value="table" />
+						<input type="hidden" name="_captcha" value="false" />
+						<input
+							type="hidden"
+							name="_url"
+							value="https://gloso.pl/"
+						/>
+						<div class="hidden" aria-hidden="true">
+							<label for="trialWebsite">Website</label>
+							<input
+								id="trialWebsite"
+								type="text"
+								name="_honey"
+								tabindex="-1"
+								autocomplete="off"
+							/>
+						</div>
 						<p class="text-sm text-darkBg/70 mb-5">
 							Zostaw dane, a oddzwonimy do Ciebie.
 						</p>
@@ -1638,7 +1665,14 @@
 								Nie udało się wysłać zgłoszenia.
 							</p>
 							<p>
-								Spróbuj ponownie albo zadzwoń:
+								Spróbuj ponownie,
+								<a
+									id="trialEmailFallback"
+									href="mailto:kontakt@gloso.pl"
+									class="underline underline-offset-2 font-semibold"
+									>wyślij e-mailem</a
+								>
+								albo zadzwoń:
 								<a
 									href="tel:+48888571698"
 									class="underline underline-offset-2 font-semibold tabular-nums"
@@ -2258,6 +2292,8 @@
 			const trialSubmit = document.getElementById('trialSubmit')
 			const trialBusiness = document.getElementById('trialBusiness')
 			const trialPhoneInput = document.getElementById('trialPhoneInput')
+			const trialEmailFallback =
+				document.getElementById('trialEmailFallback')
 			const phoneGroup = document.getElementById('phoneGroup')
 			let trialLastFocus = null
 
@@ -2380,17 +2416,50 @@
 				if (phoneMsg) return trialPhoneInput.focus()
 
 				const phone = `+48${national}`
+				const prettyPhone = national.replace(
+					/(\d{3})(\d{3})(\d{3})/,
+					'$1 $2 $3',
+				)
+				trialEmailFallback.href =
+					'mailto:kontakt@gloso.pl' +
+					'?subject=' +
+					encodeURIComponent('Prośba o kontakt — ' + business) +
+					'&body=' +
+					encodeURIComponent(
+						`Nazwa firmy: ${business}\nTelefon: +48 ${prettyPhone}`,
+					)
 				setSubmitting(true)
+				const controller = new AbortController()
+				const timeout = setTimeout(() => controller.abort(), 10000)
 				try {
-					// TODO: send to the backend. Stub below waits like a real request.
-					// Demo only: the number 000000000 simulates a network failure so the error state can be seen.
-					await new Promise((r) => setTimeout(r, 1200))
-					if (national === '000000000')
-						throw new Error('demo failure')
-					console.log('Trial request (stub):', { business, phone })
+					const response = await fetch(
+						'https://formsubmit.co/ajax/kontakt@gloso.pl',
+						{
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								Accept: 'application/json',
+							},
+							body: JSON.stringify({
+								business,
+								phone,
+								_subject: 'Nowa prośba o kontakt — Gloso',
+								_template: 'table',
+								_captcha: 'false',
+								_url: window.location.href.split('#')[0],
+							}),
+							signal: controller.signal,
+						},
+					)
+					const result = await response.json().catch(() => null)
+					if (
+						!response.ok ||
+						!result ||
+						String(result.success) !== 'true'
+					)
+						throw new Error('send failed')
 					document.getElementById('trialSuccessPhone').textContent =
-						'+48 ' +
-						national.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3')
+						'+48 ' + prettyPhone
 					trialForm.classList.add('hidden')
 					trialSuccess.classList.remove('hidden')
 					trialSuccess.focus()
@@ -2398,6 +2467,7 @@
 				} catch (err) {
 					trialError.classList.remove('hidden')
 				} finally {
+					clearTimeout(timeout)
 					setSubmitting(false)
 				}
 			})

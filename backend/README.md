@@ -81,6 +81,27 @@ npm run voice:probe
 с учётом начальной тишины. В него входит запуск Piper на каждой реплике.
 Это локальная оценка, без воспроизведения в телефонной линии.
 
+### Шаг подтверждения номера через локальный Media Streams
+
+Запустите только сервер Whisper `small` (команда с портом `8179` выше) и
+используйте те же два польских голоса Piper. Из `backend/`:
+
+```bash
+GLOSO_TEST_LOCAL_CONTACT_SPEECH=1 \
+VOICE_PIPER_BIN=/path/to/piper \
+VOICE_PIPER_FIXTURE_MODEL=/path/to/pl_PL-gosia-medium.onnx \
+VOICE_PIPER_REPLY_MODEL=/path/to/pl_PL-darkman-medium.onnx \
+npm run test:integration -- tests/integration/tools-http.integration.test.ts \
+  -t 'run Polish contact audio' --disableConsoleIntercept
+```
+
+Этот вариант отправляет `Tak`, `Nie` и `Może` кадрами по 20 мс через локальный
+WebSocket, проверяет повтор вопроса, переход на DTMF и выбранный номер в
+Calendar/Relay. PostgreSQL временный, Calendar и SMS подменены заглушками.
+Для `Może` и `Nie` тест считает время от конца синтетической реплики до
+получения аудиоответа с поправкой на начальную тишину. Для `Tak` считает
+время до подтверждения контакта: отдельной озвучки на этом шаге нет.
+
 ## Явные локальные миграции
 
 - `npm run db:generate` — offline SQL/snapshot по `schema.ts`, без credentials.

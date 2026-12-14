@@ -219,6 +219,11 @@ function parseStoredSchedule(value: unknown): Schedule {
 }
 
 export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): Router {
+  return createTools(deps).router;
+}
+
+/** HTTP and bound in-process callers share the same validation and dispatch. */
+export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
   const router = Router({ caseSensitive: true, strict: true });
   const limits = new ToolsRateLimits();
   const renderRelay = deps.renderRelayBody ?? renderRelayBody;
@@ -393,8 +398,8 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       next_range_start: truncated ? candidates[req.limit]!.start.toISOString() : null } };
   });
 
-  // ---- POST /tools/bookings ----
-  if (booking !== undefined) handler('/tools/bookings', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+  const book = async (context: CallContext, body: unknown) => {
+    if (booking === undefined) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
     // D-078: complete missing scan BEFORE any format check / external action / gate.
     const missing = scanMissing('bookings', body);
     if (missing.length > 0) toolsIncomplete(missing);
@@ -461,7 +466,8 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       case 'NOT_DISPATCHED': return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
       default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
     }
-  });
+  };
+  if (booking !== undefined) handler('/tools/bookings', TOOLS_BODY_LIMIT, (_request, body, context) => book(context, body));
 
   // ---- POST /tools/relay ----
   const runRelay = async (dispatchRelay: DispatchRelay, body: unknown, context: CallContext) => {
@@ -545,7 +551,8 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
       default: return { status: 200, body: { status: 'PENDING_VERIFICATION' } };
     }
   };
-  handler('/tools/relay', TOOLS_BODY_LIMIT, (_request, body, context) => runRelay(deps.dispatchRelay, body, context));
+  const relay = (context: CallContext, body: unknown) => runRelay(deps.dispatchRelay, body, context);
+  handler('/tools/relay', TOOLS_BODY_LIMIT, (_request, body, context) => relay(context, body));
 
   const timeoutDispatch = deps.stagingRelayTimeout;
   if (timeoutDispatch !== undefined) {
@@ -580,5 +587,5 @@ export function toolsRoutes(deps: ToolsDependencies | RelayToolsDependencies): R
     });
   }
 
-  return router;
+  return { router, book, relay };
 }

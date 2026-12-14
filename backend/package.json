@@ -32,6 +32,7 @@
     "libphonenumber-js": "1.13.17",
     "luxon": "3.7.2",
     "pg": "8.23.1",
+    "ws": "8.23.2",
     "zod": "4.6.7"
   },
   "overrides": {
@@ -44,6 +45,7 @@
     "@types/luxon": "3.7.6",
     "@types/node": "22.20.7",
     "@types/pg": "8.23.1",
+    "@types/ws": "8.18.1",
     "drizzle-kit": "0.31.11",
     "saxes": "6.0.0",
     "tsx": "4.23.15",

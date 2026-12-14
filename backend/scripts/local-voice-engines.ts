@@ -34,30 +34,36 @@ export async function makePiper(binary: string, model: string) {
     .then((text) => piperConfig.parse(JSON.parse(text)))
     .catch(() => { throw new ProbeFailure('BAD_CONFIGURATION'); });
 
-  return async (text: string): Promise<Buffer> => {
+  return async (text: string, signal?: AbortSignal): Promise<Buffer> => {
+    signal?.throwIfAborted();
     const pcm = await new Promise<Buffer>((resolve, reject) => {
       const child = execFile(binary, ['--model', model, '--output-raw', '--sentence-silence', '0'],
         { encoding: 'buffer', timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
-          env: { PATH: process.env.PATH, LANG: 'C.UTF-8' } },
+          signal, env: { PATH: process.env.PATH, LANG: 'C.UTF-8' } },
         (error, output) => error ? reject(new ProbeFailure('PIPER_FAILED')) : resolve(output));
       child.stdin?.on('error', () => reject(new ProbeFailure('PIPER_FAILED')));
       child.stdin?.end(`${text.replace(/\s+/g, ' ')}\n`);
     });
-    if (pcm.length === 0 || pcm.length % 2 !== 0) throw new ProbeFailure('PIPER_FAILED');
-    return pcmToPhoneAudio(pcm, config.audio.sample_rate);
+    try {
+      if (pcm.length === 0 || pcm.length % 2 !== 0) throw new ProbeFailure('PIPER_FAILED');
+      return pcmToPhoneAudio(pcm, config.audio.sample_rate);
+    } finally { pcm.fill(0); }
   };
 }
 
-export async function transcribe(port: number, phone: Buffer, initialPrompt?: string): Promise<string> {
+export async function transcribe(port: number, phone: Buffer, initialPrompt?: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const form = new FormData();
-  form.set('file', new Blob([new Uint8Array(phoneAudioToWav(phone))], { type: 'audio/wav' }), 'fixture.wav');
+  const wav = phoneAudioToWav(phone);
+  form.set('file', new Blob([wav], { type: 'audio/wav' }), 'utterance.wav');
+  wav.fill(0); // Blob retains its own copy for the loopback request.
   form.set('response_format', 'json');
   form.set('language', 'pl');
   // Keep the text context local to this audio fragment.
   form.set('no_context', 'true');
   form.set('prompt', initialPrompt ?? '');
   try {
-    const response = await postLocal(port, '/inference', form);
+    const response = await postLocal(port, '/inference', form, signal);
     return whisperResult.parse(await response.json()).text;
   } catch {
     throw new ProbeFailure('WHISPER_FAILED');
@@ -75,13 +81,14 @@ export async function generateReply(port: number, messages: readonly ChatTurn[])
   }
 }
 
-async function postLocal(port: number, path: string, body: FormData | string): Promise<Response> {
+async function postLocal(port: number, path: string, body: FormData | string, signal?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(30_000);
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
     body,
     ...(typeof body === 'string' ? { headers: { 'Content-Type': 'application/json' } } : {}),
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok) {
     await response.body?.cancel();

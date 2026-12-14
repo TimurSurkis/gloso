@@ -1,26 +1,14 @@
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { decodeMuLaw, encodeMuLaw, phoneAudioRms } from '../src/infrastructure/mu-law.js';
+
+export { decodeMuLaw, encodeMuLaw };
 
 const frameSamples = 160; // 20 ms at 8 kHz.
 const silenceFramesToEnd = 20;
 const speechFramesToStart = 3;
 const speechRms = 250;
-const muLawBias = 132;
-const muLawClip = 32635;
 const phoneSilence = 0xff;
-
-export function decodeMuLaw(byte: number): number {
-  const value = ~byte & 0xff;
-  const magnitude = (((value & 15) << 3) + muLawBias) << ((value >> 4) & 7);
-  return value & 128 ? muLawBias - magnitude : magnitude - muLawBias;
-}
-
-export function encodeMuLaw(sample: number): number {
-  const magnitude = Math.min(Math.abs(sample), muLawClip) + muLawBias;
-  const exponent = 24 - Math.clz32(magnitude);
-  const mantissa = (magnitude >> (exponent + 3)) & 15;
-  return ~((sample < 0 ? 128 : 0) | (exponent << 4) | mantissa) & 0xff;
-}
 
 export function pcmToPhoneAudio(pcm: Buffer, sampleRate: number): Buffer {
   if (!Number.isInteger(sampleRate) || sampleRate < 8000 || pcm.length % 2 !== 0) {
@@ -67,7 +55,7 @@ export function phoneAudioToWav(phone: Buffer): Buffer {
 export function markSyntheticSpeechEnd(phone: Buffer): number {
   for (let end = phone.length; end > 0; end -= frameSamples) {
     const frame = phone.subarray(Math.max(0, end - frameSamples), end);
-    if (frameRms(frame) >= 55) return end;
+    if (phoneAudioRms(frame) >= 55) return end;
   }
   throw new Error('SILENT_FIXTURE');
 }
@@ -97,7 +85,7 @@ export async function replaySyntheticPhoneAudio(
     const end = offset + frameSamples;
     const remaining = startedAt + end / 8 - timing.now();
     if (remaining > 0) await timing.sleep(Math.ceil(remaining));
-    if (frameRms(padded.subarray(offset, end)) >= speechRms) {
+    if (phoneAudioRms(padded.subarray(offset, end)) >= speechRms) {
       voiced++;
       quiet = 0;
       if (voiced >= speechFramesToStart) speechDetected = true;
@@ -114,13 +102,7 @@ export async function replaySyntheticPhoneAudio(
 
 export function firstAudibleSample(phone: Buffer): number {
   for (let offset = 0; offset < phone.length; offset += frameSamples) {
-    if (frameRms(phone.subarray(offset, offset + frameSamples)) >= speechRms) return offset;
+    if (phoneAudioRms(phone.subarray(offset, offset + frameSamples)) >= speechRms) return offset;
   }
   throw new Error('SILENT_RESPONSE');
-}
-
-function frameRms(frame: Buffer): number {
-  let sum = 0;
-  for (const byte of frame) sum += decodeMuLaw(byte) ** 2;
-  return Math.sqrt(sum / frame.length);
 }

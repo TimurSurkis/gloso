@@ -1,10 +1,19 @@
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
 import express from 'express';
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
-import { toolsRoutes } from '../../src/http/tools-routes.js';
+import WebSocket from 'ws';
+import { firstAudibleSample, markSyntheticSpeechEnd } from '../../scripts/local-voice-audio.js';
+import { makePiper } from '../../scripts/local-voice-engines.js';
+import { makeLocalContactSpeech } from '../../scripts/local-contact-speech.js';
+import { createTools } from '../../src/http/tools-routes.js';
+import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
+import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
+import type { ContactPrompt } from '../../src/infrastructure/twilio-contact-dialogue.js';
 import { PgCallContextResolver, localMockTransportVerifier } from '../../src/infrastructure/pg-call-context-resolver.js';
 import { HmacSlotToken } from '../../src/infrastructure/slot-token.js';
 import { HmacRelayToken } from '../../src/infrastructure/relay-token.js';
@@ -16,7 +25,6 @@ import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src
 import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
 import { PgBookingRecoveryRepository } from '../../src/infrastructure/database/booking-recovery-repository.js';
 import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
-import { TwilioContactInput } from '../../src/infrastructure/twilio-contact-input.js';
 import { scanPilotAlerts } from '../../src/infrastructure/database/pilot-alerts.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
 import { CALENDAR_PROTOCOL, type CalendarCreateResult, type CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
@@ -35,8 +43,7 @@ interface Ctx { tenantId: string; callId: string }
 
 async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: HmacSlotToken; permitProvider: () => Promise<any>;
   calendar?: CalendarPort; holidays?: HolidayCalendar; sms?: SmsPort; reconcile?: ReconcileRecovery;
-  notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }):
-  Promise<{ server: Server; base: string }> {
+  notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }) {
   const app = express();
   const usedCalendar = deps.calendar ?? calendar;
   // One repository instance, exactly like production: one pool listener.
@@ -44,7 +51,7 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
   const claimOperation = new ClaimOperation(operations);
   const authorizeOperation = new AuthorizeOperation(operations);
   const finalizeOperation = new FinalizeOperation(operations);
-  app.use(toolsRoutes({
+  const tools = createTools({
     pool: deps.pool, resolver: new PgCallContextResolver(deps.pool, localMockTransportVerifier(TOKEN)),
     dispatchBooking: new DispatchBooking(claimOperation, authorizeOperation, finalizeOperation, usedCalendar,
       deps.reconcile, deps.notification),
@@ -53,10 +60,11 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
     calendar: usedCalendar,
     holidays: deps.holidays ?? { holiday: () => ({ status: 'KNOWN', isHoliday: false, datasetVersion: 'test' }) },
     permitProvider: deps.permitProvider, isReady: () => true, reportInternalError: () => {},
-  }));
+  });
+  app.use(tools.router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.once('listening', r));
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, app, tools };
 }
 
 async function call(base: string, path: string, ctx: Ctx, body: unknown, headers: Record<string, string> = {}) {
@@ -367,66 +375,232 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
     });
   });
 
-  it('Media Streams contact selection reaches Calendar and Relay through the existing workflows', async () => {
+  it('signed Media Streams bind two tenants and select Calendar and Relay contacts over WebSocket',
+    () => checkMediaStreams(false));
+  it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1')(
+    'signed Media Streams run Polish contact audio with Whisper small and Piper', { timeout: 240_000 },
+    () => checkMediaStreams(true));
+
+  async function checkMediaStreams(withSpeech: boolean) {
+    const fixtures = new Map<number, string>([[0x00, 'Tak.'], [0x01, 'Nie.'], [0x02, 'Może.']]);
+    const corpus = new Map<number, Buffer>();
+    const piperBinary = process.env.VOICE_PIPER_BIN ?? '';
+    const speech = withSpeech ? await makeLocalContactSpeech({
+      whisperSmallPort: Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179'),
+      piperBinary,
+      piperModel: process.env.VOICE_PIPER_REPLY_MODEL ?? '',
+    }) : null;
+    if (withSpeech) {
+      const makeFixture = await makePiper(piperBinary, process.env.VOICE_PIPER_FIXTURE_MODEL ?? '');
+      for (const [id, text] of fixtures) corpus.set(id, await makeFixture(text));
+    }
+    const timing = { timeout: withSpeech ? 55_000 : 1000 };
     await withOperationFixture(async (d) => {
       const calendarTenant = await d.makeTenant();
       const relayTenant = await d.makeTenant({ mode: 'RELAY' });
       const callerPhone = '+12025550190'; // Reserved fictional number.
-      const calendarContact = new TwilioContactInput({
-        call: calendarTenant, streamSid: 'MZcalendar', from: callerPhone, allowedCountries: null,
-      });
-      const relayContact = new TwilioContactInput({
-        call: relayTenant, streamSid: 'MZrelay', from: callerPhone, allowedCountries: null,
-      });
+      const calendarCall = `CA${'1'.repeat(32)}`;
+      const relayCall = `CA${'2'.repeat(32)}`;
+      const calendarStream = `MZ${'1'.repeat(32)}`;
+      const relayStream = `MZ${'2'.repeat(32)}`;
+      const calendarNumber = '+12025550101';
+      const relayNumber = '+12025550102';
+      const accountSid = `AC${'1'.repeat(32)}`;
+      const secret = randomBytes(32).toString('hex');
+      const origin = 'https://voice.example.test';
+      const sign = (message: string) => createHmac('sha1', secret).update(message).digest('base64');
       const createEvent = vi.fn<CalendarPort['createEvent']>(async () => ({ status: 'CREATED' }));
       const send = vi.fn<SmsPort['send']>(async () => ({ status: 'ACCEPTED' }));
       const slotToken = new HmacSlotToken(d.keys);
-      const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec, slotToken,
+      const { server, base, app, tools } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec, slotToken,
         permitProvider: async () => d.permit, calendar: { ...calendar, createEvent }, sms: { send } });
-      try {
-        const slot = slotToken.issue({ tenantId: calendarTenant.tenantId, callId: calendarTenant.callId,
-          serviceId: calendarTenant.serviceId, startAt: calendarTenant.startAt, endAt: calendarTenant.endAt,
-          configVersion: calendarTenant.configVersion }, d.now);
-        const bookingRequest = { ...REQ_COMMON, slot_id: slot };
-        const relayRequest = { ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' };
-        const book = (ctx: Ctx, request: unknown) => call(base, '/tools/bookings', ctx, request);
-        const relay = (ctx: Ctx, request: unknown) => call(base, '/tools/relay', ctx, request);
+      const slot = slotToken.issue({ tenantId: calendarTenant.tenantId, callId: calendarTenant.callId,
+        serviceId: calendarTenant.serviceId, startAt: calendarTenant.startAt, endAt: calendarTenant.endAt,
+        configVersion: calendarTenant.configVersion }, d.now);
+      const prompts: Record<ContactPrompt, number> = { CONFIRM_CALLER_ID: 1, ENTER_CONTACT: 2, INVALID_CONTACT: 3 };
+      const digest = (audio: Buffer) => createHash('sha256').update(audio).digest('hex');
+      const promptByAudio = new Map<string, ContactPrompt>();
+      let recognitionCount = 0;
+      let bookingContactReadyAt = 0;
+      const outcomes = vi.fn();
+      const media = attachLocalTwilioMediaStreams(server, {
+        config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_AUTH_TOKEN: secret, TWILIO_ACCOUNT_SID: accountSid },
+        async admit({ callSid, to }) {
+          const tenant = to === calendarNumber && callSid === calendarCall ? calendarTenant
+            : to === relayNumber && callSid === relayCall ? relayTenant : null;
+          if (!tenant) return null;
+          return { call: { tenantId: tenant.tenantId, callId: tenant.callId, binding: callSid },
+            allowedCountries: to === relayNumber ? ['US', 'PL'] : ['US'],
+            expiresAt: Date.now() + (withSpeech ? 180_000 : 10_000) };
+        },
+        async recognize(audio, signal) {
+          recognitionCount++;
+          return speech ? speech.recognize(audio, signal) : fixtures.get(audio[0]!) ?? '';
+        },
+        async synthesize(prompt, signal) {
+          const audio = speech ? await speech.synthesize(prompt, signal) : Buffer.from([prompts[prompt]]);
+          promptByAudio.set(digest(audio), prompt);
+          return audio;
+        },
+        async onContactReady(ctx, submit) {
+          if (ctx.tenantId === calendarTenant.tenantId) {
+            bookingContactReadyAt = performance.now();
+            outcomes(await submit({ ...REQ_COMMON, slot_id: slot }, (_call, body) => tools.book(ctx, body)));
+          } else {
+            outcomes(await submit({ ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' },
+              (_call, body) => tools.relay(ctx, body)));
+          }
+        },
+      });
+      app.use(media.router);
 
-        expect(calendarContact.state).toBe('CONFIRM_CALLER_ID');
-        expect(await calendarContact.submit(bookingRequest, book)).toEqual({ status: 'CONTACT_REQUIRED' });
-        expect(relayContact.enterOtherContact()).toBe('ENTER_CONTACT');
-        for (const [index, digit] of [...'000000000#'].entries()) {
-          relayContact.receive({ event: 'dtmf', streamSid: 'MZrelay', sequenceNumber: String(index + 1),
-            dtmf: { track: 'inbound_track', digit } });
-        }
-        expect(await relayContact.submit(relayRequest, relay)).toEqual({ status: 'CONTACT_REQUIRED' });
-        expect(await d.operations(calendarTenant)).toEqual([]);
-        expect(await d.operations(relayTenant)).toEqual([]);
+      async function inbound(callSid: string, to: string, signed = true) {
+        const fields = { AccountSid: accountSid, CallSid: callSid, Direction: 'inbound', From: callerPhone, To: to };
+        const url = origin + twilioInboundPath;
+        const canonical = Object.entries(fields).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1)
+          .map(([name, value]) => name + value).join('');
+        const response = await fetch(base + twilioInboundPath, { method: 'POST', body: new URLSearchParams(fields),
+          headers: signed ? { 'x-twilio-signature': sign(url + canonical) } : {} });
+        return { status: response.status, xml: await response.text() };
+      }
+
+      const clients: WebSocket[] = [];
+      function connect(signed = true) {
+        const socket = new WebSocket(base.replace('http:', 'ws:') + twilioMediaPath, { handshakeTimeout: 2000,
+          headers: signed ? { 'x-twilio-signature': sign('wss://voice.example.test' + twilioMediaPath) } : {} });
+        clients.push(socket);
+        return socket;
+      }
+      function peer(socket: WebSocket, streamSid: string, callSid: string, streamGrant: string) {
+        let sequence = 0;
+        let lastPrompt: ContactPrompt | undefined;
+        const seen: ContactPrompt[] = [];
+        const audibleAt: number[] = [];
+        socket.on('message', (raw) => {
+          const message = JSON.parse(raw.toString());
+          if (message.event === 'media') {
+            const arrivedAt = performance.now();
+            const audio = Buffer.from(message.media.payload, 'base64');
+            lastPrompt = promptByAudio.get(digest(audio));
+            if (withSpeech) audibleAt.push(arrivedAt + firstAudibleSample(audio) / 8);
+            audio.fill(0);
+          }
+          if (message.event === 'mark' && lastPrompt !== undefined) {
+            emit('mark', { mark: message.mark });
+            seen.push(lastPrompt);
+            lastPrompt = undefined;
+          }
+        });
+        const emit = (event: string, data: object) => socket.send(JSON.stringify({
+          event, streamSid, sequenceNumber: String(++sequence), ...data,
+        }));
+        socket.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
+        emit('start', { start: { accountSid, callSid, streamSid, tracks: ['inbound'],
+          customParameters: { streamGrant },
+          mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 } } });
+        return { seen, audibleAt, emit,
+          async say(byte: number) {
+            const sendAudio = (payload: Buffer) => emit('media', { media: { track: 'inbound', payload: payload.toString('base64') } });
+            const fixture = corpus.get(byte);
+            if (!fixture) {
+              sendAudio(Buffer.alloc(480, byte));
+              for (let i = 0; i < 20; i++) sendAudio(Buffer.alloc(160, 0xff));
+              return performance.now();
+            }
+            const padded = Buffer.alloc(Math.ceil(fixture.length / 160) * 160 + 21 * 160, 0xff);
+            fixture.copy(padded);
+            const speechEnd = markSyntheticSpeechEnd(fixture);
+            const startedAt = performance.now();
+            for (let offset = 0; offset < padded.length; offset += 160) {
+              const end = offset + 160;
+              const remaining = startedAt + end / 8 - performance.now();
+              if (remaining > 0) await sleep(Math.ceil(remaining));
+              sendAudio(padded.subarray(offset, end));
+            }
+            return startedAt + speechEnd / 8;
+          },
+          press(keys: string, sid = streamSid) {
+            for (const digit of keys) emit('dtmf', { streamSid: sid, dtmf: { track: 'inbound_track', digit } });
+          },
+        };
+      }
+      try {
+        expect((await inbound(calendarCall, calendarNumber, false)).status).toBe(403);
+        expect((await inbound(calendarCall, relayNumber)).xml).not.toContain('<Stream');
+        const calendarXml = (await inbound(calendarCall, calendarNumber)).xml;
+        const relayXml = (await inbound(relayCall, relayNumber)).xml;
+        expect(calendarXml).toContain(`<Connect><Stream url="wss://voice.example.test${twilioMediaPath}">`);
+        expect(calendarXml).not.toContain(callerPhone);
+        expect((await inbound(calendarCall, calendarNumber)).xml).toBe(calendarXml);
+        const token = (xml: string) => /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)![1]!;
+
+        const unsigned = connect(false);
+        await expect(once(unsigned, 'open')).rejects.toThrow('403');
+        const swapped = connect();
+        await once(swapped, 'open');
+        const swappedClosed = once(swapped, 'close');
+        peer(swapped, relayStream, relayCall, token(calendarXml));
+        expect((await swappedClosed)[0]).toBe(1008);
+
+        const calendarSocket = connect();
+        const relaySocket = connect();
+        await Promise.all([once(calendarSocket, 'open'), once(relaySocket, 'open')]);
+        const booking = peer(calendarSocket, calendarStream, calendarCall, token(calendarXml));
+        const relay = peer(relaySocket, relayStream, relayCall, token(relayXml));
+        await vi.waitFor(() => {
+          expect(booking.seen).toEqual(['CONFIRM_CALLER_ID']);
+          expect(relay.seen).toEqual(['CONFIRM_CALLER_ID']);
+        }, timing);
+        expect((await inbound(calendarCall, calendarNumber)).xml).not.toContain('<Stream');
+        const replay = connect();
+        await once(replay, 'open');
+        const replayClosed = once(replay, 'close');
+        peer(replay, `MZ${'3'.repeat(32)}`, calendarCall, token(calendarXml));
+        expect((await replayClosed)[0]).toBe(1008);
+
+        const ambiguousEnd = await booking.say(0x02);
+        await vi.waitFor(() => expect(booking.seen).toEqual(['CONFIRM_CALLER_ID', 'CONFIRM_CALLER_ID']), timing);
+        const declineEnd = await relay.say(0x01);
+        await vi.waitFor(() => expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT']), timing);
+        relay.press('500111333#', calendarStream);
+        relay.press('000000000#');
+        await vi.waitFor(() => expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT', 'INVALID_CONTACT']), timing);
         expect(createEvent).not.toHaveBeenCalled();
         expect(send).not.toHaveBeenCalled();
+        expect(await d.operations(calendarTenant)).toEqual([]);
+        expect(await d.operations(relayTenant)).toEqual([]);
 
-        expect(calendarContact.confirmCallerId()).toBe('CONTACT_READY');
-        for (const [index, digit] of [...'500111333#'].entries()) {
-          relayContact.receive({ event: 'dtmf', streamSid: 'MZrelay', sequenceNumber: String(index + 11),
-            dtmf: { track: 'inbound_track', digit } });
-        }
-        const booked = await calendarContact.submit(bookingRequest, book);
-        const relayed = await relayContact.submit(relayRequest, relay);
-        expect(booked).toMatchObject({ result: { status: 200, body: { status: 'BOOKED' } } });
-        expect(relayed).toMatchObject({ result: { status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER' } } });
+        const confirmEnd = await booking.say(0x00);
+        relay.press('500111333#');
+        await vi.waitFor(() => expect(outcomes).toHaveBeenCalledTimes(2), timing);
+        expect(outcomes).toHaveBeenCalledWith(expect.objectContaining({ result: { status: 200,
+          body: expect.objectContaining({ status: 'BOOKED' }) } }));
+        expect(outcomes).toHaveBeenCalledWith(expect.objectContaining({ result: { status: 200,
+          body: expect.objectContaining({ status: 'RELAY_ACCEPTED_BY_PROVIDER' }) } }));
+        expect(recognitionCount).toBe(3);
         expect(createEvent).toHaveBeenCalledTimes(1);
         expect(createEvent.mock.calls[0]?.[0].content.contactPhone).toBe(callerPhone);
         expect(send).toHaveBeenCalledTimes(1);
         expect(send.mock.calls[0]?.[0].body).toContain('Kontakt: +48500111333');
         expect(send.mock.calls[0]?.[0].body).not.toContain(callerPhone);
-        expect(JSON.stringify([booked, relayed])).not.toMatch(/2025550190|500111333/);
+        expect(JSON.stringify(outcomes.mock.calls)).not.toMatch(/2025550190|500111333/);
+        const stopped = once(calendarSocket, 'close');
+        booking.emit('stop', { stop: { accountSid, callSid: calendarCall } });
+        expect((await stopped)[0]).toBe(1000);
+        if (withSpeech) {
+          console.log(JSON.stringify({
+            ambiguousEstimatedAudibleMs: Math.round(booking.audibleAt[1]! - ambiguousEnd),
+            declineEstimatedAudibleMs: Math.round(relay.audibleAt[1]! - declineEnd),
+            confirmContactReadyMs: Math.round(bookingContactReadyAt - confirmEnd),
+          }));
+        }
       } finally {
-        calendarContact.close();
-        relayContact.close();
+        media.close();
+        for (const socket of clients) socket.terminate();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     });
-  });
+  }
 
   it('bookings: signed slot + complete request => BOOKED; invalid slot signature => 403; identity fields rejected', async () => {
     await withOperationFixture(async (d) => {

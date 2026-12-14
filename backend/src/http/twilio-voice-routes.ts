@@ -47,7 +47,10 @@ function failure(response: Response, error: unknown) {
   } else unavailable(response);
 }
 
-async function signedForm(req: Request, res: Response, config: Readonly<TwilioVoiceConfig>, path: string) {
+export type TwilioSignatureConfig = Pick<TwilioVoiceConfig,
+  'TWILIO_PUBLIC_ORIGIN' | 'TWILIO_AUTH_TOKEN' | 'TWILIO_ACCOUNT_SID'>;
+
+export async function signedTwilioForm(req: Request, res: Response, config: TwilioSignatureConfig, path: string) {
   if (req.originalUrl !== path) { res.status(404).end(); return null; }
   const signatures = req.headersDistinct['x-twilio-signature'];
   const signature = signatures?.length === 1 ? signatures[0] : undefined;
@@ -93,7 +96,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
     const timer = setTimeout(() => { if (available(res)) unavailable(res); }, 6_000);
     timer.unref();
     try {
-      const fields = await signedForm(req, res, config, twilioInboundPath);
+      const fields = await signedTwilioForm(req, res, config, twilioInboundPath);
       if (!fields || !available(res)) return;
       const sid = fields.get('CallSid') ?? '';
       const from = fields.get('From') ?? '';
@@ -132,7 +135,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
 
   router.post(twilioProgressPath, async (req, res) => {
     try {
-      const fields = await signedForm(req, res, config, twilioProgressPath);
+      const fields = await signedTwilioForm(req, res, config, twilioProgressPath);
       if (!fields || !available(res)) return;
       if (!isReady()) { unavailable(res); return; }
       const parent = fields.get('ParentCallSid') ?? '';

@@ -375,7 +375,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
     });
   });
 
-  it('signed Media Streams bind two tenants and select Calendar and Relay contacts over WebSocket',
+  it('signed Media Streams handle contact selection and barge-in for two tenants over WebSocket',
     () => checkMediaStreams(false));
   it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1')(
     'signed Media Streams run Polish contact audio with Whisper small and Piper', { timeout: 240_000 },
@@ -422,6 +422,10 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
       const promptByAudio = new Map<string, ContactPrompt>();
       let recognitionCount = 0;
       let bookingContactReadyAt = 0;
+      let delayNextPrompt = false;
+      let delayedPromptSignal: AbortSignal | undefined;
+      let releaseSynthesis!: () => void;
+      const lateSynthesis = new Promise<void>((resolve) => { releaseSynthesis = resolve; });
       const outcomes = vi.fn();
       const media = attachLocalTwilioMediaStreams(server, {
         config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_AUTH_TOKEN: secret, TWILIO_ACCOUNT_SID: accountSid },
@@ -438,6 +442,12 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           return speech ? speech.recognize(audio, signal) : fixtures.get(audio[0]!) ?? '';
         },
         async synthesize(prompt, signal) {
+          if (delayNextPrompt) {
+            delayNextPrompt = false;
+            delayedPromptSignal = signal;
+            // Deliberately ignore cancellation, simulating a late engine result.
+            await lateSynthesis;
+          }
           const audio = speech ? await speech.synthesize(prompt, signal) : Buffer.from([prompts[prompt]]);
           promptByAudio.set(digest(audio), prompt);
           return audio;
@@ -474,8 +484,11 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
       function peer(socket: WebSocket, streamSid: string, callSid: string, streamGrant: string) {
         let sequence = 0;
         let lastPrompt: ContactPrompt | undefined;
+        let holdNextMark = false;
         const seen: ContactPrompt[] = [];
         const audibleAt: number[] = [];
+        const heldMarks: string[] = [];
+        const clears: string[] = [];
         socket.on('message', (raw) => {
           const message = JSON.parse(raw.toString());
           if (message.event === 'media') {
@@ -486,10 +499,13 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             audio.fill(0);
           }
           if (message.event === 'mark' && lastPrompt !== undefined) {
-            emit('mark', { mark: message.mark });
+            if (holdNextMark) heldMarks.push(message.mark.name);
+            else emit('mark', { mark: message.mark });
+            holdNextMark = false;
             seen.push(lastPrompt);
             lastPrompt = undefined;
           }
+          if (message.event === 'clear') clears.push(message.streamSid);
         });
         const emit = (event: string, data: object) => socket.send(JSON.stringify({
           event, streamSid, sequenceNumber: String(++sequence), ...data,
@@ -498,12 +514,15 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         emit('start', { start: { accountSid, callSid, streamSid, tracks: ['inbound'],
           customParameters: { streamGrant },
           mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 } } });
-        return { seen, audibleAt, emit,
-          async say(byte: number) {
-            const sendAudio = (payload: Buffer) => emit('media', { media: { track: 'inbound', payload: payload.toString('base64') } });
+        const sendAudio = (payload: Buffer) => emit('media', { media: { track: 'inbound', payload: payload.toString('base64') } });
+        return { seen, audibleAt, heldMarks, clears, emit, sendAudio,
+          holdPlayback() { holdNextMark = true; },
+          async say(byte: number, rest = byte) {
             const fixture = corpus.get(byte);
             if (!fixture) {
-              sendAudio(Buffer.alloc(480, byte));
+              sendAudio(Buffer.alloc(160, byte));
+              sendAudio(Buffer.alloc(160, rest));
+              sendAudio(Buffer.alloc(160, rest));
               for (let i = 0; i < 20; i++) sendAudio(Buffer.alloc(160, 0xff));
               return performance.now();
             }
@@ -558,10 +577,22 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         peer(replay, `MZ${'3'.repeat(32)}`, calendarCall, token(calendarXml));
         expect((await replayClosed)[0]).toBe(1008);
 
+        booking.holdPlayback();
         const ambiguousEnd = await booking.say(0x02);
         await vi.waitFor(() => expect(booking.seen).toEqual(['CONFIRM_CALLER_ID', 'CONFIRM_CALLER_ID']), timing);
+        expect(booking.heldMarks).toHaveLength(1);
+        if (!withSpeech) {
+          delayNextPrompt = true;
+          await relay.say(0x02);
+          await vi.waitFor(() => expect(delayedPromptSignal).toBeDefined(), timing);
+        }
         const declineEnd = await relay.say(0x01);
         await vi.waitFor(() => expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT']), timing);
+        if (!withSpeech) {
+          expect(delayedPromptSignal?.aborted).toBe(true);
+          expect(relay.clears).toEqual([]); // Interrupted before any clip was queued.
+          releaseSynthesis();
+        }
         relay.press('500111333#', calendarStream);
         relay.press('000000000#');
         await vi.waitFor(() => expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT', 'INVALID_CONTACT']), timing);
@@ -570,14 +601,28 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect(await d.operations(calendarTenant)).toEqual([]);
         expect(await d.operations(relayTenant)).toEqual([]);
 
-        const confirmEnd = await booking.say(0x00);
+        if (!withSpeech) {
+          // A single loud frame followed by silence must not clear playback or
+          // contaminate the first frame of the real interruption.
+          booking.sendAudio(Buffer.alloc(160, 0x01));
+          booking.sendAudio(Buffer.alloc(160, 0xff));
+          const pong = once(calendarSocket, 'pong');
+          calendarSocket.ping();
+          await pong;
+          expect(booking.clears).toEqual([]);
+        }
+        const confirmEnd = await booking.say(0x00, 0x02);
+        await vi.waitFor(() => expect(booking.clears).toEqual([calendarStream]), timing);
+        booking.emit('mark', { mark: { name: booking.heldMarks[0] } });
         relay.press('500111333#');
         await vi.waitFor(() => expect(outcomes).toHaveBeenCalledTimes(2), timing);
         expect(outcomes).toHaveBeenCalledWith(expect.objectContaining({ result: { status: 200,
           body: expect.objectContaining({ status: 'BOOKED' }) } }));
         expect(outcomes).toHaveBeenCalledWith(expect.objectContaining({ result: { status: 200,
           body: expect.objectContaining({ status: 'RELAY_ACCEPTED_BY_PROVIDER' }) } }));
-        expect(recognitionCount).toBe(3);
+        expect(recognitionCount).toBe(withSpeech ? 3 : 4);
+        expect(booking.seen).toEqual(['CONFIRM_CALLER_ID', 'CONFIRM_CALLER_ID']);
+        expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT', 'INVALID_CONTACT']);
         expect(createEvent).toHaveBeenCalledTimes(1);
         expect(createEvent.mock.calls[0]?.[0].content.contactPhone).toBe(callerPhone);
         expect(send).toHaveBeenCalledTimes(1);
@@ -595,6 +640,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           }));
         }
       } finally {
+        releaseSynthesis();
         media.close();
         for (const socket of clients) socket.terminate();
         await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -8,13 +8,21 @@ export interface ContactDialogueDependencies {
   /** Receives only a local, complete μ-law utterance in the confirmation step. */
   readonly recognize: (audio: Buffer, signal: AbortSignal) => Promise<string>;
   readonly synthesize: (prompt: ContactPrompt, signal: AbortSignal) => Promise<Buffer>;
-  /** Server-side integration supplies all other already-confirmed request fields. */
-  readonly onContactReady: (call: CallContext, submit: TwilioContactInput['submit']) => Promise<void>;
+  /**
+   * Supplies already-confirmed fields, and optionally transfers a final μ-law
+   * clip to the dialogue. Use the signal for local audio, not dispatched operations.
+   */
+  readonly onContactReady: (
+    call: CallContext,
+    submit: TwilioContactInput['submit'],
+    audioSignal: AbortSignal,
+  ) => Promise<void | { goodbye: Buffer }>;
 }
 
 const yes = new Set(['tak', 'tak proszę', 'tak prosze']);
 const no = new Set(['nie', 'nie podam inny numer']);
 const audioLimit = 3 * 8000;
+const interruptionSamples = 480; // 60 ms of consecutive voiced audio at 8 kHz.
 
 export function startContactDialogue(input: {
   call: CallContext;
@@ -23,6 +31,8 @@ export function startContactDialogue(input: {
   allowedCountries: readonly string[] | null;
   deps: ContactDialogueDependencies;
   play: (audio: Buffer, mark: string) => void;
+  clear: () => void;
+  end: () => void;
   fail: () => void;
 }) {
   const { call, deps } = input;
@@ -31,10 +41,11 @@ export function startContactDialogue(input: {
   const audio = Buffer.alloc(audioLimit);
   let audioLength = 0;
   let quietSamples = 0;
-  let prompting = false;
+  let voicedDuringPrompt = 0;
   let recognizing: Buffer | null = null;
   let promptId = 0;
-  let pendingMark: string | null = null;
+  let pendingPrompt: { mark: string; abort: AbortController; playing: boolean } | null = null;
+  let goodbyeMark: string | null = null;
 
   function fail() {
     if (!abort.signal.aborted) input.fail();
@@ -44,21 +55,43 @@ export function startContactDialogue(input: {
     audio.fill(0);
     audioLength = 0;
     quietSamples = 0;
+    voicedDuringPrompt = 0;
+  }
+
+  function stopPrompt() {
+    const previous = pendingPrompt;
+    pendingPrompt = null;
+    voicedDuringPrompt = 0;
+    previous?.abort.abort();
+    if (previous?.playing && !abort.signal.aborted) input.clear();
   }
 
   async function prompt(kind: ContactPrompt) {
-    const mark = String(++promptId);
-    pendingMark = mark;
-    prompting = true;
-    const clip = await deps.synthesize(kind, abort.signal);
+    stopPrompt();
+    if (abort.signal.aborted) return;
+    const next = { mark: String(++promptId), abort: new AbortController(), playing: false };
+    pendingPrompt = next;
     try {
-      if (!abort.signal.aborted && pendingMark === mark) input.play(clip, mark);
-    } finally { clip.fill(0); }
+      const clip = await deps.synthesize(kind, next.abort.signal);
+      try {
+        if (pendingPrompt !== next) return;
+        next.playing = true;
+        input.play(clip, next.mark);
+      } finally { clip.fill(0); }
+    } catch (error) {
+      if (!next.abort.signal.aborted) throw error;
+    }
   }
 
   async function ready() {
-    pendingMark = null;
-    await deps.onContactReady(call, contact.submit.bind(contact));
+    stopPrompt();
+    const ending = await deps.onContactReady(call, contact.submit.bind(contact), abort.signal);
+    if (!ending) return;
+    try {
+      if (abort.signal.aborted) return;
+      goodbyeMark = String(++promptId);
+      input.play(ending.goodbye, goodbyeMark);
+    } finally { ending.goodbye.fill(0); }
   }
 
   async function recognize(utterance: Buffer) {
@@ -69,12 +102,12 @@ export function startContactDialogue(input: {
       const normalized = text.normalize('NFC').toLocaleLowerCase('pl').replace(/[.,!]+/g, ' ').trim().replace(/\s+/g, ' ');
       if (yes.has(normalized)) {
         contact.confirmCallerId();
-        await ready();
+        void ready().catch(fail);
       } else if (no.has(normalized)) {
         contact.enterOtherContact();
-        await prompt('ENTER_CONTACT');
+        void prompt('ENTER_CONTACT').catch(fail);
       } else {
-        await prompt('CONFIRM_CALLER_ID');
+        void prompt('CONFIRM_CALLER_ID').catch(fail);
       }
     } finally {
       utterance.fill(0);
@@ -85,14 +118,28 @@ export function startContactDialogue(input: {
   void prompt(contact.state === 'CONFIRM_CALLER_ID' ? 'CONFIRM_CALLER_ID' : 'ENTER_CONTACT').catch(fail);
   return {
     mark(name: string) {
-      if (name === pendingMark) {
-        pendingMark = null;
-        prompting = false;
+      if (name === goodbyeMark) {
+        goodbyeMark = null;
+        input.end();
+        return;
+      }
+      if (pendingPrompt?.playing && name === pendingPrompt.mark) {
+        pendingPrompt = null;
+        voicedDuringPrompt = 0;
       }
     },
     media(frame: Buffer) {
-      if (contact.state !== 'CONFIRM_CALLER_ID' || prompting || recognizing !== null) return;
+      if (abort.signal.aborted || contact.state !== 'CONFIRM_CALLER_ID' || recognizing !== null) return;
       const voiced = phoneAudioRms(frame) >= 250;
+      if (pendingPrompt !== null) {
+        if (!voiced) {
+          if (audioLength > 0) resetAudio();
+          return;
+        }
+        voicedDuringPrompt += frame.length;
+        if (voicedDuringPrompt >= interruptionSamples) stopPrompt();
+        if (abort.signal.aborted) return;
+      }
       if (audioLength === 0 && !voiced) return;
       if (audioLength + frame.length > audio.length) {
         resetAudio();
@@ -114,6 +161,8 @@ export function startContactDialogue(input: {
     },
     close() {
       abort.abort();
+      stopPrompt();
+      goodbyeMark = null;
       resetAudio();
       recognizing?.fill(0);
       contact.close();

@@ -184,6 +184,12 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
             socket.send(JSON.stringify({ event: 'media', streamSid, media: { payload: audio.toString('base64') } }));
             socket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name } }));
           },
+          clear() {
+            if (finished || socket.readyState !== WebSocket.OPEN) return;
+            socket.send(JSON.stringify({ event: 'clear', streamSid }));
+          },
+          // Closing <Connect><Stream> resumes the TwiML at <Hangup/>.
+          end: () => finish(1000),
           fail: () => finish(1011),
         });
         return;

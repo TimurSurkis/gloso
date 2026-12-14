@@ -93,6 +93,46 @@
 			html {
 				scroll-padding-top: calc(var(--header-h, 4.5rem) + 0.75rem);
 			}
+			#mobileMenu {
+				max-height: calc(
+					100dvh - var(--header-h, 4.5rem) -
+						env(safe-area-inset-bottom)
+				);
+				overflow-y: auto;
+				overscroll-behavior: contain;
+			}
+			#trialScroll {
+				scroll-padding-block: 0.375rem;
+			}
+			#copyStatus {
+				position: fixed;
+				z-index: 60;
+				inset-inline: 1rem;
+				bottom: max(1rem, calc(env(safe-area-inset-bottom) + 0.5rem));
+				width: max-content;
+				max-width: calc(100% - 2rem);
+				margin-inline: auto;
+				pointer-events: none;
+			}
+			#copyStatus:not(:empty) {
+				padding: 0.625rem 0.875rem;
+				border-radius: 0.5rem;
+				background: #f5f1ea;
+				color: #22262b;
+				box-shadow: 0 2px 12px rgb(0 0 0 / 25%);
+				text-align: center;
+				overflow-wrap: anywhere;
+				animation: stageIn 0.2s ease-out;
+			}
+			@media (min-width: 768px) {
+				#copyStatus {
+					position: absolute;
+					inset-inline: 0 auto;
+					bottom: calc(100% + 0.5rem);
+					max-width: 100%;
+					margin-inline: 0;
+				}
+			}
 			#audioSoonToast {
 				position: fixed;
 				left: 50%;
@@ -479,30 +519,6 @@
 									</p>
 									<button
 										type="button"
-										id="demoStart"
-										class="inline-flex flex-wrap items-center justify-center gap-3 max-w-full bg-darkBg hover:bg-darkBg/90 text-bgWhite pl-4 pr-5 py-2 min-h-[44px] rounded-full font-semibold text-sm sm:text-base transition-colors"
-									>
-										<span
-											class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-terracottaDeep flex items-center justify-center"
-											aria-hidden="true"
-											><svg
-												class="w-4 h-4 ml-0.5"
-												viewBox="0 0 20 20"
-												fill="white"
-											>
-												<path
-													d="M6 4l10 6-10 6V4z"
-												/></svg
-										></span>
-										Odtwórz połączenie
-										<span
-											class="text-bgWhite/70 font-normal tabular-nums"
-											id="demoDur"
-											>1:09</span
-										>
-									</button>
-									<button
-										type="button"
 										id="demoSeeSms"
 										class="mt-4 inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg border border-terracottaDeep text-sm font-semibold text-terracottaDeep hover:bg-terracottaDeep hover:text-white transition-colors"
 									>
@@ -702,6 +718,8 @@
 									class="flex-1 flex flex-col"
 								>
 									<p
+										id="demoSmsTitle"
+										tabindex="-1"
 										class="font-mono text-[11px] tracking-widest uppercase text-terracottaDeep mb-3"
 									>
 										Chwilę później na Twoim telefonie
@@ -780,10 +798,10 @@
 									>
 										<button
 											type="button"
-											id="demoReplay"
+											id="demoBack"
 											class="text-sm font-semibold text-darkBg/80 underline underline-offset-2 hover:text-darkBg"
 										>
-											Odtwórz ponownie
+											Wróć do przykładu
 										</button>
 									</div>
 								</div>
@@ -904,7 +922,9 @@
 				class="on-dark bg-darkBg text-bgWhite py-16 md:py-24 px-4 sm:px-6 overflow-hidden"
 			>
 				<div class="max-w-5xl mx-auto">
-					<div class="text-left mb-10 md:mb-16">
+					<div
+						class="flex flex-col items-start md:items-center text-left md:text-center mb-10 md:mb-16"
+					>
 						<h2
 							class="text-2xl sm:text-3xl md:text-4xl font-serif font-bold leading-tight mb-2 md:mb-3"
 						>
@@ -918,7 +938,7 @@
 						</p>
 					</div>
 					<div
-						class="grid md:grid-cols-3 gap-0 relative"
+						class="grid md:grid-cols-3 gap-5 md:gap-0 relative"
 						id="howItWorks"
 					>
 						<div
@@ -1111,7 +1131,7 @@
 								class="text-base sm:text-xl font-serif text-darkBg leading-snug"
 							>
 								Mechanik ma ręce w oleju i
-								<span class="font-bold text-terracottaDeep"
+								<span class="font-bold"
 									>nie może podnieść słuchawki</span
 								>
 								— klient dzwoni do serwisu obok.
@@ -1207,7 +1227,7 @@
 							<audio
 								class="sample-audio hidden"
 								preload="none"
-								src="audio/Autoserwis.wav"
+								data-src="audio/Autoserwis.wav"
 								aria-label="Nagranie rozmowy z botem autoserwisu"
 							></audio>
 						</div>
@@ -1568,9 +1588,10 @@
 					<p class="text-bgWhite font-semibold mb-2">Kontakt</p>
 					<p>Kielce, Świętokrzyskie</p>
 					<div
-						class="flex flex-wrap items-center justify-center md:justify-start gap-x-2 gap-y-1"
+						class="relative flex flex-wrap items-center justify-center md:justify-start gap-x-2 gap-y-1"
 					>
 						<a
+							id="footerPhone"
 							href="tel:+48888571698"
 							class="hover:text-bgWhite transition-colors tabular-nums py-2"
 							>+48 888 571 698</a
@@ -1578,17 +1599,13 @@
 						<button
 							type="button"
 							id="copyPhone"
-							data-copy="+48 888 571 698"
+							aria-label="Kopiuj numer telefonu"
 							class="inline-flex items-center justify-center min-h-[44px] min-w-[44px] text-xs font-semibold px-3 rounded-lg border border-bgWhite/25 hover:border-bgWhite/60 hover:text-bgWhite transition-colors"
 						>
 							Kopiuj
 						</button>
+						<p id="copyStatus" class="text-sm" role="status"></p>
 					</div>
-					<p
-						id="copyStatus"
-						class="text-xs text-bgWhite min-h-[1.25rem]"
-						aria-live="polite"
-					></p>
 					<p>
 						<a
 							href="mailto:kontakt@gloso.pl"
@@ -1634,7 +1651,8 @@
 		<!-- Trial modal -->
 		<div
 			id="trialModal"
-			class="fixed inset-0 z-[100] hidden items-end sm:items-center justify-center p-0 sm:p-6"
+			hidden
+			class="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-6"
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="trialTitle"
@@ -1691,7 +1709,7 @@
 						</p>
 						<a
 							id="trialPhone"
-							href="tel:+48500600700"
+							href="tel:+48412438732"
 							class="flex items-center justify-center gap-3 w-full bg-terracottaDeep hover:bg-terracottaDark text-white px-6 py-4 rounded-xl font-semibold text-lg transition-colors shadow-md tabular-nums"
 						>
 							<svg
@@ -1704,7 +1722,7 @@
 									d="M16.5562 12.9062L16.1007 13.359C16.1007 13.359 15.0181 14.4355 12.0631 11.4972C9.10812 8.55901 10.1907 7.48257 10.1907 7.48257L10.4775 7.19738C11.1841 6.49484 11.2507 5.36691 10.6342 4.54348L9.37326 2.85908C8.61028 1.83992 7.13596 1.70529 6.26145 2.57483L4.69185 4.13552C4.25823 4.56668 3.96765 5.12559 4.00289 5.74561C4.09304 7.33182 4.81071 10.7447 8.81536 14.7266C13.0621 18.9492 17.0468 19.117 18.6763 18.9651C19.1917 18.9171 19.6399 18.6546 20.0011 18.2954L21.4217 16.883C22.3806 15.9295 22.1102 14.2949 20.8833 13.628L18.9728 12.5894C18.1672 12.1515 17.1858 12.2801 16.5562 12.9062Z"
 								/>
 							</svg>
-							+48 500 600 700
+							+48 41 243 8732
 						</a>
 					</div>
 
@@ -1754,7 +1772,7 @@
 							<p class="text-sm text-darkBg/70 mb-5">
 								Zostaw dane, a oddzwonimy do Ciebie.
 							</p>
-							<div class="mb-4">
+							<div class="mb-4" data-trial-field>
 								<label
 									for="trialBusiness"
 									class="block text-sm font-medium text-darkBg mb-1.5"
@@ -1790,7 +1808,7 @@
 									<span></span>
 								</p>
 							</div>
-							<div class="mb-5">
+							<div class="mb-5" data-trial-field>
 								<label
 									for="trialPhoneInput"
 									class="block text-sm font-medium text-darkBg mb-1.5"
@@ -1814,7 +1832,7 @@
 										required
 										maxlength="20"
 										placeholder="500 600 700"
-										aria-describedby="trialPhoneHint trialPhoneError"
+										aria-describedby="trialPhoneError"
 										class="w-full min-w-0 px-4 py-3 rounded-r-lg bg-transparent text-darkBg placeholder:text-darkBg/50 focus:outline-none tabular-nums"
 									/>
 								</div>
@@ -1840,6 +1858,7 @@
 
 							<div
 								id="trialError"
+								tabindex="-1"
 								class="hidden mb-4 rounded-lg border border-red-700/30 bg-red-50 p-3 text-sm text-red-800"
 								role="alert"
 							>
@@ -1984,7 +2003,7 @@
 				)
 			}
 			const audioControlSelector =
-				'#demoStart, #demoReplay, #demoToggle, #demoWave, #demoSkip, .audio-play-button, .audio-waveform, .audio-retry'
+				'#demoStart, #demoToggle, #demoWave, .audio-play-button, .audio-waveform, .audio-retry'
 			document.addEventListener(
 				'click',
 				(event) => {
@@ -2102,7 +2121,8 @@
 				const waveform = player.querySelector('.audio-waveform')
 				const time = player.querySelector('.audio-time')
 				const errorEl = box.querySelector('.audio-error')
-				renderBars(waveform, audio.getAttribute('src'))
+				const pendingAudioText = time.textContent.trim()
+				renderBars(waveform, audio.dataset.src)
 
 				const setIcon = (state) => {
 					button
@@ -2127,7 +2147,9 @@
 				const update = () => {
 					const d = audio.duration
 					const p = d ? audio.currentTime / d : 0
-					time.textContent = `${formatAudioTime(audio.currentTime)} / ${formatAudioTime(d)}`
+					time.textContent = Number.isFinite(d)
+						? `${formatAudioTime(audio.currentTime)} / ${formatAudioTime(d)}`
+						: pendingAudioText
 					const played = Math.floor(
 						p * waveform.querySelectorAll('.wave-bar').length,
 					)
@@ -2151,6 +2173,8 @@
 				}
 				const play = () => {
 					players.forEach((o) => o !== audio && o.pause())
+					if (!audio.hasAttribute('src'))
+						audio.src = audio.dataset.src
 					showError(false)
 					if (audio.readyState < 3) setIcon('load')
 					audio.play().catch(() => {
@@ -2357,21 +2381,31 @@
 					Math.max(0, Math.min(1, ratio)) * demoAudio.duration
 				demoUpdate()
 			}
+			// The start button is optional while the recording is unpublished.
 			document
 				.getElementById('demoStart')
-				.addEventListener('click', startDemo)
+				?.addEventListener('click', startDemo)
+			const demoSeeSms = document.getElementById('demoSeeSms')
+			const demoSmsTitle = document.getElementById('demoSmsTitle')
+			const showSms = () => {
+				showStage('done')
+				demoSmsTitle.focus({ preventScroll: true })
+			}
+			demoSeeSms.addEventListener('click', () => {
+				showSms()
+				demoSmsTitle.scrollIntoView({ block: 'nearest' })
+			})
 			document
-				.getElementById('demoReplay')
-				.addEventListener('click', startDemo)
-			document
-				.getElementById('demoSeeSms')
-				.addEventListener('click', () => showStage('done'))
+				.getElementById('demoBack')
+				.addEventListener('click', () => {
+					showStage('idle')
+					demoSeeSms.focus()
+				})
 			document.querySelectorAll('[data-demo-sms]').forEach((link) => {
 				link.addEventListener('click', (event) => {
 					event.preventDefault()
-					showStage('done')
+					showSms()
 					document.getElementById('heroPlayer').scrollIntoView({
-						behavior: reduceMotion ? 'auto' : 'smooth',
 						block: 'start',
 					})
 				})
@@ -2405,8 +2439,9 @@
 				}
 			})
 			demoAudio.addEventListener('loadedmetadata', () => {
-				document.getElementById('demoDur').textContent =
-					formatAudioTime(demoAudio.duration)
+				const duration = document.getElementById('demoDur')
+				if (duration)
+					duration.textContent = formatAudioTime(demoAudio.duration)
 				demoUpdate()
 			})
 			demoAudio.addEventListener('timeupdate', demoUpdate)
@@ -2439,7 +2474,7 @@
 					label: 'Nagranie rozmowy z botem autoserwisu',
 				},
 				mistrzowie: {
-					text: 'Elektryk ma zajęte ręce i <span class="font-bold text-terracottaDeep">nie może odebrać telefonu</span> — klient szuka innego fachowca.',
+					text: 'Elektryk ma zajęte ręce i <span class="font-bold">nie może odebrać telefonu</span> — klient szuka innego fachowca.',
 					icon: '<path d="M13 2 3 14h7l-1 8 12-12h-7l1-8z"/>',
 					viewBox: '0 0 24 24',
 					src: 'audio/Elektryk.wav',
@@ -2465,14 +2500,17 @@
 							nicheIcon.setAttribute('viewBox', d.viewBox)
 							nicheAudioTitle.textContent = d.title
 							nicheAudio.setAttribute('aria-label', d.label)
-							nicheAudio.src = d.src
+							nicheAudio.dataset.src = d.src
+							if (nicheAudio.hasAttribute('src')) {
+								nicheAudio.removeAttribute('src')
+								nicheAudio.load()
+							}
 							renderBars(
 								document.querySelector(
 									'#nicheAudioWrap .audio-waveform',
 								),
 								d.src,
 							)
-							nicheAudio.load()
 							nicheContent.classList.remove(
 								'opacity-0',
 								'translate-y-2',
@@ -2528,7 +2566,7 @@
 						setTimeout(layoutVerticalLine, 520)
 						io.disconnect()
 					},
-					{ threshold: 0.3 },
+					{ threshold: 0 },
 				)
 				io.observe(howSection)
 			} else {
@@ -2555,8 +2593,13 @@
 				document.getElementById('trialEmailFallback')
 			const phoneGroup = document.getElementById('phoneGroup')
 			const trialScroll = document.getElementById('trialScroll')
-			let trialLastFocus = null
+			const trialBackground = document.querySelectorAll(
+				'body > a, body > header, body > main, body > footer',
+			)
+			let trialOpener
 			let trialScrollTop = 0
+			let trialCloseTimer
+			let pendingTrial
 
 			const setFieldError = (input, msg) => {
 				const el = document.getElementById(
@@ -2567,6 +2610,8 @@
 				el.querySelector('span').textContent = msg || ''
 				el.classList.toggle('hidden', !msg)
 				input.setAttribute('aria-invalid', String(!!msg))
+				if (input === trialPhoneInput)
+					phoneGroup.dataset.invalid = String(!!msg)
 			}
 			const resetForm = () => {
 				trialForm.classList.remove('hidden')
@@ -2575,41 +2620,57 @@
 				setFieldError(trialBusiness, '')
 				setFieldError(trialPhoneInput, '')
 			}
-			const openTrial = () => {
-				trialLastFocus = document.activeElement
+			const openTrial = (opener) => {
+				if (trialOpener) return
+				clearTimeout(trialCloseTimer)
+				trialOpener = opener
 				trialScrollTop = window.scrollY
+				setMenu(false)
 				audioSoonToast.classList.remove('is-visible')
 				resetForm()
-				trialScroll.scrollTop = 0
-				trialModal.classList.remove('hidden')
-				trialModal.classList.add('flex')
+				trialModal.hidden = false
+				trialModal.inert = false
+				trialBackground.forEach((element) => {
+					element.inert = true
+				})
 				document.body.style.overflow = 'hidden'
+				trialScroll.scrollTop = 0
+				trialPanel.focus({ preventScroll: true })
 				requestAnimationFrame(() => {
+					if (!trialOpener) return
 					trialBackdrop.classList.remove('opacity-0')
 					trialPanel.classList.remove('opacity-0', 'translate-y-3')
 				})
-				// Focus the panel, not a field: no keyboard on open, screen
-				// readers still announce the dialog title.
-				setTimeout(() => trialPanel.focus({ preventScroll: true }), 50)
 			}
 			const closeTrial = () => {
+				if (!trialOpener) return
+				const opener = trialOpener
+				trialOpener = undefined
+				pendingTrial?.abort()
+				pendingTrial = undefined
+				setSubmitting(false)
+				trialModal.inert = true
 				trialBackdrop.classList.add('opacity-0')
 				trialPanel.classList.add('opacity-0', 'translate-y-3')
+				trialBackground.forEach((element) => {
+					element.inert = false
+				})
 				document.body.style.overflow = ''
-				setTimeout(() => {
-					trialModal.classList.add('hidden')
-					trialModal.classList.remove('flex')
-				}, 200)
-				if (trialLastFocus)
-					trialLastFocus.focus({ preventScroll: true })
-				requestAnimationFrame(() => window.scrollTo(0, trialScrollTop))
+				trialCloseTimer = setTimeout(
+					() => {
+						trialModal.hidden = true
+					},
+					reduceMotion ? 0 : 200,
+				)
+				opener.focus({ preventScroll: true })
+				window.scrollTo({ top: trialScrollTop, behavior: 'instant' })
 			}
-			document.querySelectorAll('[data-open-trial]').forEach((el) =>
-				el.addEventListener('click', (e) => {
-					e.preventDefault()
-					openTrial()
-				}),
-			)
+			document.querySelectorAll('[data-open-trial]').forEach((opener) => {
+				opener.addEventListener('click', (event) => {
+					event.preventDefault()
+					openTrial(opener)
+				})
+			})
 			document
 				.getElementById('trialClose')
 				.addEventListener('click', closeTrial)
@@ -2618,8 +2679,12 @@
 				.addEventListener('click', closeTrial)
 			trialBackdrop.addEventListener('click', closeTrial)
 			document.addEventListener('keydown', (e) => {
-				if (trialModal.classList.contains('hidden')) return
-				if (e.key === 'Escape') return closeTrial()
+				if (!trialOpener) return
+				if (e.key === 'Escape') {
+					e.preventDefault()
+					closeTrial()
+					return
+				}
 				if (e.key === 'Tab') {
 					const visible = Array.from(
 						trialPanel.querySelectorAll(
@@ -2629,7 +2694,10 @@
 					if (!visible.length) return
 					const first = visible[0]
 					const last = visible[visible.length - 1]
-					if (e.shiftKey && document.activeElement === first) {
+					if (
+						e.shiftKey &&
+						[first, trialPanel].includes(document.activeElement)
+					) {
 						e.preventDefault()
 						last.focus()
 					} else if (!e.shiftKey && document.activeElement === last) {
@@ -2663,16 +2731,14 @@
 					? 'Wysyłanie…'
 					: 'Oddzwońcie do mnie'
 			}
-			const focusField = (input, errorEl) => {
-				input.focus({ preventScroll: true })
-				;(errorEl || input).scrollIntoView({
-					block: 'center',
-					behavior: reduceMotion ? 'auto' : 'smooth',
-				})
+			const revealInTrial = (element, focusTarget = element) => {
+				focusTarget.focus({ preventScroll: true })
+				element.scrollIntoView({ block: 'start', behavior: 'instant' })
 			}
 
 			trialForm.addEventListener('submit', async (e) => {
 				e.preventDefault()
+				if (!trialOpener || pendingTrial) return
 				trialError.classList.add('hidden')
 				const business = trialBusiness.value.trim()
 				const national = normalizePhone(trialPhoneInput.value)
@@ -2684,16 +2750,11 @@
 						: 'Podaj numer telefonu.'
 				setFieldError(trialBusiness, businessMsg)
 				setFieldError(trialPhoneInput, phoneMsg)
-				if (businessMsg)
-					return focusField(
-						trialBusiness,
-						document.getElementById('trialBusinessError'),
-					)
-				if (phoneMsg)
-					return focusField(
-						trialPhoneInput,
-						document.getElementById('trialPhoneError'),
-					)
+				if (businessMsg || phoneMsg) {
+					const field = businessMsg ? trialBusiness : trialPhoneInput
+					revealInTrial(field.closest('[data-trial-field]'), field)
+					return
+				}
 
 				const phone = `+48${national}`
 				const prettyPhone = national.replace(
@@ -2710,6 +2771,7 @@
 					)
 				setSubmitting(true)
 				const controller = new AbortController()
+				pendingTrial = controller
 				const timeout = setTimeout(() => controller.abort(), 10000)
 				try {
 					const response = await fetch(
@@ -2732,6 +2794,7 @@
 						},
 					)
 					const result = await response.json().catch(() => null)
+					if (pendingTrial !== controller) return
 					if (
 						!response.ok ||
 						!result ||
@@ -2742,14 +2805,18 @@
 						'+48 ' + prettyPhone
 					trialForm.classList.add('hidden')
 					trialSuccess.classList.remove('hidden')
-					trialScroll.scrollTop = 0
-					trialSuccess.focus()
+					revealInTrial(trialSuccess)
 					trialForm.reset()
-				} catch (err) {
+				} catch {
+					if (pendingTrial !== controller) return
 					trialError.classList.remove('hidden')
+					revealInTrial(trialError)
 				} finally {
 					clearTimeout(timeout)
-					setSubmitting(false)
+					if (pendingTrial === controller) {
+						pendingTrial = undefined
+						setSubmitting(false)
+					}
 				}
 			})
 
@@ -2788,20 +2855,46 @@
 				})
 			})
 
-			// Footer: copy phone with inline confirmation
+			// Footer: copy the displayed number, or select it for manual copying.
+			const footerPhone = document.getElementById('footerPhone')
 			const copyBtn = document.getElementById('copyPhone')
 			const copyStatus = document.getElementById('copyStatus')
-			copyBtn.addEventListener('click', () => {
-				const done = (msg) => {
-					copyStatus.textContent = msg
-					setTimeout(() => (copyStatus.textContent = ''), 2000)
+			let copyStatusTimer
+			const showCopyStatus = (message) => {
+				clearTimeout(copyStatusTimer)
+				copyStatus.textContent = message
+				copyStatusTimer = setTimeout(
+					() => (copyStatus.textContent = ''),
+					3000,
+				)
+			}
+			copyBtn.addEventListener('click', async () => {
+				try {
+					await navigator.clipboard.writeText(
+						footerPhone.textContent.trim(),
+					)
+					showCopyStatus('Skopiowano')
+				} catch {
+					const selection = window.getSelection()
+					if (!selection) {
+						showCopyStatus('Nie udało się skopiować numeru.')
+						return
+					}
+					const range = document.createRange()
+					range.selectNodeContents(footerPhone)
+					selection.removeAllRanges()
+					selection.addRange(range)
+					try {
+						if (document.execCommand('copy')) {
+							selection.removeAllRanges()
+							showCopyStatus('Skopiowano')
+							return
+						}
+					} catch {
+						// Leave the number selected if the browser blocks copying.
+					}
+					showCopyStatus('Numer zaznaczony. Skopiuj go ręcznie.')
 				}
-				navigator.clipboard
-					? navigator.clipboard.writeText(copyBtn.dataset.copy).then(
-							() => done('Skopiowano'),
-							() => done(''),
-						)
-					: done('')
 			})
 
 			// Mobile menu
@@ -2822,17 +2915,23 @@
 			menuToggle.addEventListener('click', () =>
 				setMenu(mobileMenu.classList.contains('hidden')),
 			)
-			mobileMenu
-				.querySelectorAll('a')
-				.forEach((link) =>
-					link.addEventListener('click', () => setMenu(false)),
-				)
-			document.addEventListener('keydown', (e) => {
-				if (
-					e.key === 'Escape' &&
-					!mobileMenu.classList.contains('hidden')
-				)
+			mobileMenu.querySelectorAll('a').forEach((link) => {
+				link.addEventListener('click', () => {
 					setMenu(false)
+					const section = document.querySelector(link.hash)
+					section.tabIndex = -1
+					section.focus({ preventScroll: true })
+				})
+			})
+			document.addEventListener('keydown', (event) => {
+				if (
+					event.key !== 'Escape' ||
+					event.defaultPrevented ||
+					mobileMenu.classList.contains('hidden')
+				)
+					return
+				setMenu(false)
+				menuToggle.focus({ preventScroll: true })
 			})
 			const desktopQuery = window.matchMedia('(min-width: 768px)')
 			desktopQuery.addEventListener('change', (e) => {
@@ -2844,7 +2943,7 @@
 			const syncHeaderHeight = () => {
 				document.documentElement.style.setProperty(
 					'--header-h',
-					header.offsetHeight + 'px',
+					`${header.offsetHeight - mobileMenu.offsetHeight}px`,
 				)
 			}
 			syncHeaderHeight()

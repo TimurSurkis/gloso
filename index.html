@@ -92,6 +92,27 @@
 			#mobileCta {
 				padding-bottom: max(12px, env(safe-area-inset-bottom));
 			}
+			#audioSoonToast {
+				position: fixed;
+				left: 50%;
+				bottom: max(1.25rem, env(safe-area-inset-bottom));
+				width: max-content;
+				max-width: calc(100vw - 2rem);
+				opacity: 0;
+				visibility: hidden;
+				pointer-events: none;
+				transform: translate(-50%, 0.75rem);
+				transition:
+					opacity 0.2s ease,
+					transform 0.2s ease,
+					visibility 0.2s;
+				z-index: 200;
+			}
+			#audioSoonToast.is-visible {
+				opacity: 1;
+				visibility: visible;
+				transform: translate(-50%, 0);
+			}
 			[hidden] {
 				display: none !important;
 			}
@@ -217,48 +238,11 @@
 					class="flex items-center gap-2"
 					aria-label="Gloso — na górę strony"
 				>
-					<svg
-						class="w-8 h-8 shrink-0"
-						viewBox="0 0 32 32"
+					<span
+						class="w-8 h-8 rounded-md bg-darkBg text-bgWhite flex items-center justify-center font-serif font-bold text-sm"
 						aria-hidden="true"
+						>G</span
 					>
-						<path
-							fill="#22262B"
-							d="M8 3h16a6 6 0 0 1 6 6v10a6 6 0 0 1-6 6H14l-6 5v-5a6 6 0 0 1-6-6V9a6 6 0 0 1 6-6z"
-						/>
-						<rect
-							x="8.55"
-							y="11"
-							width="2.6"
-							height="6"
-							rx="1.3"
-							fill="#F5F1EA"
-						/>
-						<rect
-							x="12.65"
-							y="8"
-							width="2.6"
-							height="12"
-							rx="1.3"
-							fill="#C9622E"
-						/>
-						<rect
-							x="16.75"
-							y="10"
-							width="2.6"
-							height="8"
-							rx="1.3"
-							fill="#F5F1EA"
-						/>
-						<rect
-							x="20.85"
-							y="12"
-							width="2.6"
-							height="4"
-							rx="1.3"
-							fill="#F5F1EA"
-						/>
-					</svg>
 					<span class="font-serif font-bold text-xl tracking-tight"
 						>Gloso</span
 					>
@@ -1342,48 +1326,11 @@
 						class="inline-flex items-center gap-2"
 						aria-label="Gloso — na górę strony"
 					>
-						<svg
-							class="w-8 h-8 shrink-0"
-							viewBox="0 0 32 32"
+						<span
+							class="w-8 h-8 rounded-md bg-bgWhite text-darkBg flex items-center justify-center font-serif font-bold text-sm"
 							aria-hidden="true"
+							>G</span
 						>
-							<path
-								fill="#F5F1EA"
-								d="M8 3h16a6 6 0 0 1 6 6v10a6 6 0 0 1-6 6H14l-6 5v-5a6 6 0 0 1-6-6V9a6 6 0 0 1 6-6z"
-							/>
-							<rect
-								x="8.55"
-								y="11"
-								width="2.6"
-								height="6"
-								rx="1.3"
-								fill="#22262B"
-							/>
-							<rect
-								x="12.65"
-								y="8"
-								width="2.6"
-								height="12"
-								rx="1.3"
-								fill="#C9622E"
-							/>
-							<rect
-								x="16.75"
-								y="10"
-								width="2.6"
-								height="8"
-								rx="1.3"
-								fill="#22262B"
-							/>
-							<rect
-								x="20.85"
-								y="12"
-								width="2.6"
-								height="4"
-								rx="1.3"
-								fill="#22262B"
-							/>
-						</svg>
 						<span
 							class="font-serif font-bold text-xl tracking-tight text-bgWhite"
 							>Gloso</span
@@ -1772,10 +1719,71 @@
 			</div>
 		</div>
 
+		<div
+			id="audioSoonToast"
+			role="status"
+			aria-live="polite"
+			class="bg-darkBg text-bgWhite px-5 py-3 rounded-xl shadow-xl text-sm font-semibold text-center"
+		>
+			Nagranie będzie dostępne wkrótce.
+		</div>
+
 		<script>
 			const reduceMotion = window.matchMedia(
 				'(prefers-reduced-motion: reduce)',
 			).matches
+
+			// Audio is not published yet: keep the players on the page, but
+			// show a short Polish notice instead of starting playback.
+			const audioSoonToast = document.getElementById('audioSoonToast')
+			let audioSoonTimer
+			const showAudioSoon = () => {
+				audioSoonToast.classList.add('is-visible')
+				clearTimeout(audioSoonTimer)
+				audioSoonTimer = setTimeout(
+					() => audioSoonToast.classList.remove('is-visible'),
+					3000,
+				)
+			}
+			const audioControlSelector =
+				'#demoStart, #demoReplay, #demoToggle, #demoWave, #demoSkip, .audio-play-button, .audio-waveform, .audio-retry'
+			document.addEventListener(
+				'click',
+				(event) => {
+					const target = event.target
+					if (!(target instanceof Element)) return
+					if (target.closest('a[href="#heroPlayer"]')) {
+						showAudioSoon()
+						return
+					}
+					if (!target.closest(audioControlSelector)) return
+					event.preventDefault()
+					event.stopImmediatePropagation()
+					showAudioSoon()
+				},
+				true,
+			)
+			document.addEventListener(
+				'keydown',
+				(event) => {
+					const target = event.target
+					if (
+						!(target instanceof Element) ||
+						!target.matches('.audio-waveform')
+					)
+						return
+					if (
+						!['Enter', ' ', 'ArrowLeft', 'ArrowRight'].includes(
+							event.key,
+						)
+					)
+						return
+					event.preventDefault()
+					event.stopImmediatePropagation()
+					showAudioSoon()
+				},
+				true,
+			)
 
 			// Segmented controls (calculator + niche tabs) share one look
 			const setSegment = (buttons, active) => {

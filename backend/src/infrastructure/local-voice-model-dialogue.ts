@@ -1,3 +1,5 @@
+import { untilAborted } from './local-voice-deadline.js';
+
 const markers = {
   name: '[IMIE]',
   phone: '[TELEFON]',
@@ -77,22 +79,45 @@ function projectDescription(transcript: string, known: KnownValues): string | nu
 }
 
 /** Create one per call. Private values are supplied by the local caller and never enter model history. */
-export function createLocalVoiceModelDialogue(requestModel: ModelRequest) {
+export function createLocalVoiceModelDialogue(requestModel: ModelRequest, options: {
+  requestTimeoutMs?: number;
+  onModelUnavailable?: () => Promise<void>;
+} = {}) {
   const abort = new AbortController();
   const history: ModelMessage[] = [];
   let inFlight = false;
 
+  function close() {
+    abort.abort();
+    history.length = 0;
+  }
+
+  async function modelUnavailable(): Promise<TurnResult> {
+    if (abort.signal.aborted) return { kind: 'CLOSED' };
+    if (options.onModelUnavailable) {
+      close();
+      await options.onModelUnavailable();
+    }
+    return { kind: 'MODEL_UNAVAILABLE' };
+  }
+
   async function send(content: string): Promise<TurnResult> {
     const message = { role: 'user', content } as const;
     inFlight = true;
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([abort.signal, deadline.signal]);
+    const timer = setTimeout(() => deadline.abort(), options.requestTimeoutMs ?? 5_000);
     try {
-      const text = await requestModel([...history.map((entry) => ({ ...entry })), { ...message }], abort.signal);
+      const request = requestModel([...history.map((entry) => ({ ...entry })), { ...message }], signal);
+      const text = await untilAborted(request, signal);
       if (abort.signal.aborted) return { kind: 'CLOSED' };
+      if (text === undefined || deadline.signal.aborted) return modelUnavailable();
       history.push(message);
       return { kind: 'MODEL_REPLY', text };
     } catch {
-      return { kind: abort.signal.aborted ? 'CLOSED' : 'MODEL_UNAVAILABLE' };
+      return modelUnavailable();
     } finally {
+      clearTimeout(timer);
       inFlight = false;
     }
   }
@@ -111,9 +136,6 @@ export function createLocalVoiceModelDialogue(requestModel: ModelRequest) {
       if (content === null) return Promise.resolve({ kind: 'REPEAT_DESCRIPTION' });
       return send(content);
     },
-    close() {
-      abort.abort();
-      history.length = 0;
-    },
+    close,
   };
 }

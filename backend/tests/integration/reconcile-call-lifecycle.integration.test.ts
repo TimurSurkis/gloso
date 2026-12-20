@@ -1,7 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import express from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
+import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import { createMockProviderServer } from '../../src/infrastructure/mock-provider-server.js';
 import { HttpMockCallLifecyclePort } from '../../src/infrastructure/mock-call-lifecycle-port.js';
 import type { MockCallMetadata } from '../../src/infrastructure/mock-call-lifecycle-port.js';
@@ -15,8 +21,9 @@ import { adminHttpProcess } from '../helpers/admin-http-process.js';
 
 type Fixture = Parameters<Parameters<typeof withLifecycleFixture>[0]>[0];
 
-async function bindCall(d: Fixture) {
-  const binding = { profileRef: 'fixture', callRef: `mock-call-${randomUUID()}`, aiRef: `mock-ai-${randomUUID()}` };
+async function bindCall(d: Fixture, binding = {
+  profileRef: 'fixture', callRef: `mock-call-${randomUUID()}`, aiRef: `mock-ai-${randomUUID()}`,
+}) {
   await d.client.query(`UPDATE call_sessions SET provider_call_ref=$1,provider_ai_ref=$2,
     ai_deadline_at=clock_timestamp()-interval '1 second' WHERE call_id=$3`,
   [binding.callRef, binding.aiRef, d.identity.callId]);
@@ -52,6 +59,117 @@ async function used(d: Fixture): Promise<string> {
 }
 
 describe('mock metadata-only recovery of lost AI completion (D-079/D-080)', () => {
+  it('keeps capacity after a Media Streams socket loss and settles only independently verified AI time', async () => {
+    await withLifecycleFixture(async (d) => {
+      const origin = 'https://voice.example.test';
+      const accountSid = `AC${'1'.repeat(32)}`;
+      const callSid = `CA${'2'.repeat(32)}`;
+      const streamSid = `MZ${'3'.repeat(32)}`;
+      const number = '+15005550111';
+      const caller = '+12025550190';
+      const token = randomBytes(32).toString('hex');
+      const sign = (message: string) => createHmac('sha1', token).update(message).digest('base64');
+      const binding = await bindCall(d, { profileRef: 'fixture', callRef: callSid, aiRef: streamSid });
+      await d.client.query(`UPDATE tenant_config SET voice_phone=$1,voice_profile_ref='fixture',
+        agent_ref='fixture-agent',agent_profile_ref='fixture',employee_phone='+15005550112',sms_profile_ref='fixture',
+        schedule=$2 WHERE tenant_id=$3`, [number, { schema_version: 1,
+        weekly: { '1': [], '2': [], '3': [], '4': [], '5': [], '6': [], '7': [] }, exceptions: [] }, d.identity.tenantId]);
+      const admission = new PgCallAdmissionRepository(d.pool, d.keys);
+      const nextCall = () => admission.admit({ tenantId: d.identity.tenantId, providerProfileRef: binding.profileRef,
+        providerIncomingIdentity: randomUUID() });
+      const inspect = vi.fn<CallLifecyclePort['inspect']>().mockResolvedValue({ state: 'UNKNOWN' });
+      const port = { inspect };
+      const recovery = worker(d, port);
+
+      const app = express();
+      const server = createServer(app);
+      const media = attachLocalTwilioMediaStreams(server, {
+        config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: token },
+        async admit({ callSid: incoming, to }) {
+          if (incoming !== callSid || to !== number) return null;
+          return { call: { ...d.identity, binding: incoming }, allowedCountries: null, expiresAt: Date.now() + 30_000 };
+        },
+        async synthesize() { return Buffer.from([1]); },
+        async recognize() { throw new Error('UNEXPECTED_RECOGNITION'); },
+        async onContactReady() { throw new Error('UNEXPECTED_CONTACT'); },
+      });
+      app.use(media.router);
+      let socket: WebSocket | undefined;
+      try {
+        await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+        const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+        async function post(path: string, fields: Record<string, string>) {
+          const body = new URLSearchParams({ AccountSid: accountSid, CallSid: callSid, ...fields });
+          body.sort();
+          const canonical = [...body].map(([key, value]) => key + value).join('');
+          return fetch(`http://${host}${path}`, { method: 'POST', body,
+            headers: { 'x-twilio-signature': sign(origin + path + canonical) } });
+        }
+        const inbound = await post(twilioInboundPath, { Direction: 'inbound', From: caller, To: number });
+        expect(inbound.status).toBe(200);
+        const xml = await inbound.text();
+        const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)?.[1];
+        const name = /name="(gloso-[a-f0-9]{32})"/.exec(xml)?.[1];
+        expect(grant).toBeDefined();
+        expect(name).toBeDefined();
+
+        const callback = async (event: string, timestamp: Date) => (await post(twilioMediaStatusPath, {
+          StreamSid: streamSid, StreamName: name!, StreamEvent: event, Timestamp: timestamp.toISOString(),
+        })).status;
+        const streamStartedAt = new Date();
+        expect(await callback('stream-started', streamStartedAt)).toBe(204);
+        socket = new WebSocket(`ws://${host}${twilioMediaPath}`, {
+          headers: { 'x-twilio-signature': sign(`wss://voice.example.test${twilioMediaPath}`) },
+        });
+        await once(socket, 'open');
+        socket.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
+        socket.send(JSON.stringify({ event: 'start', sequenceNumber: '1', streamSid, start: {
+          accountSid, callSid, streamSid, tracks: ['inbound'], customParameters: { streamGrant: grant },
+          mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 },
+        } }));
+        await vi.waitFor(() => expect(media.streamTiming(callSid)?.localReadyAt).toEqual(expect.any(Number)));
+
+        const closed = once(socket, 'close');
+        socket.terminate();
+        expect((await closed)[0]).toBe(1006);
+        await vi.waitFor(() => expect(media.streamTiming(callSid)).toMatchObject({
+          state: 'INCOMPLETE', detachReason: 'SOCKET_LOST', twilioStoppedAt: null,
+        }));
+        await recovery.runOnce();
+        expect(inspect).toHaveBeenCalledExactlyOnceWith(binding);
+        expect(await d.session()).toMatchObject({ aiState: 'END_UNCONFIRMED', usageState: 'PENDING', chargedMinutes: null });
+        expect(await gate(d)).toBe('BUSY');
+        expect(await nextCall()).toMatchObject({ status: 'REJECTED', reason: 'AI_BUSY' });
+        expect(await used(d)).toBe('39');
+
+        const streamStoppedAt = new Date();
+        expect(await callback('stream-stopped', streamStoppedAt)).toBe(204);
+        expect(await callback('stream-stopped', streamStoppedAt)).toBe(204);
+        expect(media.streamTiming(callSid)?.state).toBe('COMPARABLE');
+        await recovery.runOnce();
+        expect(await gate(d)).toBe('BUSY');
+        expect(await used(d)).toBe('39');
+        expect(await d.session()).toMatchObject({ usageState: 'PENDING', chargedMinutes: null });
+
+        // The metadata fixture supplies verified AI-only evidence independently of the stream callbacks.
+        const evidence = { presence: 'CONNECTED', startedAt: new Date(d.end.getTime() - 61_000),
+          endedAt: d.end, aiSeconds: 61 } as const;
+        inspect.mockResolvedValue({ state: 'ENDED', ...evidence });
+        await recovery.runOnce();
+        expect(await d.session()).toMatchObject({ aiState: 'ENDED', usageState: 'SETTLED', chargedMinutes: 2 });
+        expect(await gate(d)).toBe('IDLE');
+        expect(await d.useCase.execute(d.identity, { type: 'ENDED', ...evidence }, d.permit, binding))
+          .toEqual({ status: 'REPLAY' });
+        expect(await used(d)).toBe('41');
+        expect((await d.audit()).payload.chargedMinutes).toBe(2);
+      } finally {
+        media.close();
+        socket?.terminate();
+        await new Promise<void>((done) => server.close(() => done()));
+      }
+    });
+  });
+
   it('keeps capacity on an active or unknown end, then leaves known end with unproven duration unsettled', async () => {
     await withLifecycleFixture(async (d) => withMock(async (base) => {
       const binding = await bindCall(d);

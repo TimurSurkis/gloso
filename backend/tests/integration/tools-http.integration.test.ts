@@ -8,11 +8,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { firstAudibleSample, markSyntheticSpeechEnd } from '../../scripts/local-voice-audio.js';
-import { makePiper } from '../../scripts/local-voice-engines.js';
+import { makePiper, transcribe } from '../../scripts/local-voice-engines.js';
 import { makeLocalContactSpeech } from '../../scripts/local-contact-speech.js';
 import { createTools } from '../../src/http/tools-routes.js';
 import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
+import { createLocalVoiceModelDialogue } from '../../src/infrastructure/local-voice-model-dialogue.js';
+import { createLocalVoiceModelFailure, type ModelFailurePrompt } from '../../src/infrastructure/local-voice-model-failure.js';
 import type { ContactPrompt } from '../../src/infrastructure/twilio-contact-dialogue.js';
 import { PgCallContextResolver, localMockTransportVerifier } from '../../src/infrastructure/pg-call-context-resolver.js';
 import { HmacSlotToken } from '../../src/infrastructure/slot-token.js';
@@ -87,7 +89,7 @@ const googleKeyFile = process.env['GLOSO_LIVE_TEST_GOOGLE_KEY_FILE'];
 const googleTestCalendar = process.env['GLOSO_LIVE_TEST_GOOGLE_CALENDAR'];
 const secondGoogleTestCalendar = process.env['GLOSO_LIVE_TEST_GOOGLE_CALENDAR_B'];
 
-function gateForLiveTest() {
+function testGate() {
   let release!: () => void;
   const wait = new Promise<void>((resolve) => { release = resolve; });
   return { wait, release };
@@ -111,8 +113,8 @@ describe.runIf(googleKeyFile !== undefined || googleTestCalendar !== undefined)(
       let dispatches = 0;
       let providerResult: CalendarCreateResult | undefined;
       const automatic = scenario === 'automatic late insert' || scenario === 'automatic persistent 404';
-      const startChecks = gateForLiveTest();
-      const releaseInsert = gateForLiveTest();
+      const startChecks = testGate();
+      const releaseInsert = testGate();
       let delayedInsert: Promise<CalendarCreateResult> | undefined;
       const liveCalendar: CalendarPort = {
         readBusy: google.readBusy.bind(google),
@@ -647,6 +649,113 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
       }
     });
   }
+
+  it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1').each([
+    { scenario: 'Calendar confirms despite SMS failure', kind: 'BOOKING', calendarResult: 'CREATED',
+      expectedBody: { status: 'BOOKED', notification_status: 'FAILED' }, prompt: 'BOOKING_CONFIRMED' },
+    { scenario: 'Calendar needs verification', kind: 'BOOKING', calendarResult: 'UNKNOWN',
+      expectedBody: { status: 'PENDING_VERIFICATION' }, prompt: 'OUTCOME_UNKNOWN_CHECK_WITH_WORKSHOP' },
+    { scenario: 'Relay finishes after hangup', kind: 'RELAY', calendarResult: 'CREATED',
+      expectedBody: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false },
+      prompt: 'OUTCOME_UNKNOWN_CHECK_WITH_WORKSHOP' },
+  ] as const)('local voice masks speech and handles model failure: $scenario', { timeout: 120_000 },
+    async ({ kind, calendarResult, expectedBody, prompt }) => {
+      const speak = await makePiper(process.env.VOICE_PIPER_BIN ?? '', process.env.VOICE_PIPER_FIXTURE_MODEL ?? '');
+      const whisperPort = Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179');
+      async function recognizeFixture(text: string) {
+        const audio = await speak(text);
+        try { return await transcribe(whisperPort, audio); }
+        finally { audio.fill(0); }
+      }
+
+      const introduction = await recognizeFixture(`Nazywam się ${REQ_COMMON.client_name}.`);
+      const followUp = await recognizeFixture('Świeci się kontrolka oleju.');
+      await withOperationFixture(async (d) => {
+        const relay = kind === 'RELAY';
+        const tenant = await d.makeTenant({ mode: relay ? 'RELAY' : 'CALENDAR' });
+        const slotToken = new HmacSlotToken(d.keys);
+        const providerStarted = testGate();
+        const releaseProvider = testGate();
+        const createEvent = vi.fn<CalendarPort['createEvent']>(async () => {
+          providerStarted.release();
+          await releaseProvider.wait;
+          return { status: calendarResult };
+        });
+        const send = vi.fn<SmsPort['send']>(async () => {
+          if (!relay) return { status: 'REJECTED_PERMANENT_NO_ACCEPT' };
+          providerStarted.release();
+          await releaseProvider.wait;
+          return { status: 'ACCEPTED' };
+        });
+        const { server, base } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec, slotToken,
+          permitProvider: async () => d.permit, calendar: { ...calendar, createEvent }, sms: { send },
+          notification: { sms: { send } } });
+
+        const requestModel = vi.fn<Parameters<typeof createLocalVoiceModelDialogue>[0]>()
+          .mockResolvedValueOnce('Synthetic reply').mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
+        const disconnected = new AbortController();
+        const playback = testGate();
+        const play = vi.fn((_prompt: ModelFailurePrompt) => playback.wait);
+        const hangUp = vi.fn();
+        let fallback: ReturnType<typeof createLocalVoiceModelFailure> | undefined;
+        const dialogue = createLocalVoiceModelDialogue(requestModel, {
+          async onModelUnavailable() {
+            if (!fallback) throw new Error('OPERATION_NOT_STARTED');
+            const handling = fallback.onModelUnavailable();
+            if (!relay) releaseProvider.release();
+            await handling;
+          },
+        });
+        let operation: ReturnType<typeof call> | undefined;
+        try {
+          await expect(dialogue.submit({ transcript: introduction, known: { name: [REQ_COMMON.client_name] } }))
+            .resolves.toMatchObject({ kind: 'MODEL_REPLY' });
+
+          if (relay) {
+            operation = call(base, '/tools/relay', tenant, { ...REQ_COMMON, preferred_time: { kind: 'ANY' }, intent: 'NEW_REQUEST' });
+          } else {
+            const slot = slotToken.issue({ tenantId: tenant.tenantId, callId: tenant.callId, serviceId: tenant.serviceId,
+              startAt: tenant.startAt, endAt: tenant.endAt, configVersion: tenant.configVersion }, d.now);
+            operation = call(base, '/tools/bookings', tenant, { ...REQ_COMMON, slot_id: slot });
+          }
+          const started = await Promise.race([providerStarted.wait.then(() => true), operation.then(() => false)]);
+          expect(started).toBe(true);
+          fallback = createLocalVoiceModelFailure({ operation: { kind, result: operation }, deadlineAt: Date.now() + 15_000,
+            maxWaitMs: relay ? 100 : 5000, playbackReserveMs: 1000, disconnected: disconnected.signal, play, hangUp });
+
+          const turn = dialogue.submit({ transcript: followUp, known: {} });
+          await vi.waitFor(() => expect(play).toHaveBeenCalledExactlyOnceWith(prompt, expect.any(AbortSignal)),
+            { timeout: 6500 });
+          expect(hangUp).not.toHaveBeenCalled();
+          const masked = { role: 'user', content: '[IMIE]' };
+          expect(requestModel).toHaveBeenNthCalledWith(1, [masked], expect.any(AbortSignal));
+          expect(requestModel).toHaveBeenNthCalledWith(2, [masked, { role: 'user', content: 'Świeci się kontrolka oleju.' }],
+            expect.any(AbortSignal));
+          playback.release();
+          await expect(turn).resolves.toEqual({ kind: 'MODEL_UNAVAILABLE' });
+          expect(hangUp).toHaveBeenCalledOnce();
+          await expect(dialogue.submit({ transcript: followUp, known: {} })).resolves.toEqual({ kind: 'CLOSED' });
+
+          releaseProvider.release();
+          await expect(operation).resolves.toMatchObject({ status: 200, body: expectedBody });
+          expect(requestModel).toHaveBeenCalledTimes(2);
+          expect(play).toHaveBeenCalledOnce();
+          expect(hangUp).toHaveBeenCalledOnce();
+          expect(createEvent).toHaveBeenCalledTimes(relay ? 0 : 1);
+          expect(send).toHaveBeenCalledTimes(calendarResult === 'UNKNOWN' ? 0 : 1);
+          const operations = await d.operations(tenant);
+          expect(operations.filter((entry) => entry.parent_operation_id === null)).toHaveLength(1);
+          if (relay) expect(operations).toMatchObject([{ status: 'COMPLETED' }]);
+        } finally {
+          disconnected.abort();
+          dialogue.close();
+          playback.release();
+          releaseProvider.release();
+          await operation?.catch(() => undefined);
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      });
+    });
 
   it('bookings: signed slot + complete request => BOOKED; invalid slot signature => 403; identity fields rejected', async () => {
     await withOperationFixture(async (d) => {

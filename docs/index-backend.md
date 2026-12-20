@@ -42,6 +42,7 @@ one-shot evidence и атомарный positive/negative resolve с аудит�
 | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | [Обзор](concepts/concept-backend-overview.md)                                   | Текущий объём и ключевые ограничения                                        |
 | [Архитектура](specifications/spec-backend-architecture.md)                      | Модули, зависимости, адаптеры, масштабирование                              |
+| [Как работает приложение](specifications/spec-architecture-blocks.md)          | Простая схема: путь звонка, управление, фон и правила                       |
 | [Голосовой модуль](specifications/spec-voice-runtime.md)                       | Media Streams, локальное аудио, Mistral, этапы разработки и приёмки         |
 | [Расписание и бронирование](specifications/spec-scheduling-and-booking.md)      | Время, слоты, создание, конкурентность                                      |
 | [Данные и ретенция](specifications/spec-data-and-retention.md)                  | Категории данных, проект таблиц, удаление                                   |

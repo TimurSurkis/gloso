@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
+import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
 
@@ -59,8 +59,10 @@ function mediaPeer(socket: WebSocket) {
 }
 
 async function withCall(deps: Partial<ContactDialogueDependencies>, check: (fixture: {
-  socket: WebSocket; peer: ReturnType<typeof mediaPeer>; xml: string;
-}) => Promise<void>) {
+  socket: WebSocket; peer: ReturnType<typeof mediaPeer>; xml: string; grant: string;
+  timing: () => ReturnType<ReturnType<typeof attachLocalTwilioMediaStreams>['streamTiming']>;
+  callback: (event: string, timestamp: string, fields?: Record<string, string>, signed?: boolean) => Promise<number>;
+}) => Promise<void>, startImmediately = true) {
   const app = express();
   const server = createServer(app);
   const secret = randomBytes(32).toString('hex');
@@ -83,28 +85,42 @@ async function withCall(deps: Partial<ContactDialogueDependencies>, check: (fixt
     server.listen(0, '127.0.0.1');
     await listening;
     const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const fields = new URLSearchParams({
+    async function post(path: string, fields: Record<string, string>, signed: boolean) {
+      const body = new URLSearchParams(fields);
+      body.sort();
+      const canonical = [...body].map(([key, value]) => key + value).join('');
+      return fetch(`http://${host}${path}`, { method: 'POST', body,
+        headers: signed ? { 'x-twilio-signature': sign(origin + path + canonical) } : {} });
+    }
+    const response = await post(twilioInboundPath, {
       AccountSid: accountSid, CallSid: callSid, Direction: 'inbound',
       From: '+12025550190', To: '+12025550101',
-    });
-    fields.sort();
-    const canonical = [...fields].map(([key, value]) => key + value).join('');
-    const response = await fetch(`http://${host}${twilioInboundPath}`, { method: 'POST', body: fields,
-      headers: { 'x-twilio-signature': sign(origin + twilioInboundPath + canonical) } });
+    }, true);
     expect(response.status).toBe(200);
     const xml = await response.text();
     const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)?.[1];
     expect(grant).toBeDefined();
+    const name = /name="(gloso-[a-f0-9]{32})"/.exec(xml)?.[1];
+    expect(name).toBeDefined();
 
     socket = new WebSocket(`ws://${host}${twilioMediaPath}`, { headers: {
       'x-twilio-signature': sign(`wss://voice.example.test${twilioMediaPath}`),
     } });
     const peer = mediaPeer(socket);
     await once(socket, 'open');
-    peer.start(grant!);
-    await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
-    peer.acknowledge(peer.marks[0]!);
-    await check({ socket, peer, xml });
+    if (startImmediately) {
+      peer.start(grant!);
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
+      peer.acknowledge(peer.marks[0]!);
+    }
+    await check({ socket, peer, xml, grant: grant!, timing: () => media.streamTiming(callSid),
+      async callback(event, timestamp, fields, signed = true) {
+        return (await post(twilioMediaStatusPath, {
+          AccountSid: accountSid, CallSid: callSid, StreamSid: streamSid, StreamName: name!,
+          StreamEvent: event, Timestamp: timestamp, ...fields,
+        }, signed)).status;
+      },
+    });
   } finally {
     media.close();
     socket?.terminate();
@@ -142,7 +158,7 @@ it('clears audio and discards late recognition when the caller stops the signed 
 it('closes the Media Stream at the goodbye mark without waiting for the caller to stop', async () => {
   const goodbye = Buffer.from([2, 3]);
   const onContactReady = vi.fn(async () => ({ goodbye }));
-  await withCall({ onContactReady }, async ({ socket, peer, xml }) => {
+  await withCall({ onContactReady }, async ({ socket, peer, xml, timing }) => {
     expect(xml).toContain('</Stream></Connect><Hangup/></Response>');
     peer.sayYes();
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
@@ -156,11 +172,90 @@ it('closes the Media Stream at the goodbye mark without waiting for the caller t
     peer.acknowledge(goodbyeMark, otherStream);
     await peer.roundTrip();
     expect(socket.readyState).toBe(WebSocket.OPEN);
+    expect(timing()?.localDetachedAt).toBeNull();
 
     const closed = once(socket, 'close');
     peer.acknowledge(goodbyeMark);
     expect((await closed)[0]).toBe(1000);
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'LOCAL_HANGUP', twilioStoppedAt: null });
     expect(onContactReady).toHaveBeenCalledOnce();
+  });
+});
+
+it('binds signed callbacks to WebSocket readiness before greeting and separates the two clocks', async () => {
+  let release!: (clip: Buffer) => void;
+  const greeting = new Promise<Buffer>((resolve) => { release = resolve; });
+  const synthesize = vi.fn(() => greeting);
+  try {
+    await withCall({ synthesize }, async ({ socket, peer, xml, grant, timing, callback }) => {
+      expect(xml).toContain(`statusCallback="${origin}${twilioMediaStatusPath}" statusCallbackMethod="POST"`);
+      const start = new Date(Date.now() - 1500);
+      expect(await callback('stream-started', start.toISOString(), {}, false)).toBe(403);
+      expect(await callback('stream-started', start.toISOString(), { AccountSid: `AC${'9'.repeat(32)}` })).toBe(403);
+      expect(await callback('stream-started', start.toISOString(), { StreamName: 'another-stream' })).toBe(403);
+      expect(await callback('stream-started', 'invalid')).toBe(400);
+      expect(await callback('stream-started', start.toISOString(), { StreamSid: otherStream })).toBe(204);
+      expect(await callback('stream-started', start.toISOString())).toBe(204);
+      expect(timing()).toMatchObject({ state: 'UNBOUND', localReadyAt: null, twilioStartedAt: null });
+
+      peer.start(grant);
+      await peer.roundTrip();
+      expect(synthesize).toHaveBeenCalledOnce();
+      expect(peer.clips).toEqual([]);
+      expect(timing()).toMatchObject({
+        state: 'INCOMPLETE', localDetachedAt: null, twilioStartedAt: start.getTime(), twilioStoppedAt: null,
+      });
+      expect(timing()!.localReadyAt).toBeGreaterThan(start.getTime());
+      const stopped = once(socket, 'close');
+      peer.stop();
+      expect((await stopped)[0]).toBe(1000);
+      expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'CALLER_STOP', twilioStoppedAt: null });
+      expect(timing()!.localDetachedAt).toBeGreaterThanOrEqual(timing()!.localReadyAt!);
+
+      const stop = new Date(timing()!.localDetachedAt! + 200);
+      expect(await callback('stream-stopped', stop.toISOString(), { StreamSid: otherStream })).toBe(409);
+      expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
+      expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
+      expect(timing()).toMatchObject({
+        state: 'COMPARABLE', twilioStartedAt: start.getTime(), twilioStoppedAt: stop.getTime(),
+      });
+      expect(timing()!.localDetachedAt).toBeLessThan(stop.getTime());
+    }, false);
+  } finally { release(Buffer.from([3])); }
+});
+
+it('keeps callbacks unbound when a TwiML grant was issued but the voice dialogue never started', async () => {
+  await withCall({}, async ({ socket, peer, grant, timing, callback }) => {
+    const stop = new Date();
+    const start = new Date(stop.getTime() - 1000);
+    expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
+    expect(await callback('stream-started', start.toISOString())).toBe(204);
+    const closed = once(socket, 'close');
+    peer.start(grant.replace(/^./, (character) => character === '0' ? '1' : '0'));
+    expect((await closed)[0]).toBe(1008);
+    expect(timing()).toMatchObject({
+      state: 'UNBOUND', localReadyAt: null, localDetachedAt: null, twilioStartedAt: null, twilioStoppedAt: null,
+    });
+  }, false);
+});
+
+it('keeps a missing start unresolved and rejects conflicting timing without overwriting the first value', async () => {
+  await withCall({}, async ({ socket, timing, callback }) => {
+    const stop = new Date();
+    const start = new Date(stop.getTime() - 2000);
+    const closed = once(socket, 'close');
+    socket.close(1000);
+    await closed;
+    await vi.waitFor(() => expect(timing()?.detachReason).toBe('SOCKET_LOST'));
+    expect(await callback('stream-error', start.toISOString(), { StreamError: 'raw provider detail' })).toBe(204);
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', twilioReportedError: true, twilioStoppedAt: null });
+    expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', twilioStartedAt: null, twilioStoppedAt: stop.getTime() });
+    expect(await callback('stream-started', start.toISOString())).toBe(204);
+    expect(timing()?.state).toBe('COMPARABLE');
+    expect(await callback('stream-started', new Date(start.getTime() - 1000).toISOString())).toBe(409);
+    expect(timing()).toMatchObject({ state: 'CONFLICT', twilioStartedAt: start.getTime() });
+    expect(JSON.stringify(timing())).not.toContain('raw provider detail');
   });
 });
 

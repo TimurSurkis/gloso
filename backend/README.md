@@ -102,6 +102,37 @@ Calendar/Relay. PostgreSQL временный, Calendar и SMS подменен�
 получения аудиоответа с поправкой на начальную тишину. Для `Tak` считает
 время до подтверждения контакта: отдельной озвучки на этом шаге нет.
 
+### Отдельный Media Streams probe для тестового звонка
+
+`npm run voice:media-probe` запускает отдельный сервер на `127.0.0.1:4182`
+(`HTTP_PORT` переопределяет порт). Он проверяет Whisper `small` и Piper на
+короткой синтетической фразе до открытия порта, а затем допускает один
+подписанный входящий звонок на тестовый номер от разрешённого абонента.
+Свежесть звонка проверяется через Twilio IE1. Для следующего звонка нужен новый
+запуск probe; закрытие WebSocket само по себе не даёт нового допуска.
+
+Перед запуском подготовьте Whisper `small` и польский голос Piper, как описано
+выше. Передайте существующие `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`,
+`TWILIO_VOICE_NUMBER` и `TWILIO_TEST_CALLER_NUMBER` через окружение. Например:
+
+```bash
+NODE_ENV=development \
+TWILIO_PUBLIC_ORIGIN=https://voice.example.test \
+VOICE_WHISPER_SMALL_PORT=8179 \
+VOICE_PIPER_BIN=/path/to/piper \
+VOICE_PIPER_REPLY_MODEL=/path/to/pl_PL-darkman-medium.onnx \
+npm run voice:media-probe
+```
+
+Для локальной проверки готовности используйте `GET /health/ready` (`204`).
+При отдельном тесте через Twilio входящий webhook — `POST /twilio/voice/inbound`;
+URL потока и callback `/twilio/voice/media-status` уже задаются в TwiML.
+После звонка введите `status` в терминале: probe покажет, какие отметки получены,
+причину отключения и разницы между отметками Gloso и Twilio, без телефонов и
+идентификаторов звонка. Это сравнение времён по двум часам, не расчёт AI-минут.
+После выбора контакта probe воспроизводит техническое прощание и завершает звонок;
+Calendar, Relay, Mistral и пилотный учёт в этом запуске не участвуют.
+
 ## Явные локальные миграции
 
 - `npm run db:generate` — offline SQL/snapshot по `schema.ts`, без credentials.

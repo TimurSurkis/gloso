@@ -30,6 +30,7 @@ export function startContactDialogue(input: {
   from: string | null;
   allowedCountries: readonly string[] | null;
   deps: ContactDialogueDependencies;
+  onReady?: () => void;
   play: (audio: Buffer, mark: string) => void;
   clear: () => void;
   end: () => void;
@@ -115,6 +116,7 @@ export function startContactDialogue(input: {
     }
   }
 
+  input.onReady?.();
   void prompt(contact.state === 'CONFIRM_CALLER_ID' ? 'CONFIRM_CALLER_ID' : 'ENTER_CONTACT').catch(fail);
   return {
     mark(name: string) {

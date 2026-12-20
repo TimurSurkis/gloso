@@ -24,7 +24,8 @@
     "tenant:offboard": "node --import tsx src/commands/tenant-offboard.ts",
     "check": "npm run typecheck && npm run build && npm test",
     "mock:provider": "node --import tsx scripts/mock-provider.ts",
-    "voice:probe": "node --import tsx scripts/local-voice-probe.ts"
+    "voice:probe": "node --import tsx scripts/local-voice-probe.ts",
+    "voice:media-probe": "node --import tsx scripts/twilio-media-streams-probe.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

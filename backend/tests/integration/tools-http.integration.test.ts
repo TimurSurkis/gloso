@@ -548,7 +548,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect((await inbound(calendarCall, relayNumber)).xml).not.toContain('<Stream');
         const calendarXml = (await inbound(calendarCall, calendarNumber)).xml;
         const relayXml = (await inbound(relayCall, relayNumber)).xml;
-        expect(calendarXml).toContain(`<Connect><Stream url="wss://voice.example.test${twilioMediaPath}">`);
+        expect(calendarXml).toContain(`<Connect><Stream url="wss://voice.example.test${twilioMediaPath}"`);
         expect(calendarXml).not.toContain(callerPhone);
         expect((await inbound(calendarCall, calendarNumber)).xml).toBe(calendarXml);
         const token = (xml: string) => /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)![1]!;

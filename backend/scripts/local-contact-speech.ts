@@ -1,4 +1,5 @@
 import type { ContactDialogueDependencies, ContactPrompt } from '../src/infrastructure/twilio-contact-dialogue.js';
+import { twilioGoodbyeText } from '../src/infrastructure/twilio-voice-api.js';
 import { makePiper, ProbeFailure, transcribe } from './local-voice-engines.js';
 
 const promptText: Record<ContactPrompt, string> = {
@@ -11,7 +12,9 @@ export async function makeLocalContactSpeech(config: {
   whisperSmallPort: number;
   piperBinary: string;
   piperModel: string;
-}): Promise<Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'>> {
+}): Promise<Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'> & {
+  synthesizeGoodbye: (signal: AbortSignal) => Promise<Buffer>;
+}> {
   if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') {
     throw new Error('LOCAL_MEDIA_STREAMS_ONLY');
   }
@@ -22,5 +25,6 @@ export async function makeLocalContactSpeech(config: {
   return {
     recognize: (audio, signal) => transcribe(config.whisperSmallPort, audio, undefined, signal),
     synthesize: (prompt, signal) => speak(promptText[prompt], signal),
+    synthesizeGoodbye: (signal) => speak(twilioGoodbyeText, signal),
   };
 }

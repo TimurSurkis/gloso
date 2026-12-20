@@ -1,0 +1,74 @@
+type StreamEvent = 'stream-started' | 'stream-stopped' | 'stream-error';
+export type StreamDetachReason = 'CALLER_STOP' | 'LOCAL_HANGUP' | 'DEADLINE' | 'SOCKET_LOST' | 'ERROR';
+
+type ProviderTiming = {
+  startedAt: number | null;
+  stoppedAt: number | null;
+  conflicted: boolean;
+  reportedError: boolean;
+};
+
+/** In-memory observations for the local probe; never produces settlement facts. */
+export function trackTwilioStreamTiming() {
+  const callbacks = new Map<string, ProviderTiming>();
+  let boundSid: string | null = null;
+  let readyAt: number | null = null;
+  let detachedAt: number | null = null;
+  let detachReason: StreamDetachReason | null = null;
+
+  return {
+    bind(sid: string) {
+      boundSid = sid;
+      readyAt = Date.now();
+      const observed = callbacks.get(sid);
+      callbacks.clear();
+      if (observed) callbacks.set(sid, observed);
+    },
+    detach(reason: StreamDetachReason) {
+      if (readyAt === null || detachedAt !== null) return;
+      detachedAt = Date.now();
+      detachReason = reason;
+    },
+    observe(sid: string, event: StreamEvent, occurredAt: number): boolean {
+      if (boundSid !== null && boundSid !== sid) return false;
+      let timing = callbacks.get(sid);
+      if (!timing) {
+        // A callback can arrive before WebSocket start. Only that authenticated
+        // start selects the actual stream; pre-start candidates stay bounded.
+        if (callbacks.size >= 4) return false;
+        timing = { startedAt: null, stoppedAt: null, conflicted: false, reportedError: false };
+        callbacks.set(sid, timing);
+      }
+      if (event === 'stream-error') {
+        timing.reportedError = true;
+        return true;
+      }
+      const key = event === 'stream-started' ? 'startedAt' : 'stoppedAt';
+      if (timing[key] !== null && timing[key] !== occurredAt) {
+        timing.conflicted = true;
+        return false;
+      }
+      timing[key] = occurredAt;
+      return true;
+    },
+    snapshot() {
+      const observed = boundSid === null ? undefined : callbacks.get(boundSid);
+      const twilioStartedAt = observed?.startedAt ?? null;
+      const twilioStoppedAt = observed?.stoppedAt ?? null;
+      const ordered = twilioStartedAt !== null && twilioStoppedAt !== null && twilioStoppedAt >= twilioStartedAt;
+      const conflict = observed?.conflicted === true
+        || (twilioStartedAt !== null && twilioStoppedAt !== null && !ordered);
+      const state = boundSid === null ? 'UNBOUND' : conflict ? 'CONFLICT'
+        : detachedAt !== null && ordered ? 'COMPARABLE' : 'INCOMPLETE';
+      return {
+        state,
+        localReadyAt: readyAt,
+        localDetachedAt: detachedAt,
+        detachReason,
+        twilioStartedAt,
+        twilioStoppedAt,
+        twilioReportedError: observed?.reportedError ?? false,
+      };
+    },
+  };
+}

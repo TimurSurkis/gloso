@@ -3,6 +3,7 @@ import type { CallLifecycleBinding } from '../modules/calls/domain/lifecycle.js'
 
 export const twilioVoiceProfile = 'twilio-ie1';
 export const twilioCallSid = /^CA[0-9a-f]{32}$/i;
+export const twilioGoodbyeText = 'Dziękujemy za połączenie.';
 const notConnected = new Set(['busy', 'canceled', 'failed', 'no-answer']);
 
 export function xmlAttribute(value: string) {
@@ -89,7 +90,7 @@ export class TwilioVoiceApi implements CallLifecyclePort {
   }
 
   async finish(parentSid: string): Promise<'ACCEPTED' | 'OUTCOME_UNKNOWN'> {
-    const twiml = '<Response><Say language="pl-PL">Dziękujemy za połączenie.</Say><Hangup/></Response>';
+    const twiml = `<Response><Say language="pl-PL">${twilioGoodbyeText}</Say><Hangup/></Response>`;
     if (!twilioCallSid.test(parentSid)) return 'OUTCOME_UNKNOWN';
     try {
       const response = await this.request(`${this.callsUrl}/${parentSid}.json`, {

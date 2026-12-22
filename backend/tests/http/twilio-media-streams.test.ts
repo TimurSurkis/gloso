@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { makePiper, transcribe } from '../../scripts/local-voice-engines.js';
 import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
@@ -30,6 +31,15 @@ function mediaPeer(socket: WebSocket) {
   });
   const send = (event: string, fields: object, sid = streamSid) =>
     socket.send(JSON.stringify({ event, streamSid: sid, sequenceNumber: String(++sequence), ...fields }));
+  function speak(audio: Buffer) {
+    const frames = Buffer.alloc(Math.ceil(audio.length / 160) * 160 + 3200, 0xff);
+    audio.copy(frames);
+    try {
+      for (let offset = 0; offset < frames.length; offset += 160) {
+        send('media', { media: { track: 'inbound', payload: frames.subarray(offset, offset + 160).toString('base64') } });
+      }
+    } finally { frames.fill(0); }
+  }
   return {
     marks, clips,
     start(streamGrant: string) {
@@ -42,10 +52,9 @@ function mediaPeer(socket: WebSocket) {
     acknowledge(name: string, sid = streamSid) {
       send('mark', { mark: { name } }, sid);
     },
+    speak,
     sayYes() {
-      for (const payload of [Buffer.alloc(480, 1), Buffer.alloc(1600, 0xff), Buffer.alloc(1600, 0xff)]) {
-        send('media', { media: { track: 'inbound', payload: payload.toString('base64') } });
-      }
+      speak(Buffer.alloc(480, 1));
     },
     stop(sid = streamSid) {
       send('stop', { stop: { accountSid, callSid } }, sid);
@@ -62,7 +71,7 @@ async function withCall(deps: Partial<ContactDialogueDependencies>, check: (fixt
   socket: WebSocket; peer: ReturnType<typeof mediaPeer>; xml: string; grant: string;
   timing: () => ReturnType<ReturnType<typeof attachLocalTwilioMediaStreams>['streamTiming']>;
   callback: (event: string, timestamp: string, fields?: Record<string, string>, signed?: boolean) => Promise<number>;
-}) => Promise<void>, startImmediately = true) {
+}) => Promise<void>, startImmediately = true, lifetimeMs = 10_000) {
   const app = express();
   const server = createServer(app);
   const secret = randomBytes(32).toString('hex');
@@ -71,7 +80,7 @@ async function withCall(deps: Partial<ContactDialogueDependencies>, check: (fixt
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_AUTH_TOKEN: secret, TWILIO_ACCOUNT_SID: accountSid },
     async admit() {
       return { call: { tenantId: 'tenant', callId: 'call', binding: callSid },
-        allowedCountries: null, expiresAt: Date.now() + 10_000 };
+        allowedCountries: null, expiresAt: Date.now() + lifetimeMs };
     },
     recognize: async () => 'Tak.',
     synthesize: async () => Buffer.from([1]),
@@ -152,6 +161,89 @@ it('clears audio and discards late recognition when the caller stops the signed 
     await recognition;
     expect(onContactReady).not.toHaveBeenCalled();
     expect(peer.clips).toEqual([1]);
+  });
+});
+
+const localTurns = ['Tak.', 'Nazywam się Jan Kowalski.', 'Adres odbioru to ulica Kwiatowa.', 'Świeci się kontrolka oleju.'];
+
+async function checkPostContactMasking(withSpeech: boolean) {
+  const speak = withSpeech ? await makePiper(process.env.VOICE_PIPER_BIN ?? '', process.env.VOICE_PIPER_FIXTURE_MODEL ?? '') : null;
+  const timing = { timeout: withSpeech ? 35_000 : 1000 };
+  const request = vi.fn(async () => 'Synthetic reply');
+  const onContactReady = vi.fn(async () => {});
+  const onTurnResult = vi.fn();
+  const recognize = vi.fn((audio: Buffer, signal: AbortSignal) => withSpeech
+    ? transcribe(Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179'), audio, undefined, signal)
+    : Promise.resolve(localTurns[audio[0]! - 1] ?? ''));
+  const deps: Partial<ContactDialogueDependencies> = { recognize, onContactReady,
+    localModel: { request, knownValues: () => ({ name: ['Jan Kowalski'] }), onTurnResult } };
+  await withCall(deps, async ({ peer }) => {
+    async function say(index: number) {
+      const audio = speak ? await speak(localTurns[index]!) : Buffer.alloc(480, index + 1);
+      try { peer.speak(audio); }
+      finally { audio.fill(0); }
+    }
+
+    await say(1);
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
+    peer.acknowledge(peer.marks[1]!);
+    expect(request).not.toHaveBeenCalled();
+    expect(onContactReady).not.toHaveBeenCalled();
+
+    await say(0);
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
+    await say(1);
+    await vi.waitFor(() => expect(onTurnResult).toHaveBeenCalledTimes(1), timing);
+    const masked = { role: 'user', content: '[IMIE]' };
+    expect(request).toHaveBeenCalledExactlyOnceWith([masked], expect.any(AbortSignal));
+
+    await say(2);
+    await vi.waitFor(() => expect(onTurnResult).toHaveBeenCalledTimes(2), timing);
+    expect(onTurnResult.mock.calls[1]?.[1]).toBe('REPEAT_DESCRIPTION');
+    expect(request).toHaveBeenCalledTimes(1);
+
+    if (!withSpeech) {
+      peer.speak(Buffer.alloc(10 * 8000 + 480, 4));
+      await vi.waitFor(() => expect(onTurnResult).toHaveBeenCalledTimes(3));
+      expect(onTurnResult.mock.calls[2]?.[1]).toBe('REPEAT_DESCRIPTION');
+      expect(recognize).toHaveBeenCalledTimes(4);
+    }
+
+    await say(3);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2), timing);
+    expect(request).toHaveBeenNthCalledWith(2, [masked, { role: 'user', content: 'Świeci się kontrolka oleju.' }],
+      expect.any(AbortSignal));
+  }, true, withSpeech ? 120_000 : 10_000);
+}
+
+it('opens a masked local dialogue only after contact selection', () => checkPostContactMasking(false));
+it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1')(
+  'masks Whisper transcription from a signed local Media Stream', { timeout: 120_000 },
+  () => checkPostContactMasking(true),
+);
+
+it('aborts the masked model request and ignores its late reply when the Media Stream closes', async () => {
+  let reply!: (text: string) => void;
+  const pending = new Promise<string>((resolve) => { reply = resolve; });
+  const request = vi.fn((_messages: unknown, _signal: AbortSignal) => pending);
+  const onContactReady = vi.fn(async () => {});
+  const onTurnResult = vi.fn();
+  await withCall({ onContactReady,
+    recognize: async (audio) => audio[0] === 1 ? 'Tak.' : 'Piszczą hamulce.',
+    localModel: { request, knownValues: () => ({}), onTurnResult },
+  }, async ({ socket, peer }) => {
+    peer.sayYes();
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+    peer.speak(Buffer.alloc(480, 2));
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const [, signal] = request.mock.calls[0]!;
+    const closed = once(socket, 'close');
+    peer.stop();
+    await closed;
+    expect(signal.aborted).toBe(true);
+    reply('Late model response');
+    await pending;
+    expect(onTurnResult).not.toHaveBeenCalled();
   });
 });
 

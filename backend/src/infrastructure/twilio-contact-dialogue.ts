@@ -1,11 +1,14 @@
 import { phoneAudioRms } from './mu-law.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { TwilioContactInput } from './twilio-contact-input.js';
+import {
+  createLocalVoiceModelDialogue, type LocalVoiceKnownValues, type LocalVoiceModelRequest, type LocalVoiceTurnResult,
+} from './local-voice-model-dialogue.js';
 
 export type ContactPrompt = 'CONFIRM_CALLER_ID' | 'ENTER_CONTACT' | 'INVALID_CONTACT';
 
 export interface ContactDialogueDependencies {
-  /** Receives only a local, complete μ-law utterance in the confirmation step. */
+  /** Receives a complete μ-law utterance for local recognition. */
   readonly recognize: (audio: Buffer, signal: AbortSignal) => Promise<string>;
   readonly synthesize: (prompt: ContactPrompt, signal: AbortSignal) => Promise<Buffer>;
   /**
@@ -17,12 +20,20 @@ export interface ContactDialogueDependencies {
     submit: TwilioContactInput['submit'],
     audioSignal: AbortSignal,
   ) => Promise<void | { goodbye: Buffer }>;
+  /** Optional local dialogue after contact selection. Values come from call-local, trusted state. */
+  readonly localModel?: {
+    readonly request: LocalVoiceModelRequest;
+    readonly knownValues: (call: CallContext) => LocalVoiceKnownValues;
+    readonly onTurnResult: (call: CallContext, result: LocalVoiceTurnResult['kind']) => void;
+  };
 }
 
 const yes = new Set(['tak', 'tak proszę', 'tak prosze']);
 const no = new Set(['nie', 'nie podam inny numer']);
-const audioLimit = 3 * 8000;
+const contactAudioLimit = 3 * 8000;
+const conversationAudioLimit = 10 * 8000;
 const interruptionSamples = 480; // 60 ms of consecutive voiced audio at 8 kHz.
+const endOfUtteranceSamples = 3200;
 
 export function startContactDialogue(input: {
   call: CallContext;
@@ -39,10 +50,13 @@ export function startContactDialogue(input: {
   const { call, deps } = input;
   const contact = new TwilioContactInput(input);
   const abort = new AbortController();
-  const audio = Buffer.alloc(audioLimit);
+  const { localModel } = deps;
+  const audio = Buffer.alloc(localModel ? conversationAudioLimit : contactAudioLimit);
   let audioLength = 0;
   let quietSamples = 0;
   let voicedDuringPrompt = 0;
+  let discardingUtterance = false;
+  let conversation: ReturnType<typeof createLocalVoiceModelDialogue> | undefined;
   let recognizing: Buffer | null = null;
   let promptId = 0;
   let pendingPrompt: { mark: string; abort: AbortController; playing: boolean } | null = null;
@@ -50,6 +64,11 @@ export function startContactDialogue(input: {
 
   function fail() {
     if (!abort.signal.aborted) input.fail();
+  }
+
+  function reportTurn(result: LocalVoiceTurnResult['kind']) {
+    try { localModel?.onTurnResult(call, result); }
+    catch { fail(); }
   }
 
   function resetAudio() {
@@ -87,7 +106,10 @@ export function startContactDialogue(input: {
   async function ready() {
     stopPrompt();
     const ending = await deps.onContactReady(call, contact.submit.bind(contact), abort.signal);
-    if (!ending) return;
+    if (!ending) {
+      if (localModel && !abort.signal.aborted) conversation = createLocalVoiceModelDialogue(localModel.request);
+      return;
+    }
     try {
       if (abort.signal.aborted) return;
       goodbyeMark = String(++promptId);
@@ -100,6 +122,12 @@ export function startContactDialogue(input: {
     try {
       const text = await deps.recognize(utterance, abort.signal);
       if (abort.signal.aborted) return;
+      if (conversation && localModel) {
+        utterance.fill(0);
+        const result = await conversation.submit({ transcript: text, known: localModel.knownValues(call) });
+        if (!abort.signal.aborted) reportTurn(result.kind);
+        return;
+      }
       const normalized = text.normalize('NFC').toLocaleLowerCase('pl').replace(/[.,!]+/g, ' ').trim().replace(/\s+/g, ' ');
       if (yes.has(normalized)) {
         contact.confirmCallerId();
@@ -131,8 +159,17 @@ export function startContactDialogue(input: {
       }
     },
     media(frame: Buffer) {
-      if (abort.signal.aborted || contact.state !== 'CONFIRM_CALLER_ID' || recognizing !== null) return;
+      if (abort.signal.aborted || recognizing !== null || (!conversation && contact.state !== 'CONFIRM_CALLER_ID')) return;
       const voiced = phoneAudioRms(frame) >= 250;
+      if (discardingUtterance) {
+        quietSamples = voiced ? 0 : quietSamples + frame.length;
+        if (quietSamples >= endOfUtteranceSamples) {
+          discardingUtterance = false;
+          resetAudio();
+          reportTurn('REPEAT_DESCRIPTION');
+        }
+        return;
+      }
       if (pendingPrompt !== null) {
         if (!voiced) {
           if (audioLength > 0) resetAudio();
@@ -143,14 +180,15 @@ export function startContactDialogue(input: {
         if (abort.signal.aborted) return;
       }
       if (audioLength === 0 && !voiced) return;
-      if (audioLength + frame.length > audio.length) {
+      if (audioLength + frame.length > (conversation ? conversationAudioLimit : contactAudioLimit)) {
         resetAudio();
-        void prompt('CONFIRM_CALLER_ID').catch(fail);
+        if (conversation) discardingUtterance = true;
+        else void prompt('CONFIRM_CALLER_ID').catch(fail);
         return;
       }
       audioLength += frame.copy(audio, audioLength);
       quietSamples = voiced ? 0 : quietSamples + frame.length;
-      if (quietSamples >= 3200) {
+      if (quietSamples >= endOfUtteranceSamples) {
         const utterance = Buffer.from(audio.subarray(0, audioLength));
         resetAudio();
         void recognize(utterance).catch(fail);
@@ -163,6 +201,8 @@ export function startContactDialogue(input: {
     },
     close() {
       abort.abort();
+      conversation?.close();
+      conversation = undefined;
       stopPrompt();
       goodbyeMark = null;
       resetAudio();

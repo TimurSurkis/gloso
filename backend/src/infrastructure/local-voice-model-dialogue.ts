@@ -13,10 +13,10 @@ const markers = {
 
 type Field = keyof typeof markers;
 type Marker = (typeof markers)[Field];
-type KnownValues = Partial<Record<Field, readonly string[]>>;
+export type LocalVoiceKnownValues = Partial<Record<Field, readonly string[]>>;
 type ModelMessage = Readonly<{ role: 'user'; content: string }>;
-type ModelRequest = (messages: readonly ModelMessage[], signal: AbortSignal) => Promise<string>;
-type TurnResult =
+export type LocalVoiceModelRequest = (messages: readonly ModelMessage[], signal: AbortSignal) => Promise<string>;
+export type LocalVoiceTurnResult =
   | { kind: 'MODEL_REPLY'; text: string }
   | { kind: 'REPEAT_DESCRIPTION' | 'REPEAT_NAME' | 'REPEAT_PHONE' | 'BUSY' | 'CLOSED' | 'MODEL_UNAVAILABLE' };
 
@@ -39,7 +39,7 @@ function normalize(text: string): string {
   return text.normalize('NFC').toLocaleLowerCase('pl').trim().replace(/\s+/g, ' ');
 }
 
-function projectDescription(transcript: string, known: KnownValues): string | null {
+function projectDescription(transcript: string, known: LocalVoiceKnownValues): string | null {
   if (transcript.length > 2000 || transcript.includes('[') || transcript.includes(']')) return null;
 
   const substitutions = new Map<string, Marker | null>();
@@ -79,7 +79,7 @@ function projectDescription(transcript: string, known: KnownValues): string | nu
 }
 
 /** Create one per call. Private values are supplied by the local caller and never enter model history. */
-export function createLocalVoiceModelDialogue(requestModel: ModelRequest, options: {
+export function createLocalVoiceModelDialogue(requestModel: LocalVoiceModelRequest, options: {
   requestTimeoutMs?: number;
   onModelUnavailable?: () => Promise<void>;
 } = {}) {
@@ -92,7 +92,7 @@ export function createLocalVoiceModelDialogue(requestModel: ModelRequest, option
     history.length = 0;
   }
 
-  async function modelUnavailable(): Promise<TurnResult> {
+  async function modelUnavailable(): Promise<LocalVoiceTurnResult> {
     if (abort.signal.aborted) return { kind: 'CLOSED' };
     if (options.onModelUnavailable) {
       close();
@@ -101,7 +101,7 @@ export function createLocalVoiceModelDialogue(requestModel: ModelRequest, option
     return { kind: 'MODEL_UNAVAILABLE' };
   }
 
-  async function send(content: string): Promise<TurnResult> {
+  async function send(content: string): Promise<LocalVoiceTurnResult> {
     const message = { role: 'user', content } as const;
     inFlight = true;
     const deadline = new AbortController();
@@ -125,9 +125,9 @@ export function createLocalVoiceModelDialogue(requestModel: ModelRequest, option
   return {
     submit(turn: {
       transcript: string;
-      known: KnownValues;
+      known: LocalVoiceKnownValues;
       uncertainField?: 'name' | 'phone';
-    }): Promise<TurnResult> {
+    }): Promise<LocalVoiceTurnResult> {
       if (abort.signal.aborted) return Promise.resolve({ kind: 'CLOSED' });
       if (inFlight) return Promise.resolve({ kind: 'BUSY' });
       if (turn.uncertainField === 'name') return Promise.resolve({ kind: 'REPEAT_NAME' });

@@ -70,6 +70,8 @@ describe('runtime configuration', () => {
       TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`, TWILIO_AUTH_TOKEN: '2'.repeat(32),
       TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002',
       ELEVENLABS_SIP_USERNAME: 'agent', ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() };
+    expect(readConfig(env).twilioVoice?.voiceRuntime).toBe('sip');
+    expect(readConfig({ ...env, VOICE_RUNTIME: 'sip' }).twilioVoice?.voiceRuntime).toBe('sip');
     expect(readConfig(env).twilioVoice?.TWILIO_PUBLIC_ORIGIN).toBe(env.TWILIO_PUBLIC_ORIGIN);
     expect(readConfig(env).twilioSms).toBeUndefined();
     const sms = { TWILIO_API_KEY_SID: `SK${'3'.repeat(32)}`, TWILIO_API_KEY_SECRET: '4'.repeat(32),
@@ -122,6 +124,55 @@ describe('runtime configuration', () => {
       expect(() => readConfig({ ...env, ...changes })).toThrow('CONFIGURATION_INVALID');
     }
     expect(() => readConfig({ ...env, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+  });
+
+  it('selects Media Streams explicitly without requiring or accepting ElevenLabs settings', () => {
+    const env = { ...valid(), PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'media-streams',
+      TWILIO_PUBLIC_ORIGIN: 'https://voice.example', TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`,
+      TWILIO_AUTH_TOKEN: '2'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001',
+      TWILIO_TEST_CALLER_NUMBER: '+15005550002' };
+    const config = readConfig(env);
+    expect(config.twilioVoice?.voiceRuntime).toBe('media-streams');
+    expect(config.twilioVoice?.ELEVENLABS_SIP_USERNAME).toBeUndefined();
+    expect(config.twilioVoice?.ELEVENLABS_SIP_PASSWORD).toBeUndefined();
+    expect(config.twilioVoice?.ELEVENLABS_TOOLS_TOKEN).toBeUndefined();
+
+    for (const [key, value] of [
+      ['ELEVENLABS_SIP_USERNAME', 'agent'],
+      ['ELEVENLABS_SIP_PASSWORD', 'fixture'],
+      ['ELEVENLABS_TOOLS_TOKEN', newToken()],
+    ] as const) {
+      expect(() => readConfig({ ...env, [key]: value })).toThrow('CONFIGURATION_INVALID');
+    }
+    expect(() => readConfig({ ...env, ELEVENLABS_TOOLS_TOKEN: env.ADMIN_API_TOKEN }))
+      .toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...env, TWILIO_AUTH_TOKEN: env.ADMIN_API_TOKEN })).toThrow('CONFIGURATION_INVALID');
+    for (const changes of [
+      { MOCK_PROVIDER_URL: 'http://127.0.0.1:8080' },
+      { MOCK_CALL_EVENTS_TOKEN: newToken() },
+      { TOOLS_MOCK_TOKEN: newToken() },
+      { LOCAL_ADMIN_API: 'enabled' },
+      { LOCAL_ADMIN_FIXTURES_JSON: '{}' },
+      { TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN_VALUE' },
+      { TELEGRAM_CHAT_ID: '-100123' },
+      { TELEGRAM_API_URL: 'http://127.0.0.1:8080' },
+      { TWILIO_PUBLIC_ORIGIN: 'https://voice.example/path' },
+      { TWILIO_ACCOUNT_SID: 'invalid' },
+      { TWILIO_AUTH_TOKEN: 'invalid' },
+    ]) {
+      expect(() => readConfig({ ...env, ...changes })).toThrow('CONFIGURATION_INVALID');
+    }
+    expect(() => readConfig({ ...env, NODE_ENV: 'production' })).toThrow('PRODUCTION_NOT_SUPPORTED');
+  });
+
+  it('rejects an unsupported or non-Twilio voice runtime selector', () => {
+    expect(() => readConfig({ ...valid(), VOICE_RUNTIME: 'media-streams' })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...valid(), PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'mystery',
+      TWILIO_PUBLIC_ORIGIN: 'https://voice.example', TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`,
+      TWILIO_AUTH_TOKEN: '2'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001',
+      TWILIO_TEST_CALLER_NUMBER: '+15005550002', ELEVENLABS_SIP_USERNAME: 'agent',
+      ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() }))
+      .toThrow('CONFIGURATION_INVALID');
   });
 
   it('accepts a complete loopback Telegram target and rejects partial ones', () => {

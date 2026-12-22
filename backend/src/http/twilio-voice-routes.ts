@@ -20,10 +20,10 @@ const denial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent jest 
 const busyDenial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent prowadzi teraz inną rozmowę. Prosimy zadzwonić ponownie za chwilę.</Say><Hangup/></Response>';
 const terminal = new Set(['completed', 'busy', 'canceled', 'failed', 'no-answer']);
 
-export function twilioToolTransportVerifier(token: string,
+export function twilioToolTransportVerifier(token: string | undefined,
   repository: Pick<PgTwilioVoiceRepository, 'verifyConnectedTool'>): TransportVerifier {
   return async ({ authorization, sipCorrelation }) => {
-    if (sipCorrelation === undefined || !authenticateBearer(authorization ?? undefined, [token])) return null;
+    if (token === undefined || sipCorrelation === undefined || !authenticateBearer(authorization ?? undefined, [token])) return null;
     const callId = await repository.verifyConnectedTool(sipCorrelation);
     return callId === null ? null : { callId, providerProfileRef: twilioVoiceProfile };
   };
@@ -78,7 +78,19 @@ export async function signedTwilioForm(req: Request, res: Response, config: Twil
   } finally { bytes.fill(0); }
 }
 
-function dialTwiml(config: Readonly<TwilioVoiceConfig>, correlation: string, seconds: number) {
+type SipVoiceConfig = Readonly<TwilioVoiceConfig & {
+  voiceRuntime: 'sip';
+  ELEVENLABS_SIP_USERNAME: string;
+  ELEVENLABS_SIP_PASSWORD: string;
+  ELEVENLABS_TOOLS_TOKEN: string;
+}>;
+
+function isSipVoiceConfig(config: Readonly<TwilioVoiceConfig>): config is SipVoiceConfig {
+  return config.voiceRuntime === 'sip' && config.ELEVENLABS_SIP_USERNAME !== undefined
+    && config.ELEVENLABS_SIP_PASSWORD !== undefined && config.ELEVENLABS_TOOLS_TOKEN !== undefined;
+}
+
+function dialTwiml(config: SipVoiceConfig, correlation: string, seconds: number) {
   // Use the verified destination's test trunk; never send the actual caller ID to SIP.
   return `<Response><Dial callerId="+12025550101" timeout="15" timeLimit="${seconds}" record="do-not-record">`
     + `<Sip username="${xmlAttribute(config.ELEVENLABS_SIP_USERNAME)}" password="${xmlAttribute(config.ELEVENLABS_SIP_PASSWORD)}"`
@@ -96,6 +108,9 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
     const timer = setTimeout(() => { if (available(res)) unavailable(res); }, 6_000);
     timer.unref();
     try {
+      // Media Streams is selected explicitly but is wired by a later rollout
+      // stage. Do not silently fall through to the legacy SIP route meanwhile.
+      if (!isSipVoiceConfig(config)) { unavailable(res); return; }
       const fields = await signedTwilioForm(req, res, config, twilioInboundPath);
       if (!fields || !available(res)) return;
       const sid = fields.get('CallSid') ?? '';
@@ -169,7 +184,8 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
       if (req.originalUrl !== toolsFinishPath) { res.status(404).end(); return; }
       const auth = req.headersDistinct.authorization;
       const correlation = req.headersDistinct['x-gloso-probe-correlation'];
-      if (auth?.length !== 1 || !authenticateBearer(auth[0], [config.ELEVENLABS_TOOLS_TOKEN]) || correlation?.length !== 1) {
+      if (config.ELEVENLABS_TOOLS_TOKEN === undefined || auth?.length !== 1
+        || !authenticateBearer(auth[0], [config.ELEVENLABS_TOOLS_TOKEN]) || correlation?.length !== 1) {
         res.set('Connection', 'close').status(403).json({ code: 'FORBIDDEN' }); return;
       }
       if (!isReady()) { unavailable(res); return; }

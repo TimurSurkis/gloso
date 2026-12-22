@@ -150,6 +150,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
 
   router.post(twilioProgressPath, async (req, res) => {
     try {
+      if (!isSipVoiceConfig(config)) { unavailable(res); return; }
       const fields = await signedTwilioForm(req, res, config, twilioProgressPath);
       if (!fields || !available(res)) return;
       if (!isReady()) { unavailable(res); return; }
@@ -181,6 +182,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
 
   router.post(toolsFinishPath, async (req, res) => {
     try {
+      if (!isSipVoiceConfig(config)) { unavailable(res); return; }
       if (req.originalUrl !== toolsFinishPath) { res.status(404).end(); return; }
       const auth = req.headersDistinct.authorization;
       const correlation = req.headersDistinct['x-gloso-probe-correlation'];

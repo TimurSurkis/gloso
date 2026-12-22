@@ -562,6 +562,8 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         const swappedClosed = once(swapped, 'close');
         peer(swapped, relayStream, relayCall, token(calendarXml));
         expect((await swappedClosed)[0]).toBe(1008);
+        expect(createEvent).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
 
         const calendarSocket = connect();
         const relaySocket = connect();
@@ -595,7 +597,6 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           expect(relay.clears).toEqual([]); // Interrupted before any clip was queued.
           releaseSynthesis();
         }
-        relay.press('500111333#', calendarStream);
         relay.press('000000000#');
         await vi.waitFor(() => expect(relay.seen).toEqual(['CONFIRM_CALLER_ID', 'ENTER_CONTACT', 'INVALID_CONTACT']), timing);
         expect(createEvent).not.toHaveBeenCalled();

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { expect, it, vi } from 'vitest';
 import { readConfig } from '../../src/config.js';
 import { createApp } from '../../src/http/app.js';
+import type { TwilioVoiceDependencies } from '../../src/http/twilio-voice-routes.js';
 import { toolsFinishPath, twilioInboundPath, twilioProgressPath, twilioToolTransportVerifier } from '../../src/http/twilio-voice-routes.js';
 import { AesGcmAuditCodec } from '../../src/infrastructure/audit-codec.js';
 import { AuditBudgetStore, registerAuditKey } from '../../src/infrastructure/database/audit-budget.js';
@@ -29,6 +30,24 @@ const config = readConfig({
   ELEVENLABS_SIP_USERNAME: 'voice-test', ELEVENLABS_SIP_PASSWORD: 'a&"<', ELEVENLABS_TOOLS_TOKEN: '4'.repeat(64),
   TWILIO_API_KEY_SID: `SK${'1'.repeat(32)}`, TWILIO_API_KEY_SECRET: '9'.repeat(32),
   TWILIO_MESSAGING_SERVICE_SID: `MG${'1'.repeat(32)}`, TWILIO_SMS_TEST_RECIPIENT: '+48500111222',
+});
+
+it('keeps legacy Twilio routes fail-closed when Media Streams is selected', async () => {
+  const mediaConfig = readConfig({ NODE_ENV: 'test', PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'media-streams',
+    ADMIN_API_TOKEN: '1'.repeat(64), TWILIO_PUBLIC_ORIGIN: 'https://voice.example',
+    TWILIO_ACCOUNT_SID: `AC${'2'.repeat(32)}`, TWILIO_AUTH_TOKEN: '3'.repeat(32),
+    TWILIO_VOICE_NUMBER: '+15005550001', TWILIO_TEST_CALLER_NUMBER: '+15005550002' });
+  const server = createApp({ config: mediaConfig, isReady: () => true, reportInternalError: vi.fn(),
+    twilioVoice: { config: mediaConfig.twilioVoice } as TwilioVoiceDependencies }).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const path of [twilioInboundPath, twilioProgressPath, toolsFinishPath]) {
+      const response = await fetch(origin + path, { method: 'POST' });
+      expect(response.status, path).toBe(503);
+      await response.body?.cancel();
+    }
+  } finally { await new Promise<void>((done) => server.close(() => done())); }
 });
 
 it('discovers a unique dialed child after missing all callbacks and keeps an absent child unresolved', async () => {

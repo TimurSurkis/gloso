@@ -59,17 +59,31 @@ async function used(d: Fixture): Promise<string> {
 }
 
 describe('mock metadata-only recovery of lost AI completion (D-079/D-080)', () => {
-  it('keeps capacity after a Media Streams socket loss and settles only independently verified AI time', async () => {
+  it('keeps usage pending after restart when the in-memory Media Streams binding is gone', async () => {
+    await withLifecycleFixture(async (d) => {
+      await d.apply({ type: 'CONNECTED', startedAt: d.start });
+      // A restarted worker has no StreamSid evidence and must not synthesize an ENDED fact.
+      await d.apply({ type: 'END_UNCONFIRMED' });
+      expect(await d.session()).toMatchObject({ aiState: 'END_UNCONFIRMED', usageState: 'PENDING', chargedMinutes: null });
+      expect(await gate(d)).toBe('BUSY');
+      expect(await used(d)).toBe('39');
+    });
+  });
+
+  it('keeps StreamSid in memory only and leaves recovery UNKNOWN until independent Twilio proof arrives', async () => {
     await withLifecycleFixture(async (d) => {
       const origin = 'https://voice.example.test';
       const accountSid = `AC${'1'.repeat(32)}`;
       const callSid = `CA${'2'.repeat(32)}`;
       const streamSid = `MZ${'3'.repeat(32)}`;
+      const childCallSid = `CA${'4'.repeat(32)}`;
       const number = '+15005550111';
       const caller = '+12025550190';
       const token = randomBytes(32).toString('hex');
       const sign = (message: string) => createHmac('sha1', token).update(message).digest('base64');
-      const binding = await bindCall(d, { profileRef: 'fixture', callRef: callSid, aiRef: streamSid });
+      // provider_ai_ref remains the Twilio child CallSid. StreamSid is only
+      // available in the live process and is never used for lifecycle recovery.
+      const binding = await bindCall(d, { profileRef: 'fixture', callRef: callSid, aiRef: childCallSid });
       await d.client.query(`UPDATE tenant_config SET voice_phone=$1,voice_profile_ref='fixture',
         agent_ref='fixture-agent',agent_profile_ref='fixture',employee_phone='+15005550112',sms_profile_ref='fixture',
         schedule=$2 WHERE tenant_id=$3`, [number, { schema_version: 1,
@@ -132,20 +146,18 @@ describe('mock metadata-only recovery of lost AI completion (D-079/D-080)', () =
         const closed = once(socket, 'close');
         socket.terminate();
         expect((await closed)[0]).toBe(1006);
-        await vi.waitFor(() => expect(media.streamTiming(callSid)).toMatchObject({
-          state: 'INCOMPLETE', detachReason: 'SOCKET_LOST', twilioStoppedAt: null,
-        }));
+        await vi.waitFor(() => expect(media.streamTiming(callSid)).toBeNull());
         await recovery.runOnce();
         expect(inspect).toHaveBeenCalledExactlyOnceWith(binding);
         expect(await d.session()).toMatchObject({ aiState: 'END_UNCONFIRMED', usageState: 'PENDING', chargedMinutes: null });
+        expect(await d.session().then((session) => session.aiState)).not.toBe('ENDED');
         expect(await gate(d)).toBe('BUSY');
         expect(await nextCall()).toMatchObject({ status: 'REJECTED', reason: 'AI_BUSY' });
         expect(await used(d)).toBe('39');
 
         const streamStoppedAt = new Date();
-        expect(await callback('stream-stopped', streamStoppedAt)).toBe(204);
-        expect(await callback('stream-stopped', streamStoppedAt)).toBe(204);
-        expect(media.streamTiming(callSid)?.state).toBe('COMPARABLE');
+        expect(await callback('stream-stopped', streamStoppedAt)).toBe(403);
+        expect(await callback('stream-stopped', streamStoppedAt)).toBe(403);
         await recovery.runOnce();
         expect(await gate(d)).toBe('BUSY');
         expect(await used(d)).toBe('39');

@@ -41,6 +41,7 @@ export function startContactDialogue(input: {
   from: string | null;
   allowedCountries: readonly string[] | null;
   deps: ContactDialogueDependencies;
+  abortController?: AbortController;
   onReady?: () => void;
   play: (audio: Buffer, mark: string) => void;
   clear: () => void;
@@ -49,7 +50,7 @@ export function startContactDialogue(input: {
 }) {
   const { call, deps } = input;
   const contact = new TwilioContactInput(input);
-  const abort = new AbortController();
+  const abort = input.abortController ?? new AbortController();
   const { localModel } = deps;
   const audio = Buffer.alloc(localModel ? conversationAudioLimit : contactAudioLimit);
   let audioLength = 0;
@@ -147,6 +148,7 @@ export function startContactDialogue(input: {
   input.onReady?.();
   void prompt(contact.state === 'CONFIRM_CALLER_ID' ? 'CONFIRM_CALLER_ID' : 'ENTER_CONTACT').catch(fail);
   return {
+    signal: abort.signal,
     mark(name: string) {
       if (name === goodbyeMark) {
         goodbyeMark = null;

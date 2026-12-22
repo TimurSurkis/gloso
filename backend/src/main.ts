@@ -1,4 +1,5 @@
 import { ConfigurationError, readConfig } from './config.js';
+import { Router } from 'express';
 import { Client, Pool } from 'pg';
 import { createSafeLog } from './infrastructure/safe-log.js';
 import { createApp } from './http/app.js';
@@ -65,6 +66,8 @@ import { TwilioVoiceApi, twilioVoiceProfile } from './infrastructure/twilio-voic
 import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-repository.js';
 import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
+import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
+import { makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -93,6 +96,9 @@ try {
   let tools: ToolsDependencies | RelayToolsDependencies | undefined;
   let mockCallEvents: MockCallEventsDependencies | undefined;
   let twilioVoice: TwilioVoiceDependencies | undefined;
+  let mediaStreams: MediaStreamsDependencies | undefined;
+  let attachedMediaStreams: ReturnType<typeof attachLocalTwilioMediaStreams> | undefined;
+  const mediaStreamsRouter = config.twilioVoice?.voiceRuntime === 'media-streams' ? Router() : undefined;
   let reconciler: ReconcileRecovery | undefined;
   let alertLoop: BackgroundScanLoop | undefined;
   let callRecoveryLoop: BackgroundScanLoop | undefined;
@@ -110,6 +116,47 @@ try {
       checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
     }, holidays);
     twilioVoice = { config: voice, api, repository, admit, apply, reserve };
+    if (voice.voiceRuntime === 'media-streams') {
+      const speech = await makeLocalContactSpeech({
+        whisperSmallPort: Number(process.env['VOICE_WHISPER_SMALL_PORT'] ?? '8179'),
+        piperBinary: process.env['VOICE_PIPER_BIN'] ?? '',
+        piperModel: process.env['VOICE_PIPER_REPLY_MODEL'] ?? '',
+      });
+      mediaStreams = {
+        config: voice,
+        async admit({ callSid, to, from }) {
+          if (to !== voice.TWILIO_VOICE_NUMBER || !startup.isReady()) return null;
+          const occurredAt = await api.freshInbound(callSid, from ?? '', to);
+          if (occurredAt === null) return null;
+          const tenantId = await repository.tenantForNumber(to);
+          if (tenantId === null) return null;
+          const result = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile,
+            providerIncomingIdentity: callSid }, {
+            binding: { profileRef: twilioVoiceProfile, callRef: callSid, aiRef: null },
+            occurredAt, expectedVoiceNumber: to,
+          });
+          if (result.status !== 'ADMITTED') return null;
+          return { call: { tenantId, callId: result.callId, binding: callSid }, allowedCountries: null,
+            expiresAt: result.aiDeadlineAt.getTime() };
+        },
+        ...speech,
+        async onContactReady(_call, _submit, signal) {
+          return { goodbye: await speech.synthesizeGoodbye(signal) };
+        },
+        async onReady(context, occurredAt) {
+          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
+            { type: 'CONNECTED', startedAt: occurredAt }, await reserve());
+        },
+        async onUnconfirmedEnd(context) {
+          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
+            { type: 'END_UNCONFIRMED' }, await reserve());
+        },
+        async onStreamStopped(context, occurredAt) {
+          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
+            { type: 'ENDED', presence: 'UNKNOWN', endedAt: occurredAt }, await reserve());
+        },
+      };
+    }
     if (config.twilioSms !== undefined) {
       const sms = new TwilioSmsPort(voice.TWILIO_ACCOUNT_SID, config.twilioSms);
       const operations = new PgCallOperationRepository(adminPool, keys, codec);
@@ -139,7 +186,7 @@ try {
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);
     callRecoveryLoop = new BackgroundScanLoop(async () => {
-      await unboundRecovery.runOnce();
+      if (voice.voiceRuntime === 'sip') await unboundRecovery.runOnce();
       await callRecovery.runOnce();
     }, () => log('CALL_RECONCILIATION_FAILED'));
   }
@@ -220,7 +267,12 @@ try {
     ...(tools === undefined ? {} : { tools }),
     ...(mockCallEvents === undefined ? {} : { mockCallEvents }),
     ...(twilioVoice === undefined ? {} : { twilioVoice }),
+    ...(mediaStreamsRouter === undefined ? {} : { twilioMediaStreams: mediaStreamsRouter }),
   }));
+  if (mediaStreams !== undefined && mediaStreamsRouter !== undefined) {
+    attachedMediaStreams = attachLocalTwilioMediaStreams(server, mediaStreams);
+    mediaStreamsRouter.use(attachedMediaStreams.router);
+  }
   // DB/key preparation is real and opt-in; missing keys leave readiness false.
   // Ordinary DATABASE_URL is never read. Migrations are never run at startup.
   server.listen(config.port, config.host, () => log('SERVER_STARTED'));
@@ -230,6 +282,7 @@ try {
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    attachedMediaStreams?.close();
     startup.stop();
     maintenance?.stop();
     alertLoop?.stop();

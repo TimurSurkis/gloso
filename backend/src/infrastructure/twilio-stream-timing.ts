@@ -70,5 +70,12 @@ export function trackTwilioStreamTiming() {
         twilioReportedError: observed?.reportedError ?? false,
       };
     },
+    clear() {
+      callbacks.clear();
+      boundSid = null;
+      readyAt = null;
+      detachedAt = null;
+      detachReason = null;
+    },
   };
 }

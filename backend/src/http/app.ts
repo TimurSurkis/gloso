@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Router as ExpressRouter } from 'express';
 import type { ErrorRequestHandler } from 'express';
 import { assertLocalRuntime } from '../config.js';
 import type { RuntimeConfig } from '../config.js';
@@ -21,6 +22,8 @@ export interface AppDependencies {
   readonly tools?: ToolsDependencies | RelayToolsDependencies;
   readonly mockCallEvents?: MockCallEventsDependencies;
   readonly twilioVoice?: TwilioVoiceDependencies;
+  /** A live local Media Streams router is installed only for the explicit runtime. */
+  readonly twilioMediaStreams?: ExpressRouter;
 }
 
 export function createApp(dependencies: AppDependencies): express.Express {
@@ -88,6 +91,8 @@ export function createApp(dependencies: AppDependencies): express.Express {
       dependencies.isReady, dependencies.reportInternalError));
   }
   if (dependencies.config.providerMode === 'twilio' && dependencies.twilioVoice !== undefined) {
+    if (dependencies.twilioVoice.config.voiceRuntime === 'media-streams'
+      && dependencies.twilioMediaStreams !== undefined) app.use(dependencies.twilioMediaStreams);
     app.use(twilioVoiceRoutes(dependencies.twilioVoice, dependencies.isReady));
   }
 

@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { once } from 'node:events';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPiperSynthesizer, generateReply, localVoiceEngineLimits, ProbeFailure, runPiperProcess,
   transcribe } from '../../src/infrastructure/local-voice-engines.js';
@@ -116,12 +117,14 @@ describe('local voice engine adapters', () => {
 
   it('synthesizes bounded phone audio and hides process errors while retaining per-call cancellation', async () => {
     const runner = vi.fn(async (_binary, _args, _input, _options) => Buffer.from([0xe0, 0x01, 0x20, 0x02]));
-    const synthesize = createPiperSynthesizer(process.execPath, 'C:\\voice\\pl.onnx', 16_000, runner);
+    const binary = resolve('fake-piper');
+    const model = resolve('pl_PL.onnx');
+    const synthesize = createPiperSynthesizer(binary, model, 16_000, runner);
     const controller = new AbortController();
     const clip = await synthesize('Synthetic prompt.', controller.signal);
     expect(clip.length).toBe(1);
-    expect(runner).toHaveBeenCalledExactlyOnceWith(process.execPath,
-      ['--model', 'C:\\voice\\pl.onnx', '--output-raw', '--sentence-silence', '0'],
+    expect(runner).toHaveBeenCalledExactlyOnceWith(binary,
+      ['--model', model, '--output-raw', '--sentence-silence', '0'],
       'Synthetic prompt.\n', expect.objectContaining({
         timeoutMs: localVoiceEngineLimits.piperTimeoutMs,
         maxOutputBytes: localVoiceEngineLimits.piperMaxOutputBytes,
@@ -130,7 +133,7 @@ describe('local voice engine adapters', () => {
     clip.fill(0);
 
     const failing = vi.fn(async () => { throw new Error('stderr PII_SENTINEL'); });
-    const safeSynthesize = createPiperSynthesizer(process.execPath, 'C:\\voice\\pl.onnx', 16_000, failing);
+    const safeSynthesize = createPiperSynthesizer(binary, model, 16_000, failing);
     try {
       await safeSynthesize('Synthetic prompt.');
       expect.unreachable();

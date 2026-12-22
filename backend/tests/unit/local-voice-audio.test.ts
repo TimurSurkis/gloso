@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { decodeMuLaw, encodeMuLaw, firstAudibleSample, markSyntheticSpeechEnd, pcmToPhoneAudio,
-  phoneAudioToWav, replaySyntheticPhoneAudio } from '../../scripts/local-voice-audio.js';
+import { decodeMuLaw, encodeMuLaw, firstAudibleSample, localVoiceAudioLimits,
+  markSyntheticSpeechEnd, pcmToPhoneAudio, phoneAudioToWav, replaySyntheticPhoneAudio }
+  from '../../src/infrastructure/local-voice-audio.js';
 
 describe('local voice phone audio', () => {
   it('uses G.711 μ-law silence and signed endpoint values', () => {
@@ -45,5 +46,32 @@ describe('local voice phone audio', () => {
     expect(result.phone).toHaveLength(1920 + 3200);
     expect(() => markSyntheticSpeechEnd(leading)).toThrow('SILENT_FIXTURE');
     expect(() => firstAudibleSample(leading)).toThrow('SILENT_RESPONSE');
+  });
+
+  it('rejects empty, malformed, unsupported-rate, and oversized PCM/phone audio with safe codes', () => {
+    expect(() => pcmToPhoneAudio(Buffer.alloc(2), 16_000)).toThrow('INVALID_PCM_AUDIO');
+    const invalidPcm: Array<[Buffer, number]> = [
+      [Buffer.alloc(0), 16_000],
+      [Buffer.from([1]), 16_000],
+      [Buffer.alloc(2), 7_999],
+      [Buffer.alloc(2), 48_001],
+      [Buffer.alloc(localVoiceAudioLimits.maxPcmBytes + 2), 16_000],
+      [Buffer.alloc(localVoiceAudioLimits.maxPhoneAudioBytes * 2 + 2), 8_000],
+    ];
+    for (const [pcm, sampleRate] of invalidPcm) {
+      expect(() => pcmToPhoneAudio(pcm, sampleRate)).toThrow('INVALID_PCM_AUDIO');
+    }
+    expect(() => phoneAudioToWav(Buffer.alloc(0))).toThrow('INVALID_PHONE_AUDIO');
+    expect(() => phoneAudioToWav(Buffer.alloc(localVoiceAudioLimits.maxPhoneAudioBytes + 1)))
+      .toThrow('INVALID_PHONE_AUDIO');
+    expect(() => firstAudibleSample(Buffer.alloc(0))).toThrow('INVALID_PHONE_AUDIO');
+    expect(() => markSyntheticSpeechEnd(Buffer.alloc(0))).toThrow('INVALID_PHONE_AUDIO');
+  });
+
+  it('rejects invalid fixture marks and keeps silence errors fixed and safe', async () => {
+    const silent = Buffer.alloc(160, 0xff);
+    await expect(replaySyntheticPhoneAudio(silent, 0)).rejects.toThrow('INVALID_FIXTURE_MARK');
+    expect(() => markSyntheticSpeechEnd(silent)).toThrow('SILENT_FIXTURE');
+    expect(() => firstAudibleSample(silent)).toThrow('SILENT_RESPONSE');
   });
 });

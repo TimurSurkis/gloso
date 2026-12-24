@@ -10,6 +10,7 @@ import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath }
 import type { MediaStreamsDependencies } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
+import type { CallLocalBookingPayload, CallLocalRelayPayload } from '../../src/infrastructure/call-local-voice-action-port.js';
 
 const origin = 'https://voice.example.test';
 const accountSid = `AC${'1'.repeat(32)}`;
@@ -243,6 +244,40 @@ it('creates an immutable call-local trusted context with a one-shot action budge
   });
 });
 
+it('binds the post-contact action port to the authenticated call and selected contact', async () => {
+  const book = vi.fn(async () => ({ status: 200, body: { status: 'BOOKED' } }));
+  const relay = vi.fn(async () => ({ status: 200,
+    body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
+  const results: unknown[] = [];
+  await withCall({ actionUseCases: { book: book as never, relay: relay as never },
+    async onContactReady(_call, _submit, _signal, actions) {
+      if (!actions) throw new Error('ACTION_PORT_UNAVAILABLE');
+      results.push(await actions.book({ client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+        problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot',
+        tenant_id: 'forged-tenant', call_id: 'forged-call', contact_phone: '+19995550123' } as never));
+      const request: CallLocalBookingPayload = { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+        problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot' };
+      results.push(await actions.book(request));
+      const relayRequest: CallLocalRelayPayload = { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+        problem_description: 'Świeci się kontrolka oleju.', preferred_time: { kind: 'ANY' },
+        intent: 'NEW_REQUEST', relay_token: null };
+      results.push(await actions.relay(relayRequest));
+    },
+  }, async ({ peer }) => {
+    peer.sayYes();
+    await vi.waitFor(() => expect(results).toHaveLength(3));
+    expect(results).toEqual([
+      { status: 'INVALID_PAYLOAD' },
+      { status: 'COMPLETED', action: 'BOOKING', result: 'BOOKED' },
+      { status: 'ATTEMPT_ALREADY_USED' },
+    ]);
+    expect(book).toHaveBeenCalledExactlyOnceWith({ tenantId: 'tenant', callId: 'call', binding: callSid },
+      { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+        problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot', contact_phone: '+12025550190' });
+    expect(relay).not.toHaveBeenCalled();
+  });
+});
+
 it('settles only after signed started and stopped evidence for the bound StreamSid', async () => {
   const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
   const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();
@@ -258,6 +293,34 @@ it('settles only after signed started and stopped evidence for the bound StreamS
     expect(onUnconfirmedEnd).not.toHaveBeenCalled();
     expect(onReady.mock.calls[0]![0].signal.aborted).toBe(true);
     expect((await once(socket, 'close'))[0]).toBe(1000);
+  });
+});
+
+it('serializes concurrent signed stop callbacks and permits retry after settlement storage failure', async () => {
+  let finishSettlement!: () => void;
+  const settlement = new Promise<void>((resolve) => { finishSettlement = resolve; });
+  const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
+  const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>()
+    .mockRejectedValueOnce(new Error('private database detail'))
+    .mockImplementationOnce(() => settlement);
+  await withCall({ onReady, onUnconfirmedEnd, onStreamStopped }, async ({ socket, callback }) => {
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    const startedAt = new Date(Date.now() - 100).toISOString();
+    const stoppedAt = new Date().toISOString();
+    expect(await callback('stream-started', startedAt)).toBe(204);
+    expect(await callback('stream-stopped', stoppedAt)).toBe(503);
+    const close = once(socket, 'close');
+    const first = callback('stream-stopped', stoppedAt);
+    await vi.waitFor(() => expect(onStreamStopped).toHaveBeenCalledTimes(2));
+    const duplicate = callback('stream-stopped', stoppedAt);
+    await Promise.resolve();
+    expect(onStreamStopped).toHaveBeenCalledTimes(2);
+    finishSettlement();
+    await Promise.all([first, duplicate]);
+    expect(onStreamStopped).toHaveBeenCalledTimes(2);
+    expect(onUnconfirmedEnd).not.toHaveBeenCalled();
+    expect((await close)[0]).toBe(1000);
   });
 });
 

@@ -39,7 +39,7 @@ import { HttpCalendarPort } from './infrastructure/http-calendar-port.js';
 import { GoogleCalendarPort, googleStagingProfile } from './infrastructure/google-calendar-port.js';
 import { UnconfiguredCalendarPort } from './infrastructure/unconfigured-calendar-port.js';
 import { AuditBudgetStore } from './infrastructure/database/audit-budget.js';
-import type { RelayToolsDependencies, ToolsDependencies } from './http/tools-routes.js';
+import { createTools, type RelayToolsDependencies, type ToolsDependencies } from './http/tools-routes.js';
 import { PgCallOperationRepository } from './infrastructure/database/call-operation-repository.js';
 import { ClaimOperation, AuthorizeOperation, FinalizeOperation } from './modules/calls/application/manage-operation.js';
 import { DispatchBooking } from './modules/bookings/application/dispatch-booking.js';
@@ -68,6 +68,7 @@ import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
 import { makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
+import type { CallLocalVoiceActionUseCases } from './infrastructure/call-local-voice-action-port.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
 
@@ -97,6 +98,7 @@ try {
   let mockCallEvents: MockCallEventsDependencies | undefined;
   let twilioVoice: TwilioVoiceDependencies | undefined;
   let mediaStreams: MediaStreamsDependencies | undefined;
+  let voiceActionUseCases: CallLocalVoiceActionUseCases | undefined;
   let attachedMediaStreams: ReturnType<typeof attachLocalTwilioMediaStreams> | undefined;
   const mediaStreamsRouter = config.twilioVoice?.voiceRuntime === 'media-streams' ? Router() : undefined;
   let reconciler: ReconcileRecovery | undefined;
@@ -140,7 +142,13 @@ try {
             expiresAt: result.aiDeadlineAt.getTime() };
         },
         ...speech,
-        async onContactReady(_call, _submit, signal) {
+        actionUseCases: {
+          book: (call, body) => voiceActionUseCases?.book(call, body)
+            ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
+          relay: (call, body) => voiceActionUseCases?.relay(call, body)
+            ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
+        },
+        async onContactReady(_call, _submit, signal, _actions) {
           return { goodbye: await speech.synthesizeGoodbye(signal) };
         },
         async onReady(context, occurredAt) {
@@ -182,6 +190,10 @@ try {
           new FinalizeOperation(operations), calendar, reconciler, { sms });
         tools = { ...relayTools, dispatchBooking, slotToken: new HmacSlotToken(keys), calendar, holidays };
       }
+    }
+    if (mediaStreams !== undefined && tools !== undefined) {
+      const handlers = createTools(tools);
+      voiceActionUseCases = { book: handlers.book, relay: handlers.relay };
     }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);

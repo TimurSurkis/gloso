@@ -1,6 +1,8 @@
 import { phoneAudioRms } from './mu-law.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { TwilioContactInput } from './twilio-contact-input.js';
+import { createCallLocalVoiceActionPort, type CallLocalVoiceActionPort, type CallLocalVoiceActionUseCases,
+  type CallLocalVoiceContext } from './call-local-voice-action-port.js';
 import {
   createLocalVoiceModelDialogue, type LocalVoiceKnownValues, type LocalVoiceModelRequest, type LocalVoiceTurnResult,
 } from './local-voice-model-dialogue.js';
@@ -19,7 +21,9 @@ export interface ContactDialogueDependencies {
     call: CallContext,
     submit: TwilioContactInput['submit'],
     audioSignal: AbortSignal,
+    actions: CallLocalVoiceActionPort | undefined,
   ) => Promise<void | { goodbye: Buffer }>;
+  readonly actionUseCases?: CallLocalVoiceActionUseCases;
   /** Optional local dialogue after contact selection. Values come from call-local, trusted state. */
   readonly localModel?: {
     readonly request: LocalVoiceModelRequest;
@@ -42,6 +46,7 @@ export function startContactDialogue(input: {
   allowedCountries: readonly string[] | null;
   deps: ContactDialogueDependencies;
   abortController?: AbortController;
+  trustedContext?: CallLocalVoiceContext;
   onReady?: () => void;
   play: (audio: Buffer, mark: string) => void;
   clear: () => void;
@@ -106,7 +111,10 @@ export function startContactDialogue(input: {
 
   async function ready() {
     stopPrompt();
-    const ending = await deps.onContactReady(call, contact.submit.bind(contact), abort.signal);
+    const actions = input.trustedContext === undefined || deps.actionUseCases === undefined ? undefined
+      : createCallLocalVoiceActionPort({ context: input.trustedContext,
+        submitContact: contact.submit.bind(contact), useCases: deps.actionUseCases });
+    const ending = await deps.onContactReady(call, contact.submit.bind(contact), abort.signal, actions);
     if (!ending) {
       if (localModel && !abort.signal.aborted) conversation = createLocalVoiceModelDialogue(localModel.request);
       return;

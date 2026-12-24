@@ -5,6 +5,7 @@ import { Router } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { startContactDialogue, type ContactDialogueDependencies } from '../infrastructure/twilio-contact-dialogue.js';
+import type { CallLocalVoiceContext } from '../infrastructure/call-local-voice-action-port.js';
 import { trackTwilioStreamTiming, type StreamDetachReason } from '../infrastructure/twilio-stream-timing.js';
 import { twilioCallSid, xmlAttribute } from '../infrastructure/twilio-voice-api.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
@@ -55,15 +56,8 @@ interface Admission {
   readonly expiresAt: number;
 }
 
-export interface MediaStreamTrustedContext {
-  readonly accountSid: string;
-  readonly callSid: string;
-  readonly streamSid: string;
-  readonly tenantId: string;
-  readonly callId: string;
-  readonly signal: AbortSignal;
+export interface MediaStreamTrustedContext extends CallLocalVoiceContext {
   /** A call-local one-shot gate for a future Calendar/Relay dispatch. */
-  readonly claimExternalAction: () => boolean;
 }
 
 interface StreamGrant {
@@ -76,6 +70,7 @@ interface StreamGrant {
   context: MediaStreamTrustedContext | null;
   socket: WebSocket | null;
   close: (() => void) | null;
+  settling: boolean;
   terminalApplied: boolean;
   readyApplied: boolean;
   providerEvidence: { streamSid: string | null; startedAt: number | null; stoppedAt: number | null; conflicted: boolean };
@@ -113,11 +108,16 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
   async function settleIfProven(grant: StreamGrant) {
     const evidence = grant.providerEvidence;
     const context = grant.context;
-    if (!grant.readyApplied || grant.terminalApplied || evidence.conflicted || context === null || evidence.streamSid !== context.streamSid
+    if (!grant.readyApplied || grant.settling || grant.terminalApplied || evidence.conflicted || context === null || evidence.streamSid !== context.streamSid
       || evidence.startedAt === null || evidence.stoppedAt === null || evidence.stoppedAt < evidence.startedAt) return;
-    await deps.onStreamStopped?.(context, new Date(evidence.stoppedAt));
-    grant.terminalApplied = true;
-    grant.close?.();
+    grant.settling = true;
+    try {
+      await deps.onStreamStopped?.(context, new Date(evidence.stoppedAt));
+      grant.terminalApplied = true;
+      grant.close?.();
+    } finally {
+      grant.settling = false;
+    }
   }
 
   router.post(twilioInboundPath, async (req, res) => {
@@ -158,7 +158,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           forget.unref();
           grant = { admission: boundedAdmission, expires, forget, name: `gloso-${randomBytes(16).toString('hex')}`,
             timing: trackTwilioStreamTiming(), finished: false, context: null, socket: null, close: null,
-            terminalApplied: false, readyApplied: false,
+            settling: false, terminalApplied: false, readyApplied: false,
             providerEvidence: { streamSid: null, startedAt: null, stoppedAt: null, conflicted: false },
             pending: { token: randomBytes(32).toString('hex'), from, to } };
           grants.set(callSid, grant);
@@ -340,6 +340,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         try {
           dialogue = startContactDialogue({
           call: grant.admission.call, streamSid, from, allowedCountries: grant.admission.allowedCountries, deps,
+          trustedContext: trusted,
           abortController: callAbort,
           onReady: () => {
             grant.timing.bind(start.streamSid);

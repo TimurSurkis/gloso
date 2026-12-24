@@ -135,3 +135,15 @@ it('stops waiting when the caller disconnects without playing or hanging up agai
   expect(play).not.toHaveBeenCalled();
   expect(hangUp).not.toHaveBeenCalled();
 });
+
+it('keeps local model engine failures typed and never selects a SIP/provider fallback', async () => {
+  const model = vi.fn(async () => { throw new Error('caller PII; raw stderr; provider secret'); });
+  const failure = vi.fn(async () => {});
+  const dialogue = createLocalVoiceModelDialogue(model, { onModelUnavailable: failure });
+  const result = await dialogue.submit({ transcript: 'Piszczą hamulce.', known: {} });
+  expect(result).toEqual({ kind: 'MODEL_UNAVAILABLE' });
+  expect(JSON.stringify(result)).not.toMatch(/PII|stderr|secret/);
+  expect(failure).toHaveBeenCalledOnce();
+  expect(failure).toHaveBeenCalledWith();
+  expect(model).toHaveBeenCalledExactlyOnceWith([{ role: 'user', content: 'Piszczą hamulce.' }], expect.any(AbortSignal));
+});

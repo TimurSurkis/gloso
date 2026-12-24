@@ -300,7 +300,8 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
   });
 
   // ---- POST /tools/availability ----
-  if (booking !== undefined) handler('/tools/availability', TOOLS_BODY_LIMIT, async (_request, body, context) => {
+  const availability = async (context: CallContext, body: unknown) => {
+    if (booking === undefined) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
     const req = parseAvailabilityRequest(body);
     const state = await readAvailabilityState(deps.pool, context.tenantId, context.callId);
     if (state === null) throw new ToolError(410, 'CALL_CONTEXT_EXPIRED');
@@ -396,7 +397,9 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
     } catch { throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE'); }
     return { status: 200, body: { status: 'SLOTS_AVAILABLE', slots, truncated,
       next_range_start: truncated ? candidates[req.limit]!.start.toISOString() : null } };
-  });
+  };
+  if (booking !== undefined) handler('/tools/availability', TOOLS_BODY_LIMIT,
+    (_request, body, context) => availability(context, body));
 
   const book = async (context: CallContext, body: unknown) => {
     if (booking === undefined) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
@@ -587,5 +590,5 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
     });
   }
 
-  return { router, book, relay };
+  return { router, availability, book, relay };
 }

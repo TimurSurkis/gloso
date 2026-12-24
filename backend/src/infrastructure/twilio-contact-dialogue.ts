@@ -3,6 +3,7 @@ import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { TwilioContactInput } from './twilio-contact-input.js';
 import { createCallLocalVoiceActionPort, type CallLocalVoiceActionPort, type CallLocalVoiceActionUseCases,
   type CallLocalVoiceContext } from './call-local-voice-action-port.js';
+import { createLocalVoiceIntentDialogue, type StructuredIntentRequest } from './local-voice-intent-dialogue.js';
 import {
   createLocalVoiceModelDialogue, type LocalVoiceKnownValues, type LocalVoiceModelRequest, type LocalVoiceTurnResult,
 } from './local-voice-model-dialogue.js';
@@ -24,6 +25,9 @@ export interface ContactDialogueDependencies {
     actions: CallLocalVoiceActionPort | undefined,
   ) => Promise<void | { goodbye: Buffer }>;
   readonly actionUseCases?: CallLocalVoiceActionUseCases;
+  readonly synthesizeReply?: (text: string, signal: AbortSignal) => Promise<Buffer>;
+  readonly synthesizeGoodbye?: (signal: AbortSignal) => Promise<Buffer>;
+  readonly structuredModel?: { readonly request: StructuredIntentRequest };
   /** Optional local dialogue after contact selection. Values come from call-local, trusted state. */
   readonly localModel?: {
     readonly request: LocalVoiceModelRequest;
@@ -52,17 +56,20 @@ export function startContactDialogue(input: {
   clear: () => void;
   end: () => void;
   fail: () => void;
+  reject?: () => void;
 }) {
   const { call, deps } = input;
   const contact = new TwilioContactInput(input);
   const abort = input.abortController ?? new AbortController();
   const { localModel } = deps;
-  const audio = Buffer.alloc(localModel ? conversationAudioLimit : contactAudioLimit);
+  const audio = Buffer.alloc(localModel || deps.structuredModel ? conversationAudioLimit : contactAudioLimit);
   let audioLength = 0;
   let quietSamples = 0;
   let voicedDuringPrompt = 0;
   let discardingUtterance = false;
   let conversation: ReturnType<typeof createLocalVoiceModelDialogue> | undefined;
+  let intentConversation: ReturnType<typeof createLocalVoiceIntentDialogue> | undefined;
+  let actions: CallLocalVoiceActionPort | undefined;
   let recognizing: Buffer | null = null;
   let promptId = 0;
   let pendingPrompt: { mark: string; abort: AbortController; playing: boolean } | null = null;
@@ -111,12 +118,31 @@ export function startContactDialogue(input: {
 
   async function ready() {
     stopPrompt();
-    const actions = input.trustedContext === undefined || deps.actionUseCases === undefined ? undefined
+    actions ??= input.trustedContext === undefined || deps.actionUseCases === undefined ? undefined
       : createCallLocalVoiceActionPort({ context: input.trustedContext,
         submitContact: contact.submit.bind(contact), useCases: deps.actionUseCases });
     const ending = await deps.onContactReady(call, contact.submit.bind(contact), abort.signal, actions);
     if (!ending) {
-      if (localModel && !abort.signal.aborted) conversation = createLocalVoiceModelDialogue(localModel.request);
+      if (deps.structuredModel && actions && !abort.signal.aborted) {
+        intentConversation = createLocalVoiceIntentDialogue({
+          request: deps.structuredModel.request, actions, signal: abort.signal,
+          async onClarify(reply) {
+            if (!deps.synthesizeReply) return;
+            const clip = await deps.synthesizeReply(reply, abort.signal);
+            try {
+              if (!abort.signal.aborted) {
+                const next = { mark: String(++promptId), abort: new AbortController(), playing: true };
+                pendingPrompt = next;
+                input.play(clip, next.mark);
+              }
+            } finally { clip.fill(0); }
+          },
+          async onEnd() { await sayGoodbye(); },
+          async onAction() { await sayGoodbye(); },
+          async onFailure() { await sayGoodbye(); },
+          onSecurityViolation() { (input.reject ?? input.fail)(); },
+        });
+      } else if (localModel && !abort.signal.aborted) conversation = createLocalVoiceModelDialogue(localModel.request);
       return;
     }
     try {
@@ -126,11 +152,24 @@ export function startContactDialogue(input: {
     } finally { ending.goodbye.fill(0); }
   }
 
+  async function sayGoodbye() {
+    if (!deps.synthesizeGoodbye || abort.signal.aborted) { input.end(); return; }
+    const clip = await deps.synthesizeGoodbye(abort.signal);
+    try {
+      if (!abort.signal.aborted) goodbyeMark = String(++promptId), input.play(clip, goodbyeMark);
+    } finally { clip.fill(0); }
+  }
+
   async function recognize(utterance: Buffer) {
     recognizing = utterance;
     try {
       const text = await deps.recognize(utterance, abort.signal);
       if (abort.signal.aborted) return;
+      if (intentConversation) {
+        utterance.fill(0);
+        await intentConversation.submit(text);
+        return;
+      }
       if (conversation && localModel) {
         utterance.fill(0);
         const result = await conversation.submit({ transcript: text, known: localModel.knownValues(call) });
@@ -169,7 +208,8 @@ export function startContactDialogue(input: {
       }
     },
     media(frame: Buffer) {
-      if (abort.signal.aborted || recognizing !== null || (!conversation && contact.state !== 'CONFIRM_CALLER_ID')) return;
+      if (abort.signal.aborted || recognizing !== null || (!conversation && !intentConversation
+        && contact.state !== 'CONFIRM_CALLER_ID')) return;
       const voiced = phoneAudioRms(frame) >= 250;
       if (discardingUtterance) {
         quietSamples = voiced ? 0 : quietSamples + frame.length;
@@ -190,9 +230,9 @@ export function startContactDialogue(input: {
         if (abort.signal.aborted) return;
       }
       if (audioLength === 0 && !voiced) return;
-      if (audioLength + frame.length > (conversation ? conversationAudioLimit : contactAudioLimit)) {
+      if (audioLength + frame.length > (conversation || intentConversation ? conversationAudioLimit : contactAudioLimit)) {
         resetAudio();
-        if (conversation) discardingUtterance = true;
+        if (conversation || intentConversation) discardingUtterance = true;
         else void prompt('CONFIRM_CALLER_ID').catch(fail);
         return;
       }
@@ -211,6 +251,10 @@ export function startContactDialogue(input: {
     },
     close() {
       abort.abort();
+      intentConversation?.close();
+      intentConversation = undefined;
+      actions?.close();
+      actions = undefined;
       conversation?.close();
       conversation = undefined;
       stopPrompt();

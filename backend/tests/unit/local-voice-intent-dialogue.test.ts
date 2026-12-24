@@ -1,0 +1,104 @@
+import { expect, it, vi } from 'vitest';
+import { createLocalVoiceIntentDialogue, type StructuredIntentRequest } from '../../src/infrastructure/local-voice-intent-dialogue.js';
+import type { CallLocalVoiceActionPort } from '../../src/infrastructure/call-local-voice-action-port.js';
+
+function fixture(request: StructuredIntentRequest) {
+  const actions = {
+    attemptBudget: 1 as const,
+    availability: vi.fn(async () => ({ status: 'NO_SLOTS' as const })),
+    book: vi.fn(async () => ({ status: 'INVALID_SLOT_REF' as const })),
+    relay: vi.fn(async () => ({ status: 'ATTEMPT_ALREADY_USED' as const })),
+    fallbackRelay: vi.fn(async () => ({ status: 'RELAY_NOT_ALLOWED' as const })),
+    close: vi.fn(),
+  } as unknown as CallLocalVoiceActionPort;
+  const onClarify = vi.fn(async () => {});
+  const onEnd = vi.fn(async () => {});
+  const onAction = vi.fn(async () => {});
+  const onFailure = vi.fn(async () => {});
+  const onSecurityViolation = vi.fn();
+  const controller = new AbortController();
+  const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal: controller.signal,
+    onClarify, onEnd, onAction, onFailure, onSecurityViolation });
+  return { actions, onClarify, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
+}
+
+it('fails closed on a model payload containing trusted identifiers without retry or action', async () => {
+  const request = vi.fn(async () => JSON.stringify({ version: 1, kind: 'END_CALL', outcome: 'COMPLETED',
+    tenant_id: 'forged' }));
+  const f = fixture(request);
+  await expect(f.dialogue.submit('finish')).resolves.toBe('SECURITY_VIOLATION');
+  expect(request).toHaveBeenCalledOnce();
+  expect(f.actions.close).toHaveBeenCalledOnce();
+  expect(f.onSecurityViolation).toHaveBeenCalledOnce();
+  expect(f.onFailure).not.toHaveBeenCalled();
+  expect(f.onAction).not.toHaveBeenCalled();
+});
+
+it('re-prompts one invalid response once, then fails safely without dispatch', async () => {
+  const request = vi.fn().mockResolvedValueOnce('not-json')
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'END_CALL', outcome: 'ABANDONED' }));
+  const f = fixture(request);
+  await expect(f.dialogue.submit('please stop')).resolves.toBe('ENDED');
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(f.onEnd).toHaveBeenCalledExactlyOnceWith('ABANDONED');
+  expect(f.actions.book).not.toHaveBeenCalled();
+});
+
+it('treats length-truncated JSON as invalid and never dispatches its partial intent', async () => {
+  const request = vi.fn().mockResolvedValueOnce({ text: '{"version":1,"kind":"RELAY_REQUEST"', truncated: true })
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'END_CALL', outcome: 'COMPLETED' }));
+  const f = fixture(request);
+  await expect(f.dialogue.submit('end')).resolves.toBe('ENDED');
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(f.onEnd).toHaveBeenCalledOnce();
+});
+
+it('allows one safe repair for an unknown call-local slotRef without an external action', async () => {
+  const request = vi.fn().mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: 'foreign',
+    clientName: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' }))
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'END_CALL', outcome: 'ABANDONED' }));
+  const f = fixture(request);
+  await expect(f.dialogue.submit('book a slot')).resolves.toBe('ENDED');
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(f.actions.book).toHaveBeenCalledOnce();
+  expect(f.onAction).not.toHaveBeenCalled();
+  expect(f.onEnd).toHaveBeenCalledOnce();
+});
+
+it('uses only the gated NEW_REQUEST fallback after an invalid slotRef and a failed repair', async () => {
+  const request = vi.fn().mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: 'foreign',
+    clientName: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' }))
+    .mockRejectedValueOnce(new Error('provider details must stay hidden'));
+  const f = fixture(request);
+  vi.mocked(f.actions.fallbackRelay).mockResolvedValue({ status: 'COMPLETED', action: 'RELAY',
+    result: 'RELAY_ACCEPTED_BY_PROVIDER' });
+  await expect(f.dialogue.submit('book a slot')).resolves.toBe('RELAYED');
+  expect(f.actions.fallbackRelay).toHaveBeenCalledExactlyOnceWith({ intent: 'NEW_REQUEST',
+    preferred_time: { kind: 'ANY' }, client_name: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' },
+    problem_description: 'Kontrolka oleju.' });
+  expect(f.onAction).toHaveBeenCalledOnce();
+  expect(f.onFailure).not.toHaveBeenCalled();
+});
+
+it('allows at most two clarifications and then ends through safe failure handling', async () => {
+  const response = JSON.stringify({ version: 1, kind: 'CLARIFY_D078', missingFields: ['service'], reply: 'Jaka usługa?' });
+  const request = vi.fn(async () => response);
+  const f = fixture(request);
+  await expect(f.dialogue.submit('one')).resolves.toBe('CLARIFIED');
+  await expect(f.dialogue.submit('two')).resolves.toBe('CLARIFIED');
+  await expect(f.dialogue.submit('three')).resolves.toBe('MODEL_UNAVAILABLE');
+  expect(f.onClarify).toHaveBeenCalledTimes(2);
+  expect(f.onFailure).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('does not expose model error details when a local engine fails', async () => {
+  const request = vi.fn(async () => { throw new Error('phone PII; stderr; secret'); });
+  const f = fixture(request);
+  await expect(f.dialogue.submit('book')).resolves.toBe('MODEL_UNAVAILABLE');
+  expect(f.onFailure).toHaveBeenCalledOnce();
+  expect(JSON.stringify(f.onFailure.mock.calls)).not.toMatch(/PII|stderr|secret/);
+  expect(f.actions.book).not.toHaveBeenCalled();
+  expect(f.onSecurityViolation).not.toHaveBeenCalled();
+});

@@ -67,7 +67,7 @@ import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-
 import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
-import { makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
+import { generateReply, localVoiceEngineLimits, makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
 import type { CallLocalVoiceActionUseCases } from './infrastructure/call-local-voice-action-port.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
@@ -124,6 +124,7 @@ try {
         piperBinary: process.env['VOICE_PIPER_BIN'] ?? '',
         piperModel: process.env['VOICE_PIPER_REPLY_MODEL'] ?? '',
       });
+      const localModelPort = Number(process.env['VOICE_LOCAL_MODEL_PORT'] ?? '8080');
       mediaStreams = {
         config: voice,
         async admit({ callSid, to, from }) {
@@ -142,14 +143,18 @@ try {
             expiresAt: result.aiDeadlineAt.getTime() };
         },
         ...speech,
+        structuredModel: { request: (messages, signal) => generateReply(localModelPort, messages, signal,
+          5_000, localVoiceEngineLimits.localIntentMaxTokens) },
         actionUseCases: {
+          availability: (call, body) => voiceActionUseCases?.availability(call, body)
+            ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
           book: (call, body) => voiceActionUseCases?.book(call, body)
             ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
           relay: (call, body) => voiceActionUseCases?.relay(call, body)
             ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
         },
-        async onContactReady(_call, _submit, signal, _actions) {
-          return { goodbye: await speech.synthesizeGoodbye(signal) };
+        async onContactReady() {
+          return;
         },
         async onReady(context, occurredAt) {
           await apply.execute({ tenantId: context.tenantId, callId: context.callId },
@@ -193,7 +198,7 @@ try {
     }
     if (mediaStreams !== undefined && tools !== undefined) {
       const handlers = createTools(tools);
-      voiceActionUseCases = { book: handlers.book, relay: handlers.relay };
+      voiceActionUseCases = { availability: handlers.availability, book: handlers.book, relay: handlers.relay };
     }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);

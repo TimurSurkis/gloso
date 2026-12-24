@@ -26,6 +26,7 @@ export const localVoiceEngineLimits = Object.freeze({
   whisperMaxResponseBytes: 16 * 1024,
   localModelMaxRequestBytes: 32 * 1024,
   localModelMaxResponseBytes: 16 * 1024,
+  localIntentMaxTokens: 512,
   maxPromptChars: 2_000,
   maxMessages: 32,
 });
@@ -186,15 +187,17 @@ export async function generateReply(
   messages: readonly ChatTurn[],
   signal?: AbortSignal,
   timeoutMs: number = localVoiceEngineLimits.httpTimeoutMs,
+  maxTokens: number = 48,
 ) {
   try {
     if (signal?.aborted || !Array.isArray(messages) || messages.length < 1
       || messages.length > localVoiceEngineLimits.maxMessages
+      || !Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > localVoiceEngineLimits.localIntentMaxTokens
       || messages.some((message) => (message.role !== 'user' && message.role !== 'assistant')
         || typeof message.content !== 'string' || message.content.length > localVoiceEngineLimits.maxPromptChars)) {
       throw new ProbeFailure('LOCAL_MODEL_FAILED');
     }
-    const body = JSON.stringify({ messages, temperature: 0, max_tokens: 48, stream: false });
+    const body = JSON.stringify({ messages, temperature: 0, max_tokens: maxTokens, stream: false });
     if (Buffer.byteLength(body, 'utf8') > localVoiceEngineLimits.localModelMaxRequestBytes) {
       throw new ProbeFailure('LOCAL_MODEL_FAILED');
     }
@@ -218,6 +221,7 @@ export async function makeLocalContactSpeech(config: {
   piperBinary: string;
   piperModel: string;
 }): Promise<Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'> & {
+  synthesizeReply: (text: string, signal: AbortSignal) => Promise<Buffer>;
   synthesizeGoodbye: (signal: AbortSignal) => Promise<Buffer>;
 }> {
   if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') {
@@ -228,6 +232,7 @@ export async function makeLocalContactSpeech(config: {
   return {
     recognize: (audio, signal) => transcribe(config.whisperSmallPort, audio, undefined, signal),
     synthesize: (prompt, signal) => speak(promptText[prompt], signal),
+    synthesizeReply: (text, signal) => speak(text, signal),
     synthesizeGoodbye: (signal) => speak(twilioGoodbyeText, signal),
   };
 }

@@ -364,6 +364,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           // Closing <Connect><Stream> resumes the TwiML at <Hangup/>.
           end: () => finish(1000, 'LOCAL_HANGUP'),
           fail: () => finish(1011, 'ERROR'),
+          reject: () => finish(1008),
           });
         } catch { finish(1011, 'ERROR'); return; }
         return;

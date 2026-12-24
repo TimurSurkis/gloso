@@ -115,6 +115,26 @@ describe('local voice engine adapters', () => {
     expect(requests).toBe(1);
   });
 
+  it('caps structured intent tokens and marks length-truncated JSON as unusable', async () => {
+    let captured: unknown;
+    await withServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      request.on('end', () => {
+        captured = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end('{"choices":[{"message":{"content":"{\\"version\\":1,"},"finish_reason":"length"}]}');
+      });
+    }, async (port) => {
+      const result = await generateReply(port, [{ role: 'user', content: 'synthetic intent request' }],
+        undefined, 1000, localVoiceEngineLimits.localIntentMaxTokens);
+      expect(result).toEqual({ text: '{\"version\":1,', truncated: true });
+      expect(captured).toMatchObject({ max_tokens: 512, temperature: 0, stream: false });
+      await expect(generateReply(port, [{ role: 'user', content: 'synthetic' }], undefined, 1000, 513))
+        .rejects.toMatchObject({ code: 'LOCAL_MODEL_FAILED' });
+    });
+  });
+
   it('synthesizes bounded phone audio and hides process errors while retaining per-call cancellation', async () => {
     const runner = vi.fn(async (_binary, _args, _input, _options) => Buffer.from([0xe0, 0x01, 0x20, 0x02]));
     const binary = resolve('fake-piper');

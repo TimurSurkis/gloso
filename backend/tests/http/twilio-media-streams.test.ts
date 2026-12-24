@@ -245,22 +245,27 @@ it('creates an immutable call-local trusted context with a one-shot action budge
 });
 
 it('binds the post-contact action port to the authenticated call and selected contact', async () => {
+  const availability = vi.fn(async () => ({ status: 200, body: { status: 'SLOTS_AVAILABLE',
+    slots: [{ slot_id: 'signed-slot', start_at: '2026-06-01T10:00:00Z', end_at: '2026-06-01T11:00:00Z' }] } }));
   const book = vi.fn(async () => ({ status: 200, body: { status: 'BOOKED' } }));
   const relay = vi.fn(async () => ({ status: 200,
     body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
   const results: unknown[] = [];
-  await withCall({ actionUseCases: { book: book as never, relay: relay as never },
+  await withCall({ actionUseCases: { availability: availability as never, book: book as never, relay: relay as never },
     async onContactReady(_call, _submit, _signal, actions) {
       if (!actions) throw new Error('ACTION_PORT_UNAVAILABLE');
       results.push(await actions.book({ client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
         problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot',
         tenant_id: 'forged-tenant', call_id: 'forged-call', contact_phone: '+19995550123' } as never));
+      const offered = await actions.availability({ service_id: null, range_start: '2026-06-01T00:00:00Z',
+        range_end: '2026-06-02T00:00:00Z' });
+      if (offered.status !== 'SLOTS_AVAILABLE') throw new Error('AVAILABILITY_UNAVAILABLE');
       const request: CallLocalBookingPayload = { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
-        problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot' };
+        problem_description: 'Świeci się kontrolka oleju.', slotRef: offered.slots[0]!.slotRef };
       results.push(await actions.book(request));
       const relayRequest: CallLocalRelayPayload = { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
         problem_description: 'Świeci się kontrolka oleju.', preferred_time: { kind: 'ANY' },
-        intent: 'NEW_REQUEST', relay_token: null };
+        intent: 'NEW_REQUEST' };
       results.push(await actions.relay(relayRequest));
     },
   }, async ({ peer }) => {

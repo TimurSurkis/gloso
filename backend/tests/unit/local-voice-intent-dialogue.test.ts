@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { createLocalVoiceIntentDialogue, type StructuredIntentRequest } from '../../src/infrastructure/local-voice-intent-dialogue.js';
+import { createLocalVoiceIntentDialogue, localVoiceIntentHistoryLimits,
+  type StructuredIntentRequest } from '../../src/infrastructure/local-voice-intent-dialogue.js';
 import type { CallLocalVoiceActionPort } from '../../src/infrastructure/call-local-voice-action-port.js';
 
 function fixture(request: StructuredIntentRequest) {
@@ -101,4 +102,44 @@ it('does not expose model error details when a local engine fails', async () => 
   expect(JSON.stringify(f.onFailure.mock.calls)).not.toMatch(/PII|stderr|secret/);
   expect(f.actions.book).not.toHaveBeenCalled();
   expect(f.onSecurityViolation).not.toHaveBeenCalled();
+});
+
+it('keeps dialogue history within entry and UTF-8 byte caps and clears it on close', async () => {
+  const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
+    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00' }));
+  const f = fixture(request);
+  vi.mocked(f.actions.availability).mockImplementation(async () => ({ status: 'RELAY_REQUIRED',
+    reason: 'R'.repeat(1_500) }));
+
+  for (let index = 0; index < 40; index++) {
+    await expect(f.dialogue.submit('check')).resolves.toBe('AVAILABILITY_CHECKED');
+  }
+
+  expect(f.dialogue.historyEntryCount).toBeLessThanOrEqual(localVoiceIntentHistoryLimits.maxEntries);
+  expect(f.dialogue.historyByteCount).toBeLessThanOrEqual(localVoiceIntentHistoryLimits.maxBytes);
+  for (const [messages] of request.mock.calls) {
+    expect(messages.length).toBeLessThanOrEqual(localVoiceIntentHistoryLimits.maxEntries + 1);
+    expect(messages.reduce((total, item) => total + Buffer.byteLength(item.content, 'utf8'), 0))
+      .toBeLessThanOrEqual(localVoiceIntentHistoryLimits.maxBytes);
+  }
+
+  f.dialogue.close();
+  expect(f.dialogue.historyEntryCount).toBe(0);
+  expect(f.dialogue.historyByteCount).toBe(0);
+  await expect(f.dialogue.submit('ignored after close')).resolves.toBe('CLOSED');
+  expect(request).toHaveBeenCalledTimes(40);
+});
+
+it('does not retain one history entry larger than the byte cap', async () => {
+  const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
+    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+      rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00' }));
+  const f = fixture(request);
+  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'R'.repeat(20_000) });
+
+  await expect(f.dialogue.submit('check')).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(f.dialogue.historyEntryCount).toBe(0);
+  expect(f.dialogue.historyByteCount).toBe(0);
+  expect(request).toHaveBeenCalledOnce();
 });

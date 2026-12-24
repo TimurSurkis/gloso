@@ -72,6 +72,7 @@ function mediaPeer(socket: WebSocket) {
 async function withCall(deps: Partial<ContactDialogueDependencies>
   & Pick<MediaStreamsDependencies, 'onReady' | 'onStreamStopped' | 'onUnconfirmedEnd'>, check: (fixture: {
   socket: WebSocket; peer: ReturnType<typeof mediaPeer>; xml: string; grant: string;
+  admit: ReturnType<typeof vi.fn>;
   timing: () => ReturnType<ReturnType<typeof attachLocalTwilioMediaStreams>['streamTiming']>;
   callback: (event: string, timestamp: string, fields?: Record<string, string>, signed?: boolean) => Promise<number>;
 }) => Promise<void>, startImmediately = true, lifetimeMs = 10_000) {
@@ -79,12 +80,13 @@ async function withCall(deps: Partial<ContactDialogueDependencies>
   const server = createServer(app);
   const secret = randomBytes(32).toString('hex');
   const sign = (message: string) => createHmac('sha1', secret).update(message).digest('base64');
+  const admit = vi.fn<MediaStreamsDependencies['admit']>(async () => ({
+    call: { tenantId: 'tenant', callId: 'call', binding: callSid },
+    allowedCountries: null, expiresAt: Date.now() + lifetimeMs,
+  }));
   const media = attachLocalTwilioMediaStreams(server, {
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_AUTH_TOKEN: secret, TWILIO_ACCOUNT_SID: accountSid },
-    async admit() {
-      return { call: { tenantId: 'tenant', callId: 'call', binding: callSid },
-        allowedCountries: null, expiresAt: Date.now() + lifetimeMs };
-    },
+    admit,
     recognize: async () => 'Tak.',
     synthesize: async () => Buffer.from([1]),
     onContactReady: async () => {},
@@ -125,7 +127,7 @@ async function withCall(deps: Partial<ContactDialogueDependencies>
       await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
       peer.acknowledge(peer.marks[0]!);
     }
-    await check({ socket, peer, xml, grant: grant!, timing: () => media.streamTiming(callSid),
+    await check({ socket, peer, xml, grant: grant!, admit, timing: () => media.streamTiming(callSid),
       async callback(event, timestamp, fields, signed = true) {
         return (await post(twilioMediaStatusPath, {
           AccountSid: accountSid, CallSid: callSid, StreamSid: streamSid, StreamName: name!,
@@ -280,6 +282,75 @@ it('binds the post-contact action port to the authenticated call and selected co
       { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
         problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot', contact_phone: '+12025550190' });
     expect(relay).not.toHaveBeenCalled();
+  });
+});
+
+it('runs the signed synthetic Media Streams pipeline through read-only availability, one booking and proved settlement', async () => {
+  const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
+  const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
+  const availability = vi.fn(async () => ({ status: 200, body: { status: 'SLOTS_AVAILABLE',
+    slots: [{ slot_id: 'signed-slot-proof', start_at: '2030-01-01T10:00:00.000Z',
+      end_at: '2030-01-01T11:00:00.000Z' }], truncated: false, next_range_start: null } }));
+  const book = vi.fn(async () => ({ status: 200, body: { status: 'BOOKED' } }));
+  let modelCalls = 0;
+  const structuredRequest = vi.fn(async (messages: readonly { role: string; content: string }[]) => {
+    modelCalls++;
+    if (modelCalls === 1) return JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+      rangeStart: '2030-01-01T00:00:00Z', rangeEnd: '2030-01-02T00:00:00Z' });
+    const offered = JSON.parse(messages.filter((message) => message.role === 'assistant').at(-1)!.content) as {
+      slots: { slotRef: string }[];
+    };
+    return JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: offered.slots[0]!.slotRef,
+      clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+      problemDescription: 'Świeci się kontrolka oleju.' });
+  });
+  let recognized = 0;
+  const recognize = vi.fn(async (_audio: Buffer) => ++recognized === 1 ? 'Tak.' : 'Sprawdź termin.');
+  const onContactReady = vi.fn<ContactDialogueDependencies['onContactReady']>(async () => {});
+
+  await withCall({ onReady, onUnconfirmedEnd, onStreamStopped, recognize,
+    onContactReady,
+    structuredModel: { request: structuredRequest },
+    synthesizeGoodbye: async () => Buffer.from([9]),
+    actionUseCases: { availability: availability as never, book: book as never,
+      relay: vi.fn() as never },
+  }, async ({ socket, peer, callback, admit }) => {
+    expect(admit).toHaveBeenCalledExactlyOnceWith({ callSid, to: '+12025550101', from: '+12025550190' });
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    const context = onReady.mock.calls[0]![0];
+    const startedAt = new Date(Date.now() - 100).toISOString();
+    expect(await callback('stream-started', startedAt)).toBe(204);
+
+    peer.sayYes();
+    await vi.waitFor(() => expect(recognize).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+    expect(onContactReady.mock.calls[0]![3]?.attemptBudget).toBe(1);
+    peer.speak(Buffer.alloc(480, 2));
+    await vi.waitFor(() => expect(structuredRequest).toHaveBeenCalled());
+    await vi.waitFor(() => expect(availability).toHaveBeenCalledOnce());
+    expect(book).not.toHaveBeenCalled();
+    expect(structuredRequest).toHaveBeenCalledOnce();
+
+    peer.speak(Buffer.alloc(480, 3));
+    await vi.waitFor(() => expect(book).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
+    expect(book).toHaveBeenCalledExactlyOnceWith({ tenantId: 'tenant', callId: 'call', binding: callSid }, {
+      client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+      problem_description: 'Świeci się kontrolka oleju.', slot_id: 'signed-slot-proof', contact_phone: '+12025550190',
+    });
+    expect(context.claimExternalAction()).toBe(false);
+    expect(JSON.stringify(structuredRequest.mock.calls)).not.toContain('+12025550190');
+    expect(JSON.stringify([{ status: 'BOOKED' }, { status: 'ENDED' }])).not.toContain('Jan Testowy');
+
+    const closed = once(socket, 'close');
+    const stoppedAt = new Date().toISOString();
+    expect(await callback('stream-stopped', stoppedAt)).toBe(204);
+    expect((await closed)[0]).toBe(1000);
+    expect(onStreamStopped).toHaveBeenCalledExactlyOnceWith(context, new Date(stoppedAt));
+    expect(onUnconfirmedEnd).not.toHaveBeenCalled();
+    expect(context.signal.aborted).toBe(true);
+    expect(structuredRequest).toHaveBeenCalledTimes(2);
   });
 });
 

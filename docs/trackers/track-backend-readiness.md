@@ -525,3 +525,57 @@ encrypted audit fixture (null/0) → две UUID-страницы → отказ
 → пустые operations → corrupt audit/503 без partial response → SIGTERM exit=0.
 Проверочный кластер удалён, секретов/содержимого в fixed logs нет. `npm audit`:
 0 известных уязвимостей; `git diff --check -- backend docs` проходит.
+
+## 22. Голосовой маршрут: локальная реализация, не готовность к пилоту
+
+Этапы 1–5 выполняются только в `feat/voice-migration`. Статус: **NOT READY FOR
+PROD** — нет допуска к production, слиянию в `main` или живому пилоту. `main`
+сохранён на `1307a22`; R0 — тег `baseline-pre-voice-migration`. В конфигурации
+активны `PRODUCTION_NOT_SUPPORTED` и `LOCAL_MEDIA_STREAMS_ONLY`. `VOICE_RUNTIME`
+имеет значения `sip|media-streams`, default — `sip`; сочетание
+`VOICE_RUNTIME=media-streams` с остаточными `ELEVENLABS_*` fail-closed.
+
+Фактически реализовано:
+
+- Локальные аудио- и voice-engine адаптеры находятся в `src/infrastructure/`;
+  `voice:probe` и `voice:media-probe` остаются локальными probe-командами.
+- Media Streams подключается только после подписанного inbound и admission.
+  In-memory grant/call-local trusted context ограничены: до 64 pending grants,
+  до 32 WebSocket, handshake 5 секунд, TTL 180 секунд и 60 секунд grace.
+  `AccountSid`/`CallSid`/`StreamSid` привязаны к одному замороженному контексту;
+  кадры проверяют привязку и sequence. Очистка идёт по закрытию/`finally`.
+- `twilio-stream-timing` остаётся диагностикой. `settling`-guard не допускает
+  конкурентного settlement; доказательный callback требует согласованных
+  подписанных `stream-started` и `stream-stopped`. Durable `StreamSid` нет, поэтому
+  потеря процесса оставляет незавершённый исход в `UNKNOWN`/recovery.
+- `call-local-voice-action-port.ts` предоставляет read-only availability,
+  одноразовую call-local карту `slotRef → slot_id`, серверный `relay_token` и
+  `attemptBudget = 1` для мутаций. Ключи привязаны к доверенным tenant/call;
+  Calendar/Relay `UNKNOWN` автоматически не повторяется.
+- D-078 v1 реализован через строгий `LocalIntentSchema` с пятью ветками,
+  `safeText` и 27-ключевым рекурсивным deny-list; нарушение закрывает WS с `1008`.
+  Structured intent ограничен 512 токенами и ответом до 16 KiB; ответ,
+  оборванный по `finish_reason=length`, не применяется. History cap — 12 записей
+  и 16 KiB UTF-8; call-local history очищается при закрытии. PII/аудио/транскрипты
+  не пишутся в БД, fixed logs, Telegram или `AuditCodec`.
+- Локальный HTTP/WebSocket тест сквозным синтетическим сценарием проверяет
+  admission callback, контакт, availability без расхода бюджета, серверную
+  подстановку слота/контакта, единственную booking-операцию, goodbye и settlement
+  по подписанному callback. Это не приёмка живой телефонии или провайдеров.
+
+Открытые предусловия живого пилота:
+
+1. GitHub показывает `TimurSurkis/gloso` как `Public`. Владелец должен решить,
+   сделать ли репозиторий `Private` или провести отдельный аудит периметра и
+   явно принять риск.
+2. Нужны отдельные проверки secrets/TLS на целевом узле; локальные тесты их не
+   подтверждают.
+3. Сохранена pre-existing несовместимость `schema-contract.integration.test.ts:57`:
+   145 фактических колонок против 144 в reference-контракте, связанная с
+   `0001_twilio_voice.sql` на `main`. Миграция и fingerprint в этапе 5 не меняются.
+4. Автоматический post-restart settlement потребует отдельного PR `0002_*`:
+   durable `StreamSid`, новый `schema-fingerprint.json` и двухпроцессный тест
+   рестарта. До этого потерянная in-memory привязка не превращается в успешный
+   settlement и не списывается в ноль.
+
+Прогон в WSL2 (Ubuntu 24.04, Node v22.23.5, PostgreSQL 16.16): `git diff --check` — PASS; `npm run check` — PASS (51/51 files, 598 passed | 1 skipped); `npm run db:check` — PASS. `npm run voice:probe` (`BAD_CONFIGURATION`) и `npm run voice:media-probe` (`MEDIA_STREAMS_PROBE_INVALID_CONFIG`) завершились fail-closed без живого SMS/Calendar. Полный `npm run test:integration`: 28/29 files PASS (263 passed | 1 failed | 10 skipped); единственный fail — неизменённый pre-existing `tests/integration/schema-contract.integration.test.ts:57` (145 vs 144 колонок из-за `0001_twilio_voice.sql` на `main`). Допуска к production, слиянию в `main` и живому пилоту нет.

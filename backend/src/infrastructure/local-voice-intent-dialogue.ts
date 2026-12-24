@@ -13,6 +13,8 @@ export type LocalIntentTurnStatus =
   | 'CLARIFIED' | 'AVAILABILITY_CHECKED' | 'BOOKED' | 'RELAYED' | 'ENDED'
   | 'INVALID_INTENT' | 'SECURITY_VIOLATION' | 'MODEL_UNAVAILABLE' | 'BUSY' | 'CLOSED';
 
+export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
+
 const protocolInstruction = 'Return exactly one JSON object matching LocalIntentSchema version 1. No markdown or extra text.';
 const repairInstruction = 'The last output was invalid. Return one valid LocalIntentSchema version 1 JSON object only. Do not add fields.';
 const slotRepairInstruction = 'The slot reference was not offered in this call. Select one of the offered slotRef values or clarify.';
@@ -29,12 +31,36 @@ export function createLocalVoiceIntentDialogue(input: {
   readonly requestTimeoutMs?: number;
 }) {
   const history: ChatTurn[] = [];
+  let historyBytes = 0;
   let clarifications = 0;
   let repairUsed = false;
   let inFlight = false;
   let closed = false;
   let terminal = false;
   let fallbackCandidate: CallLocalRelayPayload | undefined;
+
+  function dropOldestHistoryEntry() {
+    const removed = history.shift();
+    if (removed !== undefined) historyBytes -= Buffer.byteLength(removed.content, 'utf8');
+  }
+
+  function appendHistory(entry: ChatTurn) {
+    const entryBytes = Buffer.byteLength(entry.content, 'utf8');
+    if (entryBytes > localVoiceIntentHistoryLimits.maxBytes) return;
+    while (history.length >= localVoiceIntentHistoryLimits.maxEntries
+      || historyBytes + entryBytes > localVoiceIntentHistoryLimits.maxBytes) dropOldestHistoryEntry();
+    history.push(entry);
+    historyBytes += entryBytes;
+  }
+
+  function requestMessages(instruction: string, transcript: string): ChatTurn[] | null {
+    const current: ChatTurn = { role: 'user', content: instruction + '\nCaller input: ' + transcript };
+    const currentBytes = Buffer.byteLength(current.content, 'utf8');
+    if (currentBytes > localVoiceIntentHistoryLimits.maxBytes) return null;
+    while (history.length > localVoiceIntentHistoryLimits.maxEntries
+      || historyBytes + currentBytes > localVoiceIntentHistoryLimits.maxBytes) dropOldestHistoryEntry();
+    return [...history, current];
+  }
 
   async function request(transcript: string, extraInstruction?: string): Promise<LocalIntentTurnStatus> {
     if (closed || input.signal.aborted) return 'CLOSED';
@@ -43,7 +69,8 @@ export function createLocalVoiceIntentDialogue(input: {
     try {
       let instruction = extraInstruction ?? protocolInstruction;
       for (let turn = 0; turn < 2; turn++) {
-        const messages: ChatTurn[] = [...history, { role: 'user', content: instruction + '\nCaller input: ' + transcript }];
+        const messages = requestMessages(instruction, transcript);
+        if (messages === null) return fail();
         const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 5_000);
         const signal = AbortSignal.any([input.signal, timeout]);
         let response: string | StructuredIntentReply;
@@ -71,13 +98,13 @@ export function createLocalVoiceIntentDialogue(input: {
         case 'CLARIFY_D078':
           if (clarifications >= 2) return fail();
           clarifications++;
-          history.push({ role: 'assistant', content: JSON.stringify(intent) });
+          appendHistory({ role: 'assistant', content: JSON.stringify(intent) });
           await input.onClarify(intent.reply);
           return 'CLARIFIED';
         case 'CHECK_AVAILABILITY': {
           const available = await input.actions.availability({ service_id: intent.serviceId,
             range_start: intent.rangeStart, range_end: intent.rangeEnd, ...(intent.limit === undefined ? {} : { limit: intent.limit }) });
-          history.push({ role: 'assistant', content: JSON.stringify(available) });
+          appendHistory({ role: 'assistant', content: JSON.stringify(available) });
           return 'AVAILABILITY_CHECKED';
         }
         case 'BOOK_SLOT': {
@@ -142,9 +169,12 @@ export function createLocalVoiceIntentDialogue(input: {
       if (closed) return;
       closed = true;
       history.length = 0;
+      historyBytes = 0;
       input.actions.close();
     },
     get clarificationCount() { return clarifications; },
     get repairUsed() { return repairUsed; },
+    get historyEntryCount() { return history.length; },
+    get historyByteCount() { return historyBytes; },
   };
 }

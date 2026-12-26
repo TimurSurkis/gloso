@@ -73,13 +73,13 @@ interface StreamGrant {
   terminalApplied: boolean;
   readyApplied: boolean;
   providerEvidence: { streamSid: string | null; startedAt: number | null; stoppedAt: number | null; conflicted: boolean };
-  pending: { token: string; from: string | null; to: string } | null;
+  pending: { token: string; from: string; to: string } | null;
 }
 
 export interface MediaStreamsDependencies extends ContactDialogueDependencies {
   readonly config: TwilioSignatureConfig;
-  /** Checks freshness, maps the verified destination to a tenant, and checks admission. */
-  readonly admit: (input: { callSid: string; to: string; from: string | null }) => Promise<Admission | null>;
+  /** Checks the original signed From and To against the provider before admission. */
+  readonly admit: (input: { callSid: string; to: string; from: string }) => Promise<Admission | null>;
   readonly onReady?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
   readonly onUnconfirmedEnd?: (context: MediaStreamTrustedContext) => void | Promise<void>;
   readonly onStreamStopped?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
@@ -145,8 +145,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
       if (!twilioCallSid.test(callSid) || !/^\+[1-9]\d{1,14}$/.test(to) || fields.get('Direction') !== 'inbound') {
         res.status(403).end(); return;
       }
-      const rawFrom = fields.get('From') ?? '';
-      const from = /^\+[1-9]\d{1,14}$/.test(rawFrom) ? rawFrom : null;
+      const from = fields.get('From') ?? '';
       let grant = grants.get(callSid);
       if (!grant && !closed && grants.size < twilioMediaStreamLimits.maxPendingGrants) {
         const admission = await deps.admit({ callSid, to, from });

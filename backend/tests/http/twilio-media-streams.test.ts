@@ -5,12 +5,15 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { makePiper, transcribe } from '../../scripts/local-voice-engines.js';
+import { makeLocalContactSpeech, makePiper, transcribe } from '../../scripts/local-voice-engines.js';
+import { generateLocalIntent } from '../../src/infrastructure/local-voice-engines.js';
 import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import type { MediaStreamsDependencies } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
-import type { CallLocalBookingPayload, CallLocalRelayPayload } from '../../src/infrastructure/call-local-voice-action-port.js';
+import type { CallLocalAvailabilityRequest, CallLocalBookingPayload,
+  CallLocalRelayPayload } from '../../src/infrastructure/call-local-voice-action-port.js';
+import { TwilioVoiceApi } from '../../src/infrastructure/twilio-voice-api.js';
 
 const origin = 'https://voice.example.test';
 const accountSid = `AC${'1'.repeat(32)}`;
@@ -22,9 +25,11 @@ function mediaPeer(socket: WebSocket) {
   let sequence = 0;
   const marks: string[] = [];
   const clips: number[] = [];
+  let clears = 0;
   socket.on('message', (raw) => {
     const message = JSON.parse(raw.toString());
     if (message.event === 'mark') marks.push(message.mark.name);
+    if (message.event === 'clear') clears++;
     if (message.event === 'media') {
       const clip = Buffer.from(message.media.payload, 'base64');
       clips.push(clip[0]!);
@@ -43,7 +48,7 @@ function mediaPeer(socket: WebSocket) {
     } finally { frames.fill(0); }
   }
   return {
-    marks, clips,
+    marks, clips, get clears() { return clears; },
     start(streamGrant: string, sid = streamSid, account = accountSid, call = callSid, includeConnected = true) {
       if (includeConnected) socket.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
       send('start', { start: {
@@ -57,6 +62,9 @@ function mediaPeer(socket: WebSocket) {
     speak,
     sayYes() {
       speak(Buffer.alloc(480, 1));
+    },
+    enterDigits(value: string) {
+      for (const digit of value) send('dtmf', { dtmf: { track: 'inbound_track', digit } });
     },
     stop(sid = streamSid) {
       send('stop', { stop: { accountSid, callSid } }, sid);
@@ -75,15 +83,22 @@ async function withCall(deps: Partial<ContactDialogueDependencies>
   admit: ReturnType<typeof vi.fn>;
   timing: () => ReturnType<ReturnType<typeof attachLocalTwilioMediaStreams>['streamTiming']>;
   callback: (event: string, timestamp: string, fields?: Record<string, string>, signed?: boolean) => Promise<number>;
-}) => Promise<void>, startImmediately = true, lifetimeMs = 10_000) {
+  repeatInbound: (from: string) => Promise<Response>;
+}) => Promise<void>, startImmediately = true, lifetimeMs = 10_000, from = '+12025550190') {
   const app = express();
   const server = createServer(app);
   const secret = randomBytes(32).toString('hex');
   const sign = (message: string) => createHmac('sha1', secret).update(message).digest('base64');
-  const admit = vi.fn<MediaStreamsDependencies['admit']>(async () => ({
-    call: { tenantId: 'tenant', callId: 'call', binding: callSid },
-    allowedCountries: null, expiresAt: Date.now() + lifetimeMs,
+  const to = '+12025550101';
+  const api = new TwilioVoiceApi(accountSid, secret, async () => Response.json({
+    sid: callSid, account_sid: accountSid, parent_call_sid: null, status: 'in-progress',
+    direction: 'inbound', from, to, date_created: new Date().toISOString(),
   }));
+  const admit = vi.fn<MediaStreamsDependencies['admit']>(async (incoming) => {
+    if (await api.freshInbound(incoming.callSid, incoming.from, incoming.to) === null) return null;
+    return { call: { tenantId: 'tenant', callId: 'call', binding: callSid },
+      allowedCountries: null, expiresAt: Date.now() + lifetimeMs };
+  });
   const media = attachLocalTwilioMediaStreams(server, {
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_AUTH_TOKEN: secret, TWILIO_ACCOUNT_SID: accountSid },
     admit,
@@ -106,10 +121,11 @@ async function withCall(deps: Partial<ContactDialogueDependencies>
       return fetch(`http://${host}${path}`, { method: 'POST', body,
         headers: signed ? { 'x-twilio-signature': sign(origin + path + canonical) } : {} });
     }
-    const response = await post(twilioInboundPath, {
+    const repeatInbound = (caller: string) => post(twilioInboundPath, {
       AccountSid: accountSid, CallSid: callSid, Direction: 'inbound',
-      From: '+12025550190', To: '+12025550101',
+      From: caller, To: to,
     }, true);
+    const response = await repeatInbound(from);
     expect(response.status).toBe(200);
     const xml = await response.text();
     const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)?.[1];
@@ -127,7 +143,7 @@ async function withCall(deps: Partial<ContactDialogueDependencies>
       await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
       peer.acknowledge(peer.marks[0]!);
     }
-    await check({ socket, peer, xml, grant: grant!, admit, timing: () => media.streamTiming(callSid),
+    await check({ socket, peer, xml, grant: grant!, admit, repeatInbound, timing: () => media.streamTiming(callSid),
       async callback(event, timestamp, fields, signed = true) {
         return (await post(twilioMediaStatusPath, {
           AccountSid: accountSid, CallSid: callSid, StreamSid: streamSid, StreamName: name!,
@@ -288,74 +304,159 @@ it('binds the post-contact action port to the authenticated call and selected co
 });
 
 it.each([
-  ['BOOKED', 'Wizyta potwierdzona:'],
-  ['PENDING_VERIFICATION', 'Nie można teraz potwierdzić wyniku.'],
-  ['DECLINED', ''],
-])('requires confirmation of the caller’s second choice and handles %s', async (status, notice) => {
+  { from: 'anonymous', action: 'BOOKING' },
+  { from: '+12025550190', action: 'RELAY' },
+] as const)('uses only the keypad contact for $action when From is $from', async ({ from, action }) => {
+  const synthesize = vi.fn<ContactDialogueDependencies['synthesize']>(async () => Buffer.from([1]));
+  const recognize = vi.fn(async () => 'Nie.');
+  const availability = vi.fn(async () => ({ status: 200, body: { status: 'SLOTS_AVAILABLE',
+    slots: [{ slot_id: 'signed-slot', start_at: '2030-01-01T10:00:00Z', end_at: '2030-01-01T11:00:00Z' }] } }));
+  const book = vi.fn(async () => ({ status: 200, body: { status: 'BOOKED' } }));
+  const relay = vi.fn(async () => ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
+  const intake = { client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+    problem_description: 'Świeci się kontrolka oleju.' };
+  const onContactReady = vi.fn<ContactDialogueDependencies['onContactReady']>(async (_call, _submit, _signal, actions) => {
+    if (action === 'BOOKING') {
+      const offered = await actions!.availability({
+        service_id: null, range_start: '2030-01-01T09:00:00Z', range_end: '2030-01-01T11:00:00Z',
+      });
+      if (offered.status !== 'SLOTS_AVAILABLE') throw new Error('EXPECTED_SLOTS');
+      await actions!.book({ ...intake, slotRef: offered.slots[0]!.slotRef });
+    } else {
+      await actions!.relay({ ...intake, intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' } });
+    }
+  });
+  const expectedContact = expect.objectContaining({ contact_phone: '+48501234567' });
+  await withCall({ synthesize, recognize, onContactReady, actionUseCases: { availability, book, relay } },
+    async ({ peer, admit, repeatInbound }) => {
+      expect(admit).toHaveBeenCalledExactlyOnceWith({ callSid, to: '+12025550101', from });
+      if (from === 'anonymous') {
+        expect(synthesize.mock.calls[0]?.[0]).toBe('ENTER_CONTACT');
+        expect(await (await repeatInbound('restricted')).text()).toBe('<Response><Hangup/></Response>');
+      } else {
+        expect(synthesize.mock.calls[0]?.[0]).toBe('CONFIRM_CALLER_ID');
+        peer.sayYes(); // The synthetic recognizer returns "Nie".
+        await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
+        expect(synthesize.mock.calls[1]?.[0]).toBe('ENTER_CONTACT');
+      }
+
+      peer.enterDigits('123#');
+      await vi.waitFor(() => expect(synthesize.mock.lastCall?.[0]).toBe('INVALID_CONTACT'));
+      expect(onContactReady).not.toHaveBeenCalled();
+      expect(book).not.toHaveBeenCalled();
+      expect(relay).not.toHaveBeenCalled();
+
+      peer.enterDigits('501234567#');
+      if (action === 'BOOKING') {
+        await vi.waitFor(() => expect(book).toHaveBeenCalledExactlyOnceWith(
+          { tenantId: 'tenant', callId: 'call', binding: callSid }, expectedContact));
+        expect(relay).not.toHaveBeenCalled();
+        expect(recognize).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(relay).toHaveBeenCalledExactlyOnceWith(
+          { tenantId: 'tenant', callId: 'call', binding: callSid }, expectedContact));
+        expect(book).not.toHaveBeenCalled();
+        expect(recognize).toHaveBeenCalledOnce();
+      }
+    }, true, 10_000, from);
+});
+
+async function checkCallerBooking(status: string, notice: string, options: { speech?: boolean; model?: boolean } = {}) {
+  const timing = { timeout: options.speech || options.model ? 25_000 : 1000 };
+  const piperBinary = process.env.VOICE_PIPER_BIN ?? '';
+  const speech = options.speech ? await makeLocalContactSpeech({
+    piperBinary, piperModel: process.env.VOICE_PIPER_REPLY_MODEL ?? '',
+    whisperSmallPort: Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179'),
+  }) : undefined;
+  const fixtureSpeech = options.speech
+    ? await makePiper(piperBinary, process.env.VOICE_PIPER_FIXTURE_MODEL ?? '') : undefined;
   const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
   const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();
   const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
-  const availability = vi.fn(async () => ({ status: 200, body: { status: 'SLOTS_AVAILABLE',
+  const availability = vi.fn<NonNullable<ContactDialogueDependencies['actionUseCases']>['availability']>(
+    async () => ({ status: 200, body: { status: 'SLOTS_AVAILABLE',
     slots: [{ slot_id: 'first-slot', start_at: '2030-01-01T10:00:00.000Z', end_at: '2030-01-01T11:00:00.000Z' },
       { slot_id: 'second-slot', start_at: '2030-01-01T12:00:00.000Z', end_at: '2030-01-01T13:00:00.000Z' }],
-    truncated: false, next_range_start: null } }));
+    truncated: false, next_range_start: null } }),
+  );
   const book = vi.fn(async () => ({ status: 200, body: { status } }));
   const relay = vi.fn();
   let modelCalls = 0;
-  const structuredRequest = vi.fn(async (messages: readonly { role: string; content: string }[]) => {
+  const structuredRequest = vi.fn(async (messages: readonly { role: 'user' | 'assistant'; content: string }[],
+    signal: AbortSignal) => {
+    if (options.model) {
+      return generateLocalIntent(Number(process.env.VOICE_LOCAL_MODEL_PORT ?? '8180'), messages, signal);
+    }
     modelCalls++;
     if (modelCalls === 1) return JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
       rangeStart: '2030-01-01T00:00:00Z', rangeEnd: '2030-01-02T00:00:00Z' });
     const offered = JSON.parse(messages.filter((message) => message.role === 'assistant').at(-1)!.content) as {
       slots: { slotRef: string }[];
     };
-    expect(messages.at(-1)?.content).toContain('Drugi termin.');
+    expect(messages.at(-1)?.content).toMatch(/drugi termin/i);
     return JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: offered.slots[1]!.slotRef,
       clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
       problemDescription: 'Świeci się kontrolka oleju.' });
   });
-  const recognize = vi.fn<ContactDialogueDependencies['recognize']>()
-    .mockResolvedValueOnce('Tak.')
-    .mockResolvedValueOnce('Sprawdź termin.')
-    .mockResolvedValueOnce('Drugi termin.')
+  const recognize = vi.fn<ContactDialogueDependencies['recognize']>(speech?.recognize);
+  if (!speech) recognize.mockResolvedValueOnce('Tak.')
+    .mockResolvedValueOnce(options.model
+      ? 'Proszę sprawdzić terminy od 2030-01-01T09:00:00+01:00 do 2030-01-01T17:00:00+01:00.'
+      : 'Sprawdź termin.')
+    .mockResolvedValueOnce(options.model ? 'Drugi termin. Nazywam się Jan Testowy. Skoda Fabia. Piszczą hamulce.' : 'Drugi termin.')
     .mockResolvedValue(status === 'DECLINED' ? 'Nie.' : 'Tak.');
-  const synthesizeReply = vi.fn(async (_text: string) => Buffer.from([9]));
+  const synthesizeReply = vi.fn(speech?.synthesizeReply ?? (async () => Buffer.from([9])));
   const onContactReady = vi.fn<ContactDialogueDependencies['onContactReady']>(async () => {});
 
-  await withCall({ onReady, onUnconfirmedEnd, onStreamStopped, recognize,
+  await withCall({ ...speech, onReady, onUnconfirmedEnd, onStreamStopped, recognize,
     onContactReady,
     structuredModel: { request: structuredRequest },
     synthesizeReply,
     actionUseCases: { availability, book, relay },
-  }, async ({ socket, peer, callback, admit }) => {
+  }, async ({ socket, peer, callback, admit, grant }) => {
+    async function say(text: string) {
+      const clip = fixtureSpeech ? await fixtureSpeech(text) : Buffer.alloc(480, 1);
+      try { peer.speak(clip); }
+      finally { clip.fill(0); }
+    }
+
+    if (options.speech) {
+      peer.start(grant);
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(1), timing);
+      peer.acknowledge(peer.marks[0]!);
+    }
     expect(admit).toHaveBeenCalledExactlyOnceWith({ callSid, to: '+12025550101', from: '+12025550190' });
     await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
     const context = onReady.mock.calls[0]![0];
     const startedAt = new Date(Date.now() - 100).toISOString();
     expect(await callback('stream-started', startedAt)).toBe(204);
 
-    peer.sayYes();
-    await vi.waitFor(() => expect(recognize).toHaveBeenCalled());
-    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+    await say('Tak.');
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
     expect(onContactReady.mock.calls[0]![3]?.attemptBudget).toBe(1);
-    peer.speak(Buffer.alloc(480, 2));
-    await vi.waitFor(() => expect(structuredRequest).toHaveBeenCalled());
-    await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
+    await say('Sprawdź termin.');
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
     expect(availability).toHaveBeenCalledOnce();
+    if (options.model) {
+      const request = availability.mock.calls[0]![1] as CallLocalAvailabilityRequest;
+      expect(Date.parse(request.range_start)).toBe(Date.parse('2030-01-01T09:00:00+01:00'));
+      expect(Date.parse(request.range_end)).toBe(Date.parse('2030-01-01T17:00:00+01:00'));
+    }
     expect(synthesizeReply.mock.calls[0]?.[0]).toMatch(/1\..*11:00.*2\..*13:00/);
     peer.acknowledge(peer.marks[1]!);
     expect(book).not.toHaveBeenCalled();
-    expect(structuredRequest).toHaveBeenCalledOnce();
+    if (!options.model) expect(structuredRequest).toHaveBeenCalledOnce();
 
-    peer.speak(Buffer.alloc(480, 3));
-    await vi.waitFor(() => expect(peer.marks).toHaveLength(3));
+    await say('Drugi termin.');
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
     expect(synthesizeReply.mock.calls[1]?.[0]).toMatch(/13:00.*potwierdzasz/);
     expect(book).not.toHaveBeenCalled();
+    const modelCallsBeforeConfirmation = structuredRequest.mock.calls.length;
 
     if (status === 'DECLINED') {
       peer.acknowledge(peer.marks[2]!);
-      peer.speak(Buffer.alloc(480, 4));
-      await vi.waitFor(() => expect(peer.marks).toHaveLength(4));
+      await say('Nie.');
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(4), timing);
       expect(synthesizeReply.mock.calls[2]?.[0]).toMatch(/1\..*11:00.*2\..*13:00/);
       expect(book).not.toHaveBeenCalled();
       expect(relay).not.toHaveBeenCalled();
@@ -364,20 +465,25 @@ it.each([
 
     // "Tak" while the prompt is still playing interrupts it. Its late mark
     // (also emitted by Twilio after clear) must not qualify as confirmation.
-    peer.speak(Buffer.alloc(480, 4));
+    const previousClears = peer.clears;
+    await say('Tak.');
     peer.acknowledge(peer.marks[2]!);
-    await vi.waitFor(() => expect(peer.marks).toHaveLength(4));
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(4), timing);
+    expect(peer.clears).toBe(previousClears + 1);
     expect(book).not.toHaveBeenCalled();
     peer.acknowledge(peer.marks[3]!);
-    peer.speak(Buffer.alloc(480, 5));
-    await vi.waitFor(() => expect(book).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(peer.marks).toHaveLength(5));
+    const clipsBeforeConfirmation = peer.clips.length;
+    await say('Tak.');
+    await vi.waitFor(() => expect(book).toHaveBeenCalledOnce(), timing);
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(5), timing);
+    expect(peer.clips.length).toBeGreaterThan(clipsBeforeConfirmation);
     expect(synthesizeReply.mock.calls[3]?.[0]).toContain(notice);
     if (status === 'BOOKED') expect(synthesizeReply.mock.calls[3]?.[0]).toContain('13:00');
     expect(relay).not.toHaveBeenCalled();
     expect(book).toHaveBeenCalledExactlyOnceWith({ tenantId: 'tenant', callId: 'call', binding: callSid }, {
       client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
-      problem_description: 'Świeci się kontrolka oleju.', slot_id: 'second-slot', contact_phone: '+12025550190',
+      problem_description: options.model ? expect.stringMatching(/^piszczą hamulce\.?$/i) : 'Świeci się kontrolka oleju.',
+      slot_id: 'second-slot', contact_phone: '+12025550190',
     });
     expect(context.claimExternalAction()).toBe(false);
     expect(JSON.stringify(structuredRequest.mock.calls)).not.toContain('+12025550190');
@@ -389,9 +495,29 @@ it.each([
     expect(await callback('stream-stopped', stoppedAt)).toBe(204);
     expect(onStreamStopped).toHaveBeenCalledExactlyOnceWith(context, new Date(stoppedAt));
     expect(context.signal.aborted).toBe(true);
-    expect(structuredRequest).toHaveBeenCalledTimes(2);
-  });
-});
+    expect(structuredRequest).toHaveBeenCalledTimes(modelCallsBeforeConfirmation);
+    if (!options.model) expect(modelCallsBeforeConfirmation).toBe(2);
+  }, !options.speech, options.speech || options.model ? 120_000 : 10_000);
+}
+
+it.each([
+  ['BOOKED', 'Wizyta potwierdzona:'],
+  ['PENDING_VERIFICATION', 'Nie można teraz potwierdzić wyniku.'],
+  ['DECLINED', ''],
+])('requires confirmation of the caller’s second choice and handles %s',
+  (status, notice) => checkCallerBooking(status, notice));
+
+it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1')(
+  'uses Polish speech to choose, interrupt, confirm and hear the booked slot',
+  { timeout: 120_000 },
+  () => checkCallerBooking('BOOKED', 'Wizyta potwierdzona:', { speech: true }),
+);
+
+it.runIf(process.env.GLOSO_TEST_LOCAL_INTENT_MODEL === '1')(
+  'books the second slot using the local structured model',
+  { timeout: 120_000 },
+  () => checkCallerBooking('BOOKED', 'Wizyta potwierdzona:', { model: true }),
+);
 
 it('announces Relay acceptance without confirming a visit', async () => {
   const relay = vi.fn(async () => ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
@@ -534,12 +660,21 @@ async function checkPostContactMasking(withSpeech: boolean) {
     await say(1);
     await vi.waitFor(() => expect(onTurnResult).toHaveBeenCalledTimes(1), timing);
     const masked = { role: 'user', content: '[IMIE]' };
-    expect(request).toHaveBeenCalledExactlyOnceWith([masked], expect.any(AbortSignal));
+    const nameResult = onTurnResult.mock.calls[0]?.[1];
+    let history: typeof masked[];
+    if (!withSpeech || nameResult === 'MODEL_REPLY') {
+      expect(request).toHaveBeenCalledExactlyOnceWith([masked], expect.any(AbortSignal));
+      history = [masked];
+    } else {
+      expect(['REPEAT_NAME', 'REPEAT_DESCRIPTION']).toContain(nameResult);
+      expect(request).not.toHaveBeenCalled();
+      history = [];
+    }
 
     await say(2);
     await vi.waitFor(() => expect(onTurnResult).toHaveBeenCalledTimes(2), timing);
     expect(onTurnResult.mock.calls[1]?.[1]).toBe('REPEAT_DESCRIPTION');
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(history.length);
 
     if (!withSpeech) {
       peer.speak(Buffer.alloc(10 * 8000 + 480, 4));
@@ -549,15 +684,15 @@ async function checkPostContactMasking(withSpeech: boolean) {
     }
 
     await say(3);
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2), timing);
-    expect(request).toHaveBeenNthCalledWith(2, [masked, { role: 'user', content: 'Świeci się kontrolka oleju.' }],
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(history.length + 1), timing);
+    expect(request).toHaveBeenLastCalledWith([...history, { role: 'user', content: 'Świeci się kontrolka oleju.' }],
       expect.any(AbortSignal));
   }, true, withSpeech ? 120_000 : 10_000);
 }
 
 it('opens a masked local dialogue only after contact selection', () => checkPostContactMasking(false));
 it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1')(
-  'masks Whisper transcription from a signed local Media Stream', { timeout: 120_000 },
+  'masks Whisper transcription or withholds it when uncertain on a signed Media Stream', { timeout: 120_000 },
   () => checkPostContactMasking(true),
 );
 

@@ -15,7 +15,7 @@ it('sends only masked text to the model, including vehicle details embedded in t
     time: ['16:30'],
   };
   await expect(dialogue.submit({
-    transcript: 'Nazywam się Żaneta Testowa. Mój numer to +1 202 555 0190. W Skodzie Fabii piszczą hamulce. '
+    transcript: 'Nazywam się, Żaneta Testowa. Mój numer to +1 202 555 0190. W Skodzie Fabii piszczą hamulce. '
       + 'Numer rejestracyjny to TEST 123. VIN to TST00000000000000. Pasuje mi 15 stycznia o 16:30.',
     known,
   })).resolves.toMatchObject({ kind: 'MODEL_REPLY' });
@@ -48,6 +48,9 @@ it('keeps unrecognized descriptions, forged placeholders, and ambiguous fields o
   })).resolves.toEqual({ kind: 'REPEAT_DESCRIPTION' });
   await expect(dialogue.submit({ transcript: 'Nazywam się Żaneta Testowa.', known: {}, uncertainField: 'name' }))
     .resolves.toEqual({ kind: 'REPEAT_NAME' });
+  await expect(dialogue.submit({
+    transcript: 'Nazywam się Żaneta Testowo.', known: { name: ['Żaneta Testowa'] },
+  })).resolves.toEqual({ kind: 'REPEAT_NAME' });
   await expect(dialogue.submit({ transcript: 'Mój numer to 202-555-0190.', known: {}, uncertainField: 'phone' }))
     .resolves.toEqual({ kind: 'REPEAT_PHONE' });
   expect(model).not.toHaveBeenCalled();

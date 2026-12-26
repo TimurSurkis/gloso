@@ -68,7 +68,7 @@ function projectDescription(transcript: string, known: LocalVoiceKnownValues): s
   }
 
   const projected: string[] = [];
-  for (const clause of masked.split(/[.!?,;]+/)) {
+  for (const clause of masked.replace(/\bnazywam się[,:]\s*\[IMIE\]/gu, 'nazywam się [IMIE]').split(/[.!?,;]+/)) {
     const text = clause.trim();
     if (text.length === 0) continue;
     const allowed = allowedClauses.get(text);
@@ -133,7 +133,10 @@ export function createLocalVoiceModelDialogue(requestModel: LocalVoiceModelReque
       if (turn.uncertainField === 'name') return Promise.resolve({ kind: 'REPEAT_NAME' });
       if (turn.uncertainField === 'phone') return Promise.resolve({ kind: 'REPEAT_PHONE' });
       const content = projectDescription(turn.transcript, turn.known);
-      if (content === null) return Promise.resolve({ kind: 'REPEAT_DESCRIPTION' });
+      if (content === null) {
+        const onlyName = /^nazywam się[,:]?\s+[\p{L}\p{M}’' -]+[.!?]?$/u.test(normalize(turn.transcript));
+        return Promise.resolve({ kind: onlyName ? 'REPEAT_NAME' : 'REPEAT_DESCRIPTION' });
+      }
       return send(content);
     },
     close,

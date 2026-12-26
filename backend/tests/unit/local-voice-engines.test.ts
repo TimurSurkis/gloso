@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createPiperSynthesizer, generateReply, localVoiceEngineLimits, ProbeFailure, runPiperProcess,
+import { createPiperSynthesizer, generateLocalIntent, generateReply, localVoiceEngineLimits, ProbeFailure, runPiperProcess,
   transcribe } from '../../src/infrastructure/local-voice-engines.js';
 
 const servers: ReturnType<typeof createServer>[] = [];
@@ -126,10 +126,19 @@ describe('local voice engine adapters', () => {
         response.end('{"choices":[{"message":{"content":"{\\"version\\":1,"},"finish_reason":"length"}]}');
       });
     }, async (port) => {
-      const result = await generateReply(port, [{ role: 'user', content: 'synthetic intent request' }],
-        undefined, 1000, localVoiceEngineLimits.localIntentMaxTokens);
+      const result = await generateLocalIntent(port, [{ role: 'user', content: 'synthetic intent request' }],
+        new AbortController().signal);
       expect(result).toEqual({ text: '{\"version\":1,', truncated: true });
-      expect(captured).toMatchObject({ max_tokens: 512, temperature: 0, stream: false });
+      expect(captured).toMatchObject({
+        max_tokens: 512, temperature: 0, stream: false,
+        response_format: { type: 'json_schema', json_schema: {
+          name: 'LocalIntent', schema: { oneOf: expect.arrayContaining([expect.objectContaining({
+            properties: expect.objectContaining({ kind: { type: 'string', const: 'BOOK_SLOT' } }),
+            required: expect.arrayContaining(['version', 'kind', 'slotRef']),
+            additionalProperties: false,
+          })]) },
+        } },
+      });
       await expect(generateReply(port, [{ role: 'user', content: 'synthetic' }], undefined, 1000, 513))
         .rejects.toMatchObject({ code: 'LOCAL_MODEL_FAILED' });
     });

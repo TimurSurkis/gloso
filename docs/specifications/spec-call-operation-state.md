@@ -39,6 +39,7 @@
 Ни одно поле ниже не содержит контакт, марку/модель, проблему, пожелание/время визита, slot token, тело SMS, хеш персонального содержимого или сырой webhook. Точные AI-секунды и пара точных меток начала/конца не сохраняются: для аудита достаточно UTC-часов, для usage — целых минут. Точное `first_seen_at` является техническим началом окна, не временем визита.
 
 - `provider_profile_ref` — имя конфигурационного профиля, не секрет. `provider_call_ref` и `provider_ai_ref` нужны только для проверенной сверки Twilio; локальные fixtures используют случайные фиктивные ссылки. Состав реальных ссылок ещё подтверждается V-02/V-03.
+- `voice_finish_requested` отмечает запрос отбоя в прежнем голосовом маршруте и сам по себе не доказывает завершение. Для профиля `twilio-ie1` непустые ссылки на входящий звонок и AI-участок уникальны каждая в своей колонке. Эти ограничения из `0001_twilio_voice.sql` продолжают действовать; `StreamSid` в них не записывается.
 - `admission_key` — HMAC-SHA256 от домена ключа, профиля и технической идентичности входящего звонка. Не от номера звонящего. `operation_key` описан в разделе 6. Ключи потенциально псевдонимны.
 - `expires_at = first_seen_at + 7×24h`; повторное событие не меняет начало/конец окна. `operations.expires_at` равно сроку сессии: дочерняя SMS-операция не продлевает техническую цепочку.
 - `ai_start_hour`/`ai_end_hour` — начала UTC-часов по проверенным исходным событиям, а не по времени доставки. `audit_id` существует только как краткоживущая связь из сессии.
@@ -69,6 +70,7 @@ CREATE TABLE call_sessions (
   idempotency_key_id text NOT NULL,
   provider_call_ref text,
   provider_ai_ref text,
+  voice_finish_requested boolean NOT NULL DEFAULT false,
   ai_state text NOT NULL CHECK (ai_state IN
     ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED')),
   ai_presence text NOT NULL DEFAULT 'UNKNOWN' CHECK (ai_presence IN
@@ -116,6 +118,10 @@ CREATE UNIQUE INDEX one_unfinished_ai_per_tenant ON call_sessions(tenant_id)
 CREATE INDEX unsettled_usage_per_tenant ON call_sessions(tenant_id)
   WHERE ai_state = 'ENDED' AND usage_state = 'PENDING';
 CREATE INDEX call_sessions_expiry ON call_sessions(expires_at);
+CREATE UNIQUE INDEX call_twilio_parent ON call_sessions(provider_call_ref)
+  WHERE provider_profile_ref = 'twilio-ie1' AND provider_call_ref IS NOT NULL;
+CREATE UNIQUE INDEX call_twilio_child ON call_sessions(provider_ai_ref)
+  WHERE provider_profile_ref = 'twilio-ie1' AND provider_ai_ref IS NOT NULL;
 
 CREATE TABLE call_gates (
   tenant_id uuid PRIMARY KEY REFERENCES tenants(id) ON DELETE RESTRICT,

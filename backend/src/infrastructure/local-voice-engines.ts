@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { ContactDialogueDependencies, ContactPrompt } from './twilio-contact-dialogue.js';
 import { twilioGoodbyeText } from './twilio-voice-api.js';
 import { phoneAudioToWav, pcmToPhoneAudio } from './local-voice-audio.js';
+import { LocalIntentSchema } from './local-voice-intent-schema.js';
 
 const piperConfig = z.object({
   audio: z.object({ sample_rate: z.number().int().min(8_000).max(48_000) }),
@@ -17,6 +18,19 @@ const chatResult = z.object({
     finish_reason: z.enum(['stop', 'length']),
   })]),
 });
+
+// Constrain the shape during generation. The backend still validates formats
+// and refinements that the local engine's grammar cannot express.
+const { $schema: _schemaDialect, ...localIntentShape } = z.toJSONSchema(LocalIntentSchema, {
+  override: ({ jsonSchema }) => {
+    delete jsonSchema.pattern;
+    delete jsonSchema.format;
+  },
+});
+const localIntentResponseFormat = {
+  type: 'json_schema',
+  json_schema: { name: 'LocalIntent', schema: localIntentShape },
+} as const;
 
 export const localVoiceEngineLimits = Object.freeze({
   piperTimeoutMs: 20_000,
@@ -188,6 +202,7 @@ export async function generateReply(
   signal?: AbortSignal,
   timeoutMs: number = localVoiceEngineLimits.httpTimeoutMs,
   maxTokens: number = 48,
+  responseFormat?: typeof localIntentResponseFormat,
 ) {
   try {
     if (signal?.aborted || !Array.isArray(messages) || messages.length < 1
@@ -197,7 +212,8 @@ export async function generateReply(
         || typeof message.content !== 'string' || message.content.length > localVoiceEngineLimits.maxPromptChars)) {
       throw new ProbeFailure('LOCAL_MODEL_FAILED');
     }
-    const body = JSON.stringify({ messages, temperature: 0, max_tokens: maxTokens, stream: false });
+    const body = JSON.stringify({ messages, temperature: 0, max_tokens: maxTokens, stream: false,
+      response_format: responseFormat });
     if (Buffer.byteLength(body, 'utf8') > localVoiceEngineLimits.localModelMaxRequestBytes) {
       throw new ProbeFailure('LOCAL_MODEL_FAILED');
     }
@@ -208,6 +224,11 @@ export async function generateReply(
   } catch {
     throw new ProbeFailure('LOCAL_MODEL_FAILED');
   }
+}
+
+export function generateLocalIntent(port: number, messages: readonly ChatTurn[], signal: AbortSignal) {
+  return generateReply(port, messages, signal, localVoiceEngineLimits.httpTimeoutMs,
+    localVoiceEngineLimits.localIntentMaxTokens, localIntentResponseFormat);
 }
 
 const promptText: Record<ContactPrompt, string> = {

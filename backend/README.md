@@ -102,6 +102,29 @@ Calendar/Relay. PostgreSQL временный, Calendar и SMS подменен�
 получения аудиоответа с поправкой на начальную тишину. Для `Tak` считает
 время до подтверждения контакта: отдельной озвучки на этом шаге нет.
 
+С теми же переменными можно проверить голосовой выбор второго слота,
+прерывание вопроса, подтверждение после повторного воспроизведения и
+озвученный результат записи:
+
+```bash
+npm test -- tests/http/twilio-media-streams.test.ts -t 'uses Polish speech'
+```
+
+Для этой команды также установите `GLOSO_TEST_LOCAL_CONTACT_SPEECH=1`.
+Whisper и Piper работают с реальным синтетическим аудио, а ответы языковой
+модели и Calendar заданы в тесте. Проверка не звонит в Twilio.
+
+Отдельно можно проверить, что настоящая локальная модель принимает JSON-схему
+и выбирает второй предложенный слот. Запустите `llama-server` с поддержкой
+`response_format: json_schema` на порту `8180` с контекстом `-c 4096`
+(проверено на `b7758` с Qwen2.5-3B-Instruct Q4_K_M). Этот тест подставляет
+готовый синтетический текст вместо распознавания и использует заглушку Calendar:
+
+```bash
+GLOSO_TEST_LOCAL_INTENT_MODEL=1 VOICE_LOCAL_MODEL_PORT=8180 \
+npm test -- tests/http/twilio-media-streams.test.ts -t 'books the second slot using the local structured model'
+```
+
 ### Отдельный Media Streams probe для тестового звонка
 
 `npm run voice:media-probe` запускает отдельный сервер на `127.0.0.1:4182`

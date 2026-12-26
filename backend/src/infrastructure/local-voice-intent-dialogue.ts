@@ -17,7 +17,11 @@ export type LocalIntentTurnStatus =
 
 export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
 
-const protocolInstruction = 'Return exactly one JSON object matching LocalIntentSchema version 1. No markdown or extra text.';
+const protocolInstruction = 'Return one JSON object using the supplied schema. '
+  + 'If the caller asks to find dates, use CHECK_AVAILABILITY with serviceId null and ISO 8601 with offset in Europe/Warsaw. '
+  + 'Replace null only if Gloso supplied a serviceId. '
+  + 'If the caller selects an offered slot and supplies name, vehicle and problem, use BOOK_SLOT. '
+  + 'For missing required information, use CLARIFY_D078. Do not invent missing fields.';
 const repairInstruction = 'The last output was invalid. Return one valid LocalIntentSchema version 1 JSON object only. Do not add fields.';
 const slotRepairInstruction = 'The slot reference was not offered in this call. Select one of the offered slotRef values or clarify.';
 const spokenSlotLimit = 3;
@@ -70,7 +74,10 @@ export function createLocalVoiceIntentDialogue(input: {
   }
 
   function requestMessages(instruction: string, transcript: string): ChatTurn[] | null {
-    const current: ChatTurn = { role: 'user', content: instruction + '\nCaller input: ' + transcript };
+    const slotOrder = offered.length === 0 ? '' : '\nOffered slots in spoken order: '
+      + offered.map((slot, index) => `${index + 1}. ${slot.slotRef}`).join('; ') + '.';
+    const current: ChatTurn = { role: 'user', content: protocolInstruction + instruction + slotOrder
+      + '\nCaller input: ' + transcript };
     const currentBytes = Buffer.byteLength(current.content, 'utf8');
     if (currentBytes > localVoiceIntentHistoryLimits.maxBytes) return null;
     while (history.length > localVoiceIntentHistoryLimits.maxEntries
@@ -78,7 +85,7 @@ export function createLocalVoiceIntentDialogue(input: {
     return [...history, current];
   }
 
-  async function request(transcript: string, extraInstruction?: string): Promise<LocalIntentTurnStatus> {
+  async function request(transcript: string): Promise<LocalIntentTurnStatus> {
     if (closed || input.signal.aborted) return 'CLOSED';
     if (inFlight) return 'BUSY';
     inFlight = true;
@@ -100,12 +107,12 @@ export function createLocalVoiceIntentDialogue(input: {
         if (offered.length > 0) await input.onSlots(offered);
         return 'AVAILABILITY_CHECKED';
       }
-      let instruction = extraInstruction ?? protocolInstruction;
+      let instruction = '';
       let awaitingClarification = false;
       for (let turn = 0; turn < 2; turn++) {
         const messages = requestMessages(instruction, transcript);
         if (messages === null) return fail();
-        const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 5_000);
+        const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 15_000);
         const signal = AbortSignal.any([input.signal, timeout]);
         let response: string | StructuredIntentReply;
         try { response = await input.request(messages, signal); }
@@ -133,7 +140,7 @@ export function createLocalVoiceIntentDialogue(input: {
         if (parsed.status === 'INVALID') {
           if (repairUsed) return fail();
           repairUsed = true;
-          instruction = repairInstruction;
+          instruction = '\n' + repairInstruction;
           continue;
         }
         if (parsed.status !== 'VALID') return fail();
@@ -167,7 +174,7 @@ export function createLocalVoiceIntentDialogue(input: {
               client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
             if (repairUsed) return fail();
             repairUsed = true;
-            instruction = slotRepairInstruction;
+            instruction = '\n' + slotRepairInstruction;
             continue;
           }
           fallbackCandidate = undefined;

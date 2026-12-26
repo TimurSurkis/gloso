@@ -67,7 +67,7 @@ import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-
 import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
-import { generateReply, localVoiceEngineLimits, makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
+import { generateLocalIntent, makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
 import type { CallLocalVoiceActionUseCases } from './infrastructure/call-local-voice-action-port.js';
 
 const log = createSafeLog((line) => process.stderr.write(`${line}\n`));
@@ -129,7 +129,7 @@ try {
         config: voice,
         async admit({ callSid, to, from }) {
           if (to !== voice.TWILIO_VOICE_NUMBER || !startup.isReady()) return null;
-          const occurredAt = await api.freshInbound(callSid, from ?? '', to);
+          const occurredAt = await api.freshInbound(callSid, from, to);
           if (occurredAt === null) return null;
           const tenantId = await repository.tenantForNumber(to);
           if (tenantId === null) return null;
@@ -143,8 +143,7 @@ try {
             expiresAt: result.aiDeadlineAt.getTime() };
         },
         ...speech,
-        structuredModel: { request: (messages, signal) => generateReply(localModelPort, messages, signal,
-          5_000, localVoiceEngineLimits.localIntentMaxTokens) },
+        structuredModel: { request: (messages, signal) => generateLocalIntent(localModelPort, messages, signal) },
         actionUseCases: {
           availability: (call, body) => voiceActionUseCases?.availability(call, body)
             ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),

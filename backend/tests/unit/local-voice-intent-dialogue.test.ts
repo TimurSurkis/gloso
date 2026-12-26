@@ -55,6 +55,49 @@ it('treats length-truncated JSON as invalid and never dispatches its partial int
   expect(f.onEnd).toHaveBeenCalledOnce();
 });
 
+it('gives the model a missing-field list and allows complete intake on a later caller turn', async () => {
+  const booking = { version: 1, kind: 'BOOK_SLOT', slotRef: 'offered', clientName: 'Jan Testowy',
+    vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' };
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify({ ...booking, problemDescription: '' }))
+    .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["problemDescription"],"reply":"Jaki jest problem?"}')
+    .mockResolvedValueOnce(JSON.stringify(booking));
+  const f = fixture(request);
+  vi.mocked(f.actions.book).mockResolvedValue({ status: 'COMPLETED', action: 'BOOKING', result: 'BOOKED' });
+
+  await expect(f.dialogue.submit('Proszę o wizytę.')).resolves.toBe('CLARIFIED');
+  const [feedback] = request.mock.calls[1]![0];
+  expect(feedback).toEqual({ role: 'assistant',
+    content: '{"status":"INCOMPLETE_REQUEST","missing_fields":["problemDescription"]}' });
+  expect(f.actions.book).not.toHaveBeenCalled();
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(f.dialogue.repairUsed).toBe(false);
+  expect(f.onClarify).toHaveBeenCalledOnce();
+
+  await expect(f.dialogue.submit('Kontrolka oleju.')).resolves.toBe('BOOKED');
+  expect(f.actions.book).toHaveBeenCalledOnce();
+});
+
+it('does not send a Relay request if the model supplies missing data without another caller turn', async () => {
+  const relay = { version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST', preferredTime: { kind: 'ANY' },
+    clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' };
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify({ ...relay, preferredTime: null }))
+    .mockResolvedValueOnce(JSON.stringify(relay))
+    .mockResolvedValueOnce(JSON.stringify(relay));
+  const f = fixture(request);
+  vi.mocked(f.actions.relay).mockResolvedValue({ status: 'COMPLETED', action: 'RELAY', result: 'RELAY_ACCEPTED_BY_PROVIDER' });
+
+  await expect(f.dialogue.submit('Proszę przekazać zgłoszenie.')).resolves.toBe('INCOMPLETE_REQUEST');
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(f.actions.fallbackRelay).not.toHaveBeenCalled();
+  expect(f.onAction).not.toHaveBeenCalled();
+  expect(f.onFailure).not.toHaveBeenCalled();
+
+  await expect(f.dialogue.submit('Godzina jest dowolna.')).resolves.toBe('RELAYED');
+  expect(f.actions.relay).toHaveBeenCalledOnce();
+});
+
 it('allows one safe repair for an unknown call-local slotRef without an external action', async () => {
   const request = vi.fn().mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: 'foreign',
     clientName: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' }))

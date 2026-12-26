@@ -66,11 +66,10 @@ interface StreamGrant {
   readonly forget: NodeJS.Timeout;
   readonly name: string;
   readonly timing: ReturnType<typeof trackTwilioStreamTiming>;
-  finished: boolean;
   context: MediaStreamTrustedContext | null;
   socket: WebSocket | null;
   close: (() => void) | null;
-  settling: boolean;
+  settlement: Promise<void> | null;
   terminalApplied: boolean;
   readyApplied: boolean;
   providerEvidence: { streamSid: string | null; startedAt: number | null; stoppedAt: number | null; conflicted: boolean };
@@ -105,18 +104,35 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
   const router = Router({ caseSensitive: true, strict: true });
   let closed = false;
 
+  function forgetGrant(callSid: string, grant: StreamGrant) {
+    clearTimeout(grant.expires);
+    clearTimeout(grant.forget);
+    grant.pending = null;
+    grant.context = null;
+    grant.socket = null;
+    grant.close = null;
+    grant.providerEvidence = { streamSid: null, startedAt: null, stoppedAt: null, conflicted: true };
+    grant.timing.clear();
+    if (grants.get(callSid) === grant) grants.delete(callSid);
+  }
+
   async function settleIfProven(grant: StreamGrant) {
+    if (grant.settlement !== null) return grant.settlement;
     const evidence = grant.providerEvidence;
     const context = grant.context;
-    if (!grant.readyApplied || grant.settling || grant.terminalApplied || evidence.conflicted || context === null || evidence.streamSid !== context.streamSid
+    if (!grant.readyApplied || grant.terminalApplied || evidence.conflicted || context === null || evidence.streamSid !== context.streamSid
       || evidence.startedAt === null || evidence.stoppedAt === null || evidence.stoppedAt < evidence.startedAt) return;
-    grant.settling = true;
-    try {
-      await deps.onStreamStopped?.(context, new Date(evidence.stoppedAt));
+    const stoppedAt = new Date(evidence.stoppedAt);
+    grant.settlement = (async () => {
+      await deps.onStreamStopped?.(context, stoppedAt);
       grant.terminalApplied = true;
-      grant.close?.();
+      if (grant.close !== null) grant.close();
+      else forgetGrant(context.callSid, grant);
+    })();
+    try {
+      await grant.settlement;
     } finally {
-      grant.settling = false;
+      grant.settlement = null;
     }
   }
 
@@ -148,17 +164,13 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           }, remaining);
           const forget = setTimeout(() => {
             const current = grants.get(callSid);
-            if (current === undefined) return;
-            current.context = null;
-            current.providerEvidence = { streamSid: null, startedAt: null, stoppedAt: null, conflicted: true };
-            current.timing.clear();
-            grants.delete(callSid);
+            if (current !== undefined) forgetGrant(callSid, current);
           }, remaining + twilioMediaStreamLimits.terminalObservationGraceMs);
           expires.unref();
           forget.unref();
           grant = { admission: boundedAdmission, expires, forget, name: `gloso-${randomBytes(16).toString('hex')}`,
-            timing: trackTwilioStreamTiming(), finished: false, context: null, socket: null, close: null,
-            settling: false, terminalApplied: false, readyApplied: false,
+            timing: trackTwilioStreamTiming(), context: null, socket: null, close: null,
+            settlement: null, terminalApplied: false, readyApplied: false,
             providerEvidence: { streamSid: null, startedAt: null, stoppedAt: null, conflicted: false },
             pending: { token: randomBytes(32).toString('hex'), from, to } };
           grants.set(callSid, grant);
@@ -189,12 +201,13 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         res.status(400).end(); return;
       }
       const grant = grants.get(callSid);
-      if (!grant || grant.finished || grant.name !== fields.get('StreamName')
+      if (!grant || grant.terminalApplied || grant.name !== fields.get('StreamName')
         || Date.now() >= grant.admission.expiresAt + twilioMediaStreamLimits.terminalObservationGraceMs) {
         res.status(403).end(); return;
       }
       if (grant.context !== null && (grant.context.accountSid !== config.TWILIO_ACCOUNT_SID
         || grant.context.callSid !== callSid || grant.context.streamSid !== sid)) {
+        grant.providerEvidence.conflicted = true;
         grant.socket?.close(1008);
         res.status(409).end(); return;
       }
@@ -214,7 +227,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
       if (evidence.conflicted) grant.socket?.close(1008);
       try { await settleIfProven(grant); }
       catch { res.status(503).end(); return; }
-      res.status(accepted ? 204 : 409).end();
+      res.status(accepted && (!evidence.conflicted || event === 'stream-error') ? 204 : 409).end();
     } catch (error) {
       if (!res.headersSent && !res.destroyed) res.status(error instanceof TransportError ? error.status : 503).end();
     }
@@ -265,15 +278,13 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         }
       } finally {
         if (activeGrant !== undefined) {
-          activeGrant.finished = true;
-          clearTimeout(activeGrant.expires);
-          clearTimeout(activeGrant.forget);
-          activeGrant.context = null;
           activeGrant.socket = null;
           activeGrant.close = null;
-          activeGrant.providerEvidence = { streamSid: null, startedAt: null, stoppedAt: null, conflicted: true };
-          activeGrant.timing.clear();
-          grants.delete(context?.callSid ?? callSid ?? '');
+          // Dialogue cleanup above releases the audio and contact. Keep the stream
+          // identity and timing until the existing deadline for signed callbacks.
+          if (context !== null && (closed || activeGrant.terminalApplied || activeGrant.providerEvidence.conflicted)) {
+            forgetGrant(context.callSid, activeGrant);
+          }
           activeGrant = undefined;
         }
         trusted = null;
@@ -332,7 +343,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           streamSid: start.streamSid, tenantId: grant.admission.call.tenantId,
           callId: grant.admission.call.callId, signal: callAbort.signal,
           claimExternalAction: () => {
-            if (actionClaimed) return false;
+             if (actionClaimed || callAbort.signal.aborted) return false;
             actionClaimed = true;
             return true;
           } });
@@ -435,17 +446,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
     close() {
       closed = true;
       server.off('upgrade', upgrade);
-      for (const grant of grants.values()) {
-        clearTimeout(grant.expires);
-        clearTimeout(grant.forget);
-        grant.finished = true;
-        grant.context = null;
-        grant.socket = null;
-        grant.close = null;
-        grant.providerEvidence = { streamSid: null, startedAt: null, stoppedAt: null, conflicted: true };
-        grant.timing.clear();
-      }
-      grants.clear();
+      for (const [callSid, grant] of grants) forgetGrant(callSid, grant);
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
     },

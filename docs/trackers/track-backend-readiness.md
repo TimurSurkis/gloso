@@ -543,11 +543,14 @@ PROD** — нет допуска к production, слиянию в `main` или 
   In-memory grant/call-local trusted context ограничены: до 64 pending grants,
   до 32 WebSocket, handshake 5 секунд, TTL 180 секунд и 60 секунд grace.
   `AccountSid`/`CallSid`/`StreamSid` привязаны к одному замороженному контексту;
-  кадры проверяют привязку и sequence. Очистка идёт по закрытию/`finally`.
-- `twilio-stream-timing` остаётся диагностикой. `settling`-guard не допускает
-  конкурентного settlement; доказательный callback требует согласованных
-  подписанных `stream-started` и `stream-stopped`. Durable `StreamSid` нет, поэтому
-  потеря процесса оставляет незавершённый исход в `UNKNOWN`/recovery.
+  кадры проверяют привязку и sequence. При закрытии аудио и контакт очищаются;
+  служебная привязка остаётся до подтверждения завершения или срока допуска
+  плюс 60 секунд.
+- `twilio-stream-timing` остаётся диагностикой. Согласованные подписанные
+  `stream-started` и `stream-stopped` принимаются и после закрытия сокета;
+  одновременные уведомления ждут одного применения факта завершения. Это
+  не подтверждает длительность AI и не списывает минуты. Durable `StreamSid`
+  нет: потеря процесса оставляет незавершённый исход в recovery.
 - `call-local-voice-action-port.ts` предоставляет read-only availability,
   одноразовую call-local карту `slotRef → slot_id`, серверный `relay_token` и
   `attemptBudget = 1` для мутаций. Ключи привязаны к доверенным tenant/call;

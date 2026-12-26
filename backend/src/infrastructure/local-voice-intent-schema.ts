@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { scanMissing, type MissingField } from '../modules/calls/domain/tool-request.js';
 
 const rawPhone = /(?<!\w)\+?\d(?:[\s().-]*\d){7,}(?!\w)/u;
 const obviousSecret = /(?:\b(?:bearer|authorization|api[_ -]?key|secret|token)\s*[:= ]\s*\S{8,}|\bsk-[A-Za-z0-9_-]{12,}\b|\b[A-Fa-f0-9]{32,}\b|\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)/iu;
@@ -34,8 +35,23 @@ export const LocalIntentSchema = z.discriminatedUnion('kind', [
 ]);
 
 export type LocalIntent = z.infer<typeof LocalIntentSchema>;
+
+const modelFieldNames = {
+  client_name: 'clientName',
+  contact_phone: null, // Contact is collected separately by the voice transport.
+  'vehicle.make': 'vehicleMake',
+  'vehicle.model': 'vehicleModel',
+  problem_description: 'problemDescription',
+  slot_id: 'slotRef',
+  preferred_time: 'preferredTime',
+  'preferred_time.text': 'preferredTime.text',
+} as const satisfies Record<MissingField, string | null>;
+
+type LocalMissingField = NonNullable<(typeof modelFieldNames)[MissingField]>;
+
 export type LocalIntentParseResult =
   | { readonly status: 'VALID'; readonly intent: LocalIntent }
+  | { readonly status: 'INCOMPLETE_REQUEST'; readonly missing_fields: readonly LocalMissingField[] }
   | { readonly status: 'INVALID' | 'INJECTION' };
 
 const deniedKeys = new Set([
@@ -63,5 +79,19 @@ export function parseLocalIntentJson(raw: string): LocalIntentParseResult {
   if (Array.isArray(value) || typeof value !== 'object' || value === null) return { status: 'INVALID' };
   if (containsDeniedKey(value)) return { status: 'INJECTION' };
   const parsed = LocalIntentSchema.safeParse(value);
-  return parsed.success ? { status: 'VALID', intent: parsed.data } : { status: 'INVALID' };
+  if (parsed.success) return { status: 'VALID', intent: parsed.data };
+
+  const fields = value as Record<string, unknown>;
+  if (fields.version === 1 && (fields.kind === 'BOOK_SLOT' || fields.kind === 'RELAY_REQUEST')) {
+    const route = fields.kind === 'BOOK_SLOT' ? 'bookings' : 'relay';
+    const missing = scanMissing(route, {
+      client_name: fields.clientName,
+      vehicle: fields.vehicle,
+      problem_description: fields.problemDescription,
+      slot_id: fields.slotRef,
+      preferred_time: fields.preferredTime,
+    }).map((field) => modelFieldNames[field]).filter((field) => field !== null);
+    if (missing.length > 0) return { status: 'INCOMPLETE_REQUEST', missing_fields: missing };
+  }
+  return { status: 'INVALID' };
 }

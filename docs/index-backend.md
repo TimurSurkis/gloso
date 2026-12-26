@@ -6,6 +6,8 @@
 
 **13.12.2026: целевая голосовая архитектура изменилась.** Решения D-081–D-083 заменяют ElevenLabs на [голосовой модуль Gloso](specifications/spec-voice-runtime.md) с Twilio Media Streams. Записи ниже о SIP и ElevenLabs описывают предыдущий маршрут и его проверки; они не подтверждают готовность нового маршрута.
 
+**Текущее состояние голосовой миграции:** новый маршрут подключён в `feat/voice-migration` для локальных проверок; по умолчанию остаётся SIP. Фактическое состояние кода описано в [§ 8 голосовой спецификации](specifications/spec-voice-runtime.md#8-фактическая-реализация-ветки-featvoice-migration-этапы-15), а незакрытая приёмка — в [трекере проверок провайдеров](trackers/track-backend-validation.md#приёмка-нового-маршрута-media-streams). Живой пилот и production не готовы.
+
 Это document-first проектирование, **не описание уже работающей системы**.
 
 29.11.2026 после завершения локального проектного базиса начат [backend](../backend/README.md): toolchain, health/config/auth boundary, Drizzle-схема/миграция 14 таблиц, DB/schema/key checks, AuditCodec/crypto budget, периодическая очистка и внутренний атомарный AI lifecycle/usage/audit. Последний не подключён к HTTP/provider events; admission, Admin API и operation workflows ещё не реализованы. Локальная readiness открывается лишь при явной DB/key configuration и успешных проверках; это не готовность пилота. Production запрещён. Спецификации ниже описывают целевой контракт, не автоматически выполненную приёмку.

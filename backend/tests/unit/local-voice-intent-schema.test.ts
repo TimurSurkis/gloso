@@ -16,6 +16,15 @@ it('accepts all five strict D-078 v1 intents', () => {
   for (const value of values) expect(LocalIntentSchema.safeParse(value).success).toBe(true);
 });
 
+it.each([
+  [{ version: 1, kind: 'BOOK_SLOT', clientName: '   ', vehicle: { model: 'Fabia' }, problemDescription: null },
+    ['clientName', 'vehicleMake', 'problemDescription', 'slotRef']],
+  [{ version: 1, kind: 'RELAY_REQUEST', ...intake, vehicle: null, preferredTime: { kind: 'REQUEST', text: ' ' } },
+    ['vehicleMake', 'vehicleModel', 'preferredTime.text']],
+])('lists only missing model fields for incomplete intent %j', (intent, fields) => {
+  expect(parseLocalIntentJson(JSON.stringify(intent))).toEqual({ status: 'INCOMPLETE_REQUEST', missing_fields: fields });
+});
+
 it('rejects additional, nested identity, phone, token, and secret fields as injection', () => {
   const base = { version: 1, kind: 'BOOK_SLOT', slotRef: 'slot_ref-1', ...intake };
   for (const key of ['tenant_id', 'contact_phone', 'accountSid', 'authorization', 'slotToken', 'relay_token']) {
@@ -23,6 +32,8 @@ it('rejects additional, nested identity, phone, token, and secret fields as inje
     expect(parsed).toEqual({ status: 'INJECTION' });
   }
   expect(parseLocalIntentJson(JSON.stringify({ ...base, unexpected: true }))).toEqual({ status: 'INVALID' });
+  expect(parseLocalIntentJson(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', contact_phone: 'forged' })))
+    .toEqual({ status: 'INJECTION' });
 });
 
 it('rejects control characters, newlines, raw phone numbers, and obvious secrets in text fields', () => {

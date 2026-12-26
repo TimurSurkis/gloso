@@ -11,7 +11,7 @@ export type StructuredIntentRequest = (messages: readonly ChatTurn[], signal: Ab
   Promise<string | StructuredIntentReply>;
 export type LocalIntentTurnStatus =
   | 'CLARIFIED' | 'AVAILABILITY_CHECKED' | 'BOOKED' | 'RELAYED' | 'ENDED'
-  | 'INVALID_INTENT' | 'SECURITY_VIOLATION' | 'MODEL_UNAVAILABLE' | 'BUSY' | 'CLOSED';
+  | 'INVALID_INTENT' | 'INCOMPLETE_REQUEST' | 'SECURITY_VIOLATION' | 'MODEL_UNAVAILABLE' | 'BUSY' | 'CLOSED';
 
 export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
 
@@ -68,6 +68,7 @@ export function createLocalVoiceIntentDialogue(input: {
     inFlight = true;
     try {
       let instruction = extraInstruction ?? protocolInstruction;
+      let awaitingClarification = false;
       for (let turn = 0; turn < 2; turn++) {
         const messages = requestMessages(instruction, transcript);
         if (messages === null) return fail();
@@ -86,6 +87,16 @@ export function createLocalVoiceIntentDialogue(input: {
           input.onSecurityViolation();
           return 'SECURITY_VIOLATION';
         }
+        if (parsed.status === 'INCOMPLETE_REQUEST') {
+          fallbackCandidate = undefined;
+          appendHistory({ role: 'assistant', content: JSON.stringify(parsed) });
+          awaitingClarification = true;
+          continue;
+        }
+        // A second model reply to the same caller utterance is not new intake.
+        // It may ask for the missing data but cannot supply it and dispatch.
+        if (awaitingClarification && (parsed.status !== 'VALID'
+          || (parsed.intent.kind !== 'CLARIFY_D078' && parsed.intent.kind !== 'END_CALL'))) return 'INCOMPLETE_REQUEST';
         if (parsed.status === 'INVALID') {
           if (repairUsed) return fail();
           repairUsed = true;
@@ -136,7 +147,7 @@ export function createLocalVoiceIntentDialogue(input: {
           return 'ENDED';
         }
       }
-      return fail();
+      return awaitingClarification ? 'INCOMPLETE_REQUEST' : fail();
     } finally {
       inFlight = false;
     }

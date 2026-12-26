@@ -215,12 +215,14 @@ it('fails closed on duplicate or out-of-order WebSocket sequence numbers', async
   });
 });
 
-it('expires an active call-local context at its admission deadline and clears it', async () => {
-  await withCall({}, async ({ socket, peer, grant, timing }) => {
+it('ends the dialogue at its admission deadline and keeps only timing available for late callbacks', async () => {
+  const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
+  await withCall({ onReady }, async ({ socket, peer, grant, timing }) => {
     const closed = once(socket, 'close');
     peer.start(grant);
     expect((await closed)[0]).toBe(1000);
-    expect(timing()).toBeNull();
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'DEADLINE' });
+    expect(onReady.mock.calls[0]![0].signal.aborted).toBe(true);
   }, false, 100);
 });
 
@@ -414,7 +416,7 @@ it('does not settle from a WebSocket stop frame without signed provider evidence
   });
 });
 
-it('clears in-memory StreamSid on socket loss and rejects late settlement callbacks', async () => {
+it('settles once from signed callbacks arriving after socket loss', async () => {
   const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
   const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();
   const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
@@ -426,11 +428,16 @@ it('clears in-memory StreamSid on socket loss and rejects late settlement callba
     expect((await closed)[0]).toBe(1006);
     await vi.waitFor(() => expect(onUnconfirmedEnd).toHaveBeenCalledOnce());
     expect(context.signal.aborted).toBe(true);
-    expect(timing()).toBeNull();
+    expect(context.claimExternalAction()).toBe(false);
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'SOCKET_LOST' });
     const at = new Date().toISOString();
-    expect(await callback('stream-started', at)).toBe(403);
-    expect(await callback('stream-stopped', at)).toBe(403);
+    expect(await callback('stream-stopped', at, {}, false)).toBe(403);
+    expect(await callback('stream-stopped', at)).toBe(204);
     expect(onStreamStopped).not.toHaveBeenCalled();
+    expect(await callback('stream-started', at)).toBe(204);
+    expect(onStreamStopped).toHaveBeenCalledExactlyOnceWith(context, new Date(at));
+    expect(await callback('stream-stopped', at)).toBe(403);
+    expect(timing()).toBeNull();
   });
 });
 
@@ -520,7 +527,8 @@ it('aborts the masked model request and ignores its late reply when the Media St
 it('closes the Media Stream at the goodbye mark without waiting for the caller to stop', async () => {
   const goodbye = Buffer.from([2, 3]);
   const onContactReady = vi.fn(async () => ({ goodbye }));
-  await withCall({ onContactReady }, async ({ socket, peer, xml, timing }) => {
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
+  await withCall({ onContactReady, onStreamStopped }, async ({ socket, peer, xml, timing, callback }) => {
     expect(xml).toContain('</Stream></Connect><Hangup/></Response>');
     peer.sayYes();
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
@@ -534,10 +542,15 @@ it('closes the Media Stream at the goodbye mark without waiting for the caller t
     await peer.roundTrip();
     expect(socket.readyState).toBe(WebSocket.OPEN);
     expect(timing()?.localDetachedAt).toBeNull();
+    expect(await callback('stream-started', new Date().toISOString())).toBe(204);
 
     const closed = once(socket, 'close');
     peer.acknowledge(goodbyeMark);
     expect((await closed)[0]).toBe(1000);
+    expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'LOCAL_HANGUP' });
+    expect(onStreamStopped).not.toHaveBeenCalled();
+    expect(await callback('stream-stopped', new Date().toISOString())).toBe(204);
+    expect(onStreamStopped).toHaveBeenCalledOnce();
     expect(timing()).toBeNull();
     expect(onContactReady).toHaveBeenCalledOnce();
   });
@@ -592,16 +605,21 @@ it('keeps callbacks unbound when a TwiML grant was issued but the voice dialogue
 });
 
 it('keeps a missing start unresolved and rejects conflicting timing without overwriting the first value', async () => {
-  await withCall({}, async ({ socket, timing, callback }) => {
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
+  await withCall({ onStreamStopped }, async ({ socket, timing, callback }) => {
     const stop = new Date();
     const start = new Date(stop.getTime() - 2000);
     const closed = once(socket, 'close');
     socket.close(1000);
     await closed;
-    await vi.waitFor(() => expect(timing()).toBeNull());
-    expect(await callback('stream-error', start.toISOString(), { StreamError: 'raw provider detail' })).toBe(403);
-    expect(await callback('stream-stopped', stop.toISOString())).toBe(403);
-    expect(await callback('stream-started', start.toISOString())).toBe(403);
+    await vi.waitFor(() => expect(timing()?.localDetachedAt).not.toBeNull());
+    expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
+    expect(onStreamStopped).not.toHaveBeenCalled();
+    expect(await callback('stream-stopped', start.toISOString())).toBe(409);
+    expect(await callback('stream-error', start.toISOString(), { StreamError: 'raw provider detail' })).toBe(204);
+    expect(await callback('stream-started', start.toISOString())).toBe(409);
+    expect(timing()?.twilioStoppedAt).toBe(stop.getTime());
+    expect(onStreamStopped).not.toHaveBeenCalled();
     expect(JSON.stringify(timing())).not.toContain('raw provider detail');
   });
 });

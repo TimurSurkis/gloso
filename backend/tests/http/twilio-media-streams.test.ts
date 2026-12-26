@@ -362,7 +362,7 @@ it.each([
 });
 
 async function checkCallerBooking(status: string, notice: string, options: { speech?: boolean; model?: boolean } = {}) {
-  const timing = { timeout: options.speech || options.model ? 25_000 : 1000 };
+  const timing = { timeout: options.model ? 40_000 : options.speech ? 25_000 : 1000 };
   const piperBinary = process.env.VOICE_PIPER_BIN ?? '';
   const speech = options.speech ? await makeLocalContactSpeech({
     piperBinary, piperModel: process.env.VOICE_PIPER_REPLY_MODEL ?? '',
@@ -389,7 +389,7 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     }
     modelCalls++;
     if (modelCalls === 1) return JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-      rangeStart: '2030-01-01T00:00:00Z', rangeEnd: '2030-01-02T00:00:00Z' });
+      rangeStart: '2030-01-01T00:00:00', rangeEnd: '2030-01-02T00:00:00' });
     const offered = JSON.parse(messages.filter((message) => message.role === 'assistant').at(-1)!.content) as {
       slots: { slotRef: string }[];
     };
@@ -434,7 +434,9 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     await say('Tak.');
     await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
     expect(onContactReady.mock.calls[0]![3]?.attemptBudget).toBe(1);
-    await say('Sprawdź termin.');
+    await say(options.model
+      ? 'Proszę sprawdzić terminy pierwszego stycznia dwa tysiące trzydziestego roku, od dziewiątej do siedemnastej.'
+      : 'Sprawdź termin.');
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
     expect(availability).toHaveBeenCalledOnce();
     if (options.model) {
@@ -447,7 +449,14 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     expect(book).not.toHaveBeenCalled();
     if (!options.model) expect(structuredRequest).toHaveBeenCalledOnce();
 
-    await say('Drugi termin.');
+    await say(options.model
+      ? 'Drugi termin, nazywam się Anna, Skoda Fabia, silnik nie działa.'
+      : 'Drugi termin.');
+    if (options.speech && options.model) {
+      await vi.waitFor(() => expect(recognize).toHaveBeenCalledTimes(3), timing);
+      const recognized = await recognize.mock.results[2]!.value;
+      expect(/drugi termin/i.test(recognized)).toBe(true);
+    }
     await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
     expect(synthesizeReply.mock.calls[1]?.[0]).toMatch(/13:00.*potwierdzasz/);
     expect(book).not.toHaveBeenCalled();
@@ -481,8 +490,10 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     if (status === 'BOOKED') expect(synthesizeReply.mock.calls[3]?.[0]).toContain('13:00');
     expect(relay).not.toHaveBeenCalled();
     expect(book).toHaveBeenCalledExactlyOnceWith({ tenantId: 'tenant', callId: 'call', binding: callSid }, {
-      client_name: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
-      problem_description: options.model ? expect.stringMatching(/^piszczą hamulce\.?$/i) : 'Świeci się kontrolka oleju.',
+      client_name: options.speech && options.model ? expect.stringMatching(/^anna$/i) : 'Jan Testowy',
+      vehicle: { make: 'Skoda', model: 'Fabia' },
+      problem_description: options.speech && options.model ? expect.stringMatching(/^(silnik nie działa|nie działa silnik)\.?$/i)
+        : options.model ? expect.stringMatching(/^piszczą hamulce\.?$/i) : 'Świeci się kontrolka oleju.',
       slot_id: 'second-slot', contact_phone: '+12025550190',
     });
     expect(context.claimExternalAction()).toBe(false);
@@ -517,6 +528,12 @@ it.runIf(process.env.GLOSO_TEST_LOCAL_INTENT_MODEL === '1')(
   'books the second slot using the local structured model',
   { timeout: 120_000 },
   () => checkCallerBooking('BOOKED', 'Wizyta potwierdzona:', { model: true }),
+);
+
+it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1' && process.env.GLOSO_TEST_LOCAL_INTENT_MODEL === '1')(
+  'books the second slot after a spoken Polish date using the real local engines',
+  { timeout: 120_000 },
+  () => checkCallerBooking('BOOKED', 'Wizyta potwierdzona:', { speech: true, model: true }),
 );
 
 it('announces Relay acceptance without confirming a visit', async () => {

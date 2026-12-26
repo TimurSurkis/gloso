@@ -8,7 +8,7 @@ it('accepts all five strict D-078 v1 intents', () => {
   const values = [
     { version: 1, kind: 'CLARIFY_D078', missingFields: ['service', 'timeWindow'], reply: 'Jaka usługa?' },
     { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-      rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00', limit: 5 },
+      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00', limit: 5 },
     { version: 1, kind: 'BOOK_SLOT', slotRef: 'slot_ref-1', ...intake },
     { version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST', preferredTime: { kind: 'ANY' }, ...intake },
     { version: 1, kind: 'END_CALL', outcome: 'ABANDONED' },
@@ -19,6 +19,9 @@ it('accepts all five strict D-078 v1 intents', () => {
 it.each([
   [{ version: 1, kind: 'BOOK_SLOT', clientName: '   ', vehicle: { model: 'Fabia' }, problemDescription: null },
     ['clientName', 'vehicleMake', 'problemDescription', 'slotRef']],
+  [{ version: 1, kind: 'BOOK_SLOT', slotRef: 'slot_ref-1', ...intake,
+    vehicle: { make: 'N/A', model: 'Unknown' }, problemDescription: 'Nie podano.' },
+  ['vehicleMake', 'vehicleModel', 'problemDescription']],
   [{ version: 1, kind: 'RELAY_REQUEST', ...intake, vehicle: null, preferredTime: { kind: 'REQUEST', text: ' ' } },
     ['vehicleMake', 'vehicleModel', 'preferredTime.text']],
 ])('lists only missing model fields for incomplete intent %j', (intent, fields) => {
@@ -50,13 +53,32 @@ it('rejects control characters, newlines, raw phone numbers, and obvious secrets
     reply: 'Nie mogę użyć token=eyJhbGciOiJIUzI1NiJ9.abcdefghijklmnop.abcdefghijklmnop' }).success).toBe(false);
 });
 
-it('requires explicit offsets and a strictly increasing availability window', () => {
+it('resolves Warsaw wall times using the offset in effect at each boundary', () => {
   const base = { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-    rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00' };
-  expect(LocalIntentSchema.safeParse(base).success).toBe(true);
+    rangeStart: '2030-03-31T01:30:00', rangeEnd: '2030-03-31T03:30:00' };
+  expect(LocalIntentSchema.parse(base)).toMatchObject({
+    rangeStart: '2030-03-31T01:30:00.000+01:00', rangeEnd: '2030-03-31T03:30:00.000+02:00',
+  });
   expect(LocalIntentSchema.safeParse({ ...base, rangeEnd: base.rangeStart }).success).toBe(false);
-  expect(LocalIntentSchema.safeParse({ ...base, rangeStart: '2030-01-01T10:00:00' }).success).toBe(false);
   expect(LocalIntentSchema.safeParse({ ...base, rangeStart: base.rangeEnd, rangeEnd: base.rangeStart }).success).toBe(false);
+});
+
+it.each([
+  ['2030-03-31T01:30:00Z', '2030-03-31T03:30:00'],
+  ['2030-03-31T01:30:00+01:00', '2030-03-31T03:30:00'],
+])('rejects model-generated offsets in availability bounds %s and %s', (rangeStart, rangeEnd) => {
+  expect(parseLocalIntentJson(JSON.stringify({
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null, rangeStart, rangeEnd,
+  }))).toEqual({ status: 'INVALID' });
+});
+
+it.each([
+  ['2030-03-31T02:30:00', '2030-03-31T03:30:00'],
+  ['2030-10-27T02:30:00', '2030-10-27T03:30:00'],
+])('requires clarification of nonexistent or ambiguous local bounds %s and %s', (rangeStart, rangeEnd) => {
+  expect(parseLocalIntentJson(JSON.stringify({
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null, rangeStart, rangeEnd,
+  }))).toEqual({ status: 'INCOMPLETE_REQUEST', missing_fields: ['timeWindow'] });
 });
 
 it('accepts only one JSON object with no markdown wrappers', () => {

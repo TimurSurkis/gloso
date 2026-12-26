@@ -18,12 +18,16 @@ export type LocalIntentTurnStatus =
 export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
 
 const protocolInstruction = 'Return one JSON object using the supplied schema. '
-  + 'If the caller asks to find dates, use CHECK_AVAILABILITY with serviceId null and ISO 8601 with offset in Europe/Warsaw. '
+  + 'If the caller asks to find dates, use CHECK_AVAILABILITY with serviceId null. '
+  + 'For rangeStart and rangeEnd, write Warsaw wall-clock time as YYYY-MM-DDTHH:mm:ss, with no offset and no Z. '
   + 'Replace null only if Gloso supplied a serviceId. '
-  + 'If the caller selects an offered slot and supplies name, vehicle and problem, use BOOK_SLOT. '
-  + 'For missing required information, use CLARIFY_D078. Do not invent missing fields.';
+  + 'When slots have been offered, choosing one by number or ordinal is a BOOK_SLOT request, not another search. '
+  + 'For example, "drugi termin" means the second offered slot. Use its slotRef and the caller’s name, vehicle and problem. '
+  + 'For missing required information, use CLARIFY_D078. Do not use placeholders such as N/A or invent missing fields.';
 const repairInstruction = 'The last output was invalid. Return one valid LocalIntentSchema version 1 JSON object only. Do not add fields.';
 const slotRepairInstruction = 'The slot reference was not offered in this call. Select one of the offered slotRef values or clarify.';
+const clarificationInstruction = 'Gloso could not use the last intent. Ask about the missing fields with CLARIFY_D078, '
+  + 'or honor a request to end the call. Wait for a new caller turn before proposing another action.';
 const spokenSlotLimit = 3;
 type OfferedSlot = Extract<CallLocalAvailabilityResult, { status: 'SLOTS_AVAILABLE' }>['slots'][number];
 
@@ -131,6 +135,7 @@ export function createLocalVoiceIntentDialogue(input: {
           fallbackCandidate = undefined;
           appendHistory({ role: 'assistant', content: JSON.stringify(parsed) });
           awaitingClarification = true;
+          instruction = '\n' + clarificationInstruction;
           continue;
         }
         // A second model reply to the same caller utterance is not new intake.

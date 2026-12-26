@@ -22,6 +22,7 @@ const chatResult = z.object({
 // Constrain the shape during generation. The backend still validates formats
 // and refinements that the local engine's grammar cannot express.
 const { $schema: _schemaDialect, ...localIntentShape } = z.toJSONSchema(LocalIntentSchema, {
+  io: 'input',
   override: ({ jsonSchema }) => {
     delete jsonSchema.pattern;
     delete jsonSchema.format;

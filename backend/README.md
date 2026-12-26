@@ -125,6 +125,21 @@ GLOSO_TEST_LOCAL_INTENT_MODEL=1 VOICE_LOCAL_MODEL_PORT=8180 \
 npm test -- tests/http/twilio-media-streams.test.ts -t 'books the second slot using the local structured model'
 ```
 
+Чтобы на одном локальном потоке проверить произнесённую польскую дату, выбор
+слота и подтверждение, используйте те же пути к Piper и голосам и запустите
+оба локальных сервера — Whisper `small` и `llama-server`:
+
+```bash
+GLOSO_TEST_LOCAL_CONTACT_SPEECH=1 GLOSO_TEST_LOCAL_INTENT_MODEL=1 \
+npm test -- tests/http/twilio-media-streams.test.ts -t 'after a spoken Polish date'
+```
+
+Этот прогон проверяет границы диапазона, переданного в заглушку Calendar,
+и содержимое тестовой записи. Внешний календарь и телефонная линия не используются.
+Для воспроизводимого тестового аудио использовалась отдельная копия
+конфигурации `gosia` с `inference.noise_scale=0` и `inference.noise_w=0`;
+голос, озвучивающий ответы, использовался с обычными настройками.
+
 ### Отдельный Media Streams probe для тестового звонка
 
 `npm run voice:media-probe` запускает отдельный сервер на `127.0.0.1:4182`

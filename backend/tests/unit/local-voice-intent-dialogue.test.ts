@@ -62,7 +62,7 @@ it('gives the model a missing-field list and allows complete intake on a later c
     vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' };
   const request = vi.fn<StructuredIntentRequest>()
     .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-      rangeStart: '2030-01-01T10:00:00Z', rangeEnd: '2030-01-02T10:00:00Z' }))
+      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }))
     .mockResolvedValueOnce(JSON.stringify({ ...booking, problemDescription: '' }))
     .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["problemDescription"],"reply":"Jaki jest problem?"}')
     .mockResolvedValueOnce(JSON.stringify(booking));
@@ -106,6 +106,28 @@ it('does not send a Relay request if the model supplies missing data without ano
 
   await expect(f.dialogue.submit('Godzina jest dowolna.')).resolves.toBe('RELAYED');
   expect(f.actions.relay).toHaveBeenCalledOnce();
+});
+
+it('does not search a guessed window after an ambiguous Warsaw clock time', async () => {
+  const ambiguous = { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    rangeStart: '2030-10-27T02:30:00', rangeEnd: '2030-10-27T04:30:00' };
+  const clarified = { ...ambiguous, rangeStart: '2030-10-27T03:30:00' };
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify(ambiguous))
+    .mockResolvedValue(JSON.stringify(clarified));
+  const f = fixture(request);
+
+  await expect(f.dialogue.submit('Od drugiej trzydzieści.')).resolves.toBe('INCOMPLETE_REQUEST');
+  expect(f.actions.availability).not.toHaveBeenCalled();
+  expect(request.mock.calls[1]![0].at(-2)).toEqual({
+    role: 'assistant', content: '{"status":"INCOMPLETE_REQUEST","missing_fields":["timeWindow"]}',
+  });
+
+  await expect(f.dialogue.submit('Od trzeciej trzydzieści.')).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(f.actions.availability).toHaveBeenCalledExactlyOnceWith({
+    service_id: null, range_start: '2030-10-27T03:30:00.000+01:00',
+    range_end: '2030-10-27T04:30:00.000+01:00', limit: 3,
+  });
 });
 
 it('allows one safe repair for an unknown call-local slotRef without an external action', async () => {
@@ -160,7 +182,7 @@ it('does not expose model error details when a local engine fails', async () => 
 it('keeps dialogue history within entry and UTF-8 byte caps and clears it on close', async () => {
   const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
     JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-    rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00' }));
+    rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
   const f = fixture(request);
   vi.mocked(f.actions.availability).mockImplementation(async () => ({ status: 'RELAY_REQUIRED',
     reason: 'R'.repeat(1_500) }));
@@ -187,7 +209,7 @@ it('keeps dialogue history within entry and UTF-8 byte caps and clears it on clo
 it('does not retain one history entry larger than the byte cap', async () => {
   const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
     JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
-      rangeStart: '2030-01-01T10:00:00+01:00', rangeEnd: '2030-01-02T10:00:00+01:00' }));
+      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
   const f = fixture(request);
   vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'R'.repeat(20_000) });
 

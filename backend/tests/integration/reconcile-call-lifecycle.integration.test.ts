@@ -146,7 +146,12 @@ describe('mock metadata-only recovery of lost AI completion (D-079/D-080)', () =
         const closed = once(socket, 'close');
         socket.terminate();
         expect((await closed)[0]).toBe(1006);
-        await vi.waitFor(() => expect(media.streamTiming(callSid)).toBeNull());
+        await vi.waitFor(() => expect(media.streamTiming(callSid)).toMatchObject({
+          state: 'INCOMPLETE', detachReason: 'SOCKET_LOST',
+        }));
+        // Socket loss retains the binding briefly; stopping the runtime loses it.
+        media.close();
+        expect(media.streamTiming(callSid)).toBeNull();
         await recovery.runOnce();
         expect(inspect).toHaveBeenCalledExactlyOnceWith(binding);
         expect(await d.session()).toMatchObject({ aiState: 'END_UNCONFIRMED', usageState: 'PENDING', chargedMinutes: null });

@@ -1,9 +1,13 @@
+import { DateTime } from 'luxon';
 import { phoneAudioRms } from './mu-law.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
+import { SCHEDULING_TIMEZONE } from '../modules/scheduling/domain/schedule.js';
 import { TwilioContactInput } from './twilio-contact-input.js';
-import { createCallLocalVoiceActionPort, type CallLocalVoiceActionPort, type CallLocalVoiceActionUseCases,
-  type CallLocalVoiceContext } from './call-local-voice-action-port.js';
-import { createLocalVoiceIntentDialogue, type StructuredIntentRequest } from './local-voice-intent-dialogue.js';
+import { createCallLocalVoiceActionPort, type CallLocalVoiceActionPort, type CallLocalVoiceActionResult,
+  type CallLocalVoiceActionUseCases, type CallLocalVoiceContext } from './call-local-voice-action-port.js';
+import { createLocalVoiceIntentDialogue, isPolishYes, normalizePolishAnswer,
+  type StructuredIntentRequest } from './local-voice-intent-dialogue.js';
+import { twilioGoodbyeText } from './twilio-voice-api.js';
 import {
   createLocalVoiceModelDialogue, type LocalVoiceKnownValues, type LocalVoiceModelRequest, type LocalVoiceTurnResult,
 } from './local-voice-model-dialogue.js';
@@ -36,8 +40,29 @@ export interface ContactDialogueDependencies {
   };
 }
 
-const yes = new Set(['tak', 'tak proszę', 'tak prosze']);
 const no = new Set(['nie', 'nie podam inny numer']);
+
+function spokenSlot(startAt: string): string {
+  const time = DateTime.fromISO(startAt, { zone: SCHEDULING_TIMEZONE, locale: 'pl-PL' });
+  return time.toLocaleString({
+    weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
+    ...(time.getPossibleOffsets().length > 1 ? { timeZoneName: 'shortOffset' } : {}),
+  });
+}
+
+function actionNotice(result: CallLocalVoiceActionResult, startAt?: string): string {
+  switch (result.status) {
+  case 'COMPLETED':
+    if (result.result === 'RELAY_ACCEPTED_BY_PROVIDER') return 'Zgłoszenie przekazano. Wizyta nie jest potwierdzona.';
+    return startAt === undefined ? 'Wizyta potwierdzona.' : `Wizyta potwierdzona: ${spokenSlot(startAt)}.`;
+  case 'UNKNOWN':
+    return 'Nie można teraz potwierdzić wyniku. Prosimy sprawdzić w warsztacie.';
+  case 'NOT_COMPLETED':
+    return result.action === 'BOOKING' ? 'Nie udało się zarezerwować wizyty.' : 'Nie udało się przekazać zgłoszenia.';
+  default:
+    return 'Nie można potwierdzić wyniku. Prosimy sprawdzić w warsztacie.';
+  }
+}
 const contactAudioLimit = 3 * 8000;
 const conversationAudioLimit = 10 * 8000;
 const interruptionSamples = 480; // 60 ms of consecutive voiced audio at 8 kHz.
@@ -72,7 +97,7 @@ export function startContactDialogue(input: {
   let actions: CallLocalVoiceActionPort | undefined;
   let recognizing: Buffer | null = null;
   let promptId = 0;
-  let pendingPrompt: { mark: string; abort: AbortController; playing: boolean } | null = null;
+  let pendingPrompt: { mark: string; abort: AbortController; playing: boolean; played?: (() => void) | undefined } | null = null;
   let goodbyeMark: string | null = null;
 
   function fail() {
@@ -116,6 +141,18 @@ export function startContactDialogue(input: {
     }
   }
 
+  async function speakReply(text: string, played?: () => void) {
+    if (!deps.synthesizeReply || abort.signal.aborted) return;
+    stopPrompt();
+    const clip = await deps.synthesizeReply(text, abort.signal);
+    try {
+      if (abort.signal.aborted) return;
+      const next = { mark: String(++promptId), abort: new AbortController(), playing: true, played };
+      pendingPrompt = next;
+      input.play(clip, next.mark);
+    } finally { clip.fill(0); }
+  }
+
   async function ready() {
     stopPrompt();
     actions ??= input.trustedContext === undefined || deps.actionUseCases === undefined ? undefined
@@ -126,19 +163,16 @@ export function startContactDialogue(input: {
       if (deps.structuredModel && actions && !abort.signal.aborted) {
         intentConversation = createLocalVoiceIntentDialogue({
           request: deps.structuredModel.request, actions, signal: abort.signal,
-          async onClarify(reply) {
-            if (!deps.synthesizeReply) return;
-            const clip = await deps.synthesizeReply(reply, abort.signal);
-            try {
-              if (!abort.signal.aborted) {
-                const next = { mark: String(++promptId), abort: new AbortController(), playing: true };
-                pendingPrompt = next;
-                input.play(clip, next.mark);
-              }
-            } finally { clip.fill(0); }
+          onClarify: speakReply,
+          async onSlots(slots) {
+            const options = slots.map((slot, index) => `${index + 1}. ${spokenSlot(slot.startAt)}.`);
+            await speakReply(`Dostępne terminy. ${options.join(' ')} Który termin wybierasz?`);
+          },
+          async onConfirmSlot(slot, played) {
+            await speakReply(`Wybrany termin: ${spokenSlot(slot.startAt)}. Czy potwierdzasz rezerwację?`, played);
           },
           async onEnd() { await sayGoodbye(); },
-          async onAction() { await sayGoodbye(); },
+          async onAction(result, slot) { await sayGoodbye(actionNotice(result, slot?.startAt)); },
           async onFailure() { await sayGoodbye(); },
           onSecurityViolation() { (input.reject ?? input.fail)(); },
         });
@@ -152,11 +186,17 @@ export function startContactDialogue(input: {
     } finally { ending.goodbye.fill(0); }
   }
 
-  async function sayGoodbye() {
-    if (!deps.synthesizeGoodbye || abort.signal.aborted) { input.end(); return; }
-    const clip = await deps.synthesizeGoodbye(abort.signal);
+  async function sayGoodbye(notice?: string) {
+    if (abort.signal.aborted) return;
+    const clip = notice !== undefined && deps.synthesizeReply
+      ? await deps.synthesizeReply(`${notice} ${twilioGoodbyeText}`, abort.signal)
+      : await deps.synthesizeGoodbye?.(abort.signal);
+    if (clip === undefined) { if (!abort.signal.aborted) input.end(); return; }
     try {
-      if (!abort.signal.aborted) goodbyeMark = String(++promptId), input.play(clip, goodbyeMark);
+      if (!abort.signal.aborted) {
+        goodbyeMark = String(++promptId);
+        input.play(clip, goodbyeMark);
+      }
     } finally { clip.fill(0); }
   }
 
@@ -176,11 +216,10 @@ export function startContactDialogue(input: {
         if (!abort.signal.aborted) reportTurn(result.kind);
         return;
       }
-      const normalized = text.normalize('NFC').toLocaleLowerCase('pl').replace(/[.,!]+/g, ' ').trim().replace(/\s+/g, ' ');
-      if (yes.has(normalized)) {
+      if (isPolishYes(text)) {
         contact.confirmCallerId();
         void ready().catch(fail);
-      } else if (no.has(normalized)) {
+      } else if (no.has(normalizePolishAnswer(text))) {
         contact.enterOtherContact();
         void prompt('ENTER_CONTACT').catch(fail);
       } else {
@@ -203,6 +242,7 @@ export function startContactDialogue(input: {
         return;
       }
       if (pendingPrompt?.playing && name === pendingPrompt.mark) {
+        if (audioLength === 0) pendingPrompt.played?.();
         pendingPrompt = null;
         voicedDuringPrompt = 0;
       }

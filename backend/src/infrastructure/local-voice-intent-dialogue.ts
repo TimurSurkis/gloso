@@ -1,4 +1,5 @@
-import type { CallLocalRelayPayload, CallLocalVoiceActionPort, CallLocalVoiceActionResult } from './call-local-voice-action-port.js';
+import type { CallLocalAvailabilityResult, CallLocalBookingPayload, CallLocalRelayPayload,
+  CallLocalVoiceActionPort, CallLocalVoiceActionResult } from './call-local-voice-action-port.js';
 import { parseLocalIntentJson } from './local-voice-intent-schema.js';
 
 interface ChatTurn { readonly role: 'user' | 'assistant'; readonly content: string }
@@ -11,21 +12,34 @@ export type StructuredIntentRequest = (messages: readonly ChatTurn[], signal: Ab
   Promise<string | StructuredIntentReply>;
 export type LocalIntentTurnStatus =
   | 'CLARIFIED' | 'AVAILABILITY_CHECKED' | 'BOOKED' | 'RELAYED' | 'ENDED'
-  | 'INVALID_INTENT' | 'INCOMPLETE_REQUEST' | 'SECURITY_VIOLATION' | 'MODEL_UNAVAILABLE' | 'BUSY' | 'CLOSED';
+  | 'CONFIRMATION_REQUIRED' | 'INVALID_INTENT' | 'INCOMPLETE_REQUEST'
+  | 'SECURITY_VIOLATION' | 'MODEL_UNAVAILABLE' | 'BUSY' | 'CLOSED';
 
 export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
 
 const protocolInstruction = 'Return exactly one JSON object matching LocalIntentSchema version 1. No markdown or extra text.';
 const repairInstruction = 'The last output was invalid. Return one valid LocalIntentSchema version 1 JSON object only. Do not add fields.';
 const slotRepairInstruction = 'The slot reference was not offered in this call. Select one of the offered slotRef values or clarify.';
+const spokenSlotLimit = 3;
+type OfferedSlot = Extract<CallLocalAvailabilityResult, { status: 'SLOTS_AVAILABLE' }>['slots'][number];
+
+export function normalizePolishAnswer(text: string): string {
+  return text.normalize('NFC').toLocaleLowerCase('pl').replace(/[.,!]+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+
+export function isPolishYes(text: string): boolean {
+  return ['tak', 'tak proszę', 'tak prosze'].includes(normalizePolishAnswer(text));
+}
 
 export function createLocalVoiceIntentDialogue(input: {
   readonly request: StructuredIntentRequest;
   readonly actions: CallLocalVoiceActionPort;
   readonly signal: AbortSignal;
   readonly onClarify: (reply: string) => Promise<void>;
+  readonly onSlots: (slots: readonly OfferedSlot[]) => Promise<void>;
+  readonly onConfirmSlot: (slot: OfferedSlot, played: () => void) => Promise<void>;
   readonly onEnd: (outcome: 'COMPLETED' | 'ABANDONED') => Promise<void>;
-  readonly onAction: (result: CallLocalVoiceActionResult) => Promise<void>;
+  readonly onAction: (result: CallLocalVoiceActionResult, slot?: OfferedSlot) => Promise<void>;
   readonly onFailure: () => Promise<void>;
   readonly onSecurityViolation: () => void;
   readonly requestTimeoutMs?: number;
@@ -38,6 +52,8 @@ export function createLocalVoiceIntentDialogue(input: {
   let closed = false;
   let terminal = false;
   let fallbackCandidate: CallLocalRelayPayload | undefined;
+  let offered: readonly OfferedSlot[] = [];
+  let confirmation: { slot: OfferedSlot; payload: CallLocalBookingPayload; played: boolean } | undefined;
 
   function dropOldestHistoryEntry() {
     const removed = history.shift();
@@ -67,6 +83,23 @@ export function createLocalVoiceIntentDialogue(input: {
     if (inFlight) return 'BUSY';
     inFlight = true;
     try {
+      const proposed = confirmation;
+      confirmation = undefined;
+      if (proposed && isPolishYes(transcript)) {
+        if (!proposed.played) {
+          confirmation = proposed;
+          await input.onConfirmSlot(proposed.slot, () => { proposed.played = true; });
+          return 'CONFIRMATION_REQUIRED';
+        }
+        terminal = true;
+        const result = await input.actions.book(proposed.payload);
+        await input.onAction(result, proposed.slot);
+        return result.status === 'COMPLETED' ? 'BOOKED' : 'ENDED';
+      }
+      if (proposed && normalizePolishAnswer(transcript) === 'nie') {
+        if (offered.length > 0) await input.onSlots(offered);
+        return 'AVAILABILITY_CHECKED';
+      }
       let instruction = extraInstruction ?? protocolInstruction;
       let awaitingClarification = false;
       for (let turn = 0; turn < 2; turn++) {
@@ -113,26 +146,36 @@ export function createLocalVoiceIntentDialogue(input: {
           await input.onClarify(intent.reply);
           return 'CLARIFIED';
         case 'CHECK_AVAILABILITY': {
+          offered = [];
           const available = await input.actions.availability({ service_id: intent.serviceId,
-            range_start: intent.rangeStart, range_end: intent.rangeEnd, ...(intent.limit === undefined ? {} : { limit: intent.limit }) });
-          appendHistory({ role: 'assistant', content: JSON.stringify(available) });
+            range_start: intent.rangeStart, range_end: intent.rangeEnd,
+            limit: Math.min(intent.limit ?? spokenSlotLimit, spokenSlotLimit) });
+          if (closed || input.signal.aborted) return 'CLOSED';
+          if (available.status === 'SLOTS_AVAILABLE') {
+            offered = available.slots.filter((slot) => Number.isFinite(Date.parse(slot.startAt))).slice(0, spokenSlotLimit);
+            appendHistory({ role: 'assistant', content: JSON.stringify({ ...available, slots: offered }) });
+            if (offered.length > 0) await input.onSlots(offered);
+          } else {
+            appendHistory({ role: 'assistant', content: JSON.stringify(available) });
+          }
           return 'AVAILABILITY_CHECKED';
         }
         case 'BOOK_SLOT': {
-          fallbackCandidate = { intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' },
-            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
-          const result = await input.actions.book({ slotRef: intent.slotRef, client_name: intent.clientName,
-            vehicle: intent.vehicle, problem_description: intent.problemDescription });
-          if (result.status === 'INVALID_SLOT_REF') {
+          const slot = offered.find((option) => option.slotRef === intent.slotRef);
+          if (slot === undefined) {
+            fallbackCandidate = { intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' },
+              client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
             if (repairUsed) return fail();
             repairUsed = true;
             instruction = slotRepairInstruction;
             continue;
           }
           fallbackCandidate = undefined;
-          terminal = true;
-          await input.onAction(result);
-          return result.status === 'COMPLETED' ? 'BOOKED' : 'ENDED';
+          const candidate = { slot, played: false, payload: { slotRef: slot.slotRef, client_name: intent.clientName,
+            vehicle: intent.vehicle, problem_description: intent.problemDescription } };
+          confirmation = candidate;
+          await input.onConfirmSlot(slot, () => { candidate.played = true; });
+          return 'CONFIRMATION_REQUIRED';
         }
         case 'RELAY_REQUEST': {
           const result = await input.actions.relay({ intent: intent.intent, preferred_time: intent.preferredTime,
@@ -164,6 +207,11 @@ export function createLocalVoiceIntentDialogue(input: {
           await input.onAction(result);
           return 'RELAYED';
         }
+        if (result.status === 'UNKNOWN' || result.status === 'NOT_COMPLETED') {
+          terminal = true;
+          await input.onAction(result);
+          return 'ENDED';
+        }
       } catch { /* A fallback failure is handled by the safe goodbye path below. */ }
     }
     terminal = true;
@@ -181,6 +229,9 @@ export function createLocalVoiceIntentDialogue(input: {
       closed = true;
       history.length = 0;
       historyBytes = 0;
+      offered = [];
+      confirmation = undefined;
+      fallbackCandidate = undefined;
       input.actions.close();
     },
     get clarificationCount() { return clarifications; },

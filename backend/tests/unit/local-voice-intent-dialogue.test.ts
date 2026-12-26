@@ -13,14 +13,16 @@ function fixture(request: StructuredIntentRequest) {
     close: vi.fn(),
   } as unknown as CallLocalVoiceActionPort;
   const onClarify = vi.fn(async () => {});
+  const onSlots = vi.fn(async () => {});
+  const onConfirmSlot = vi.fn(async (_slot: unknown, _played: () => void) => {});
   const onEnd = vi.fn(async () => {});
   const onAction = vi.fn(async () => {});
   const onFailure = vi.fn(async () => {});
   const onSecurityViolation = vi.fn();
   const controller = new AbortController();
   const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal: controller.signal,
-    onClarify, onEnd, onAction, onFailure, onSecurityViolation });
-  return { actions, onClarify, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
+    onClarify, onSlots, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation });
+  return { actions, onClarify, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
 }
 
 it('fails closed on a model payload containing trusted identifiers without retry or action', async () => {
@@ -59,14 +61,19 @@ it('gives the model a missing-field list and allows complete intake on a later c
   const booking = { version: 1, kind: 'BOOK_SLOT', slotRef: 'offered', clientName: 'Jan Testowy',
     vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' };
   const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+      rangeStart: '2030-01-01T10:00:00Z', rangeEnd: '2030-01-02T10:00:00Z' }))
     .mockResolvedValueOnce(JSON.stringify({ ...booking, problemDescription: '' }))
     .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["problemDescription"],"reply":"Jaki jest problem?"}')
     .mockResolvedValueOnce(JSON.stringify(booking));
   const f = fixture(request);
+  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'SLOTS_AVAILABLE', truncated: false, nextRangeStart: null,
+    slots: [{ slotRef: 'offered', startAt: '2030-01-01T10:00:00Z', endAt: '2030-01-01T11:00:00Z' }] });
   vi.mocked(f.actions.book).mockResolvedValue({ status: 'COMPLETED', action: 'BOOKING', result: 'BOOKED' });
 
+  await expect(f.dialogue.submit('Proszę sprawdzić terminy.')).resolves.toBe('AVAILABILITY_CHECKED');
   await expect(f.dialogue.submit('Proszę o wizytę.')).resolves.toBe('CLARIFIED');
-  const [feedback] = request.mock.calls[1]![0];
+  const feedback = request.mock.calls[2]![0].at(-2);
   expect(feedback).toEqual({ role: 'assistant',
     content: '{"status":"INCOMPLETE_REQUEST","missing_fields":["problemDescription"]}' });
   expect(f.actions.book).not.toHaveBeenCalled();
@@ -74,7 +81,10 @@ it('gives the model a missing-field list and allows complete intake on a later c
   expect(f.dialogue.repairUsed).toBe(false);
   expect(f.onClarify).toHaveBeenCalledOnce();
 
-  await expect(f.dialogue.submit('Kontrolka oleju.')).resolves.toBe('BOOKED');
+  await expect(f.dialogue.submit('Kontrolka oleju.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  expect(f.actions.book).not.toHaveBeenCalled();
+  f.onConfirmSlot.mock.calls[0]![1]();
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('BOOKED');
   expect(f.actions.book).toHaveBeenCalledOnce();
 });
 
@@ -105,7 +115,7 @@ it('allows one safe repair for an unknown call-local slotRef without an external
   const f = fixture(request);
   await expect(f.dialogue.submit('book a slot')).resolves.toBe('ENDED');
   expect(request).toHaveBeenCalledTimes(2);
-  expect(f.actions.book).toHaveBeenCalledOnce();
+  expect(f.actions.book).not.toHaveBeenCalled();
   expect(f.onAction).not.toHaveBeenCalled();
   expect(f.onEnd).toHaveBeenCalledOnce();
 });

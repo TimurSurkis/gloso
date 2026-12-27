@@ -61,7 +61,7 @@ it('gives the model a missing-field list and allows complete intake on a later c
   const booking = { version: 1, kind: 'BOOK_SLOT', slotRef: 'offered', clientName: 'Jan Testowy',
     vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' };
   const request = vi.fn<StructuredIntentRequest>()
-    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
       rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }))
     .mockResolvedValueOnce(JSON.stringify({ ...booking, problemDescription: '' }))
     .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["problemDescription"],"reply":"Jaki jest problem?"}')
@@ -109,7 +109,7 @@ it('does not send a Relay request if the model supplies missing data without ano
 });
 
 it('does not search a guessed window after an ambiguous Warsaw clock time', async () => {
-  const ambiguous = { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+  const ambiguous = { version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
     rangeStart: '2030-10-27T02:30:00', rangeEnd: '2030-10-27T04:30:00' };
   const clarified = { ...ambiguous, rangeStart: '2030-10-27T03:30:00' };
   const request = vi.fn<StructuredIntentRequest>()
@@ -128,6 +128,18 @@ it('does not search a guessed window after an ambiguous Warsaw clock time', asyn
     service_id: null, range_start: '2030-10-27T03:30:00.000+01:00',
     range_end: '2030-10-27T04:30:00.000+01:00', limit: 3,
   });
+});
+
+it.each([
+  'Potrzebuję wymiany akumulatora.',
+  'Potrzebna wymiana oleju i filtrów.',
+])('does not forward a service the caller did not request on its own: %s', async (transcript) => {
+  const f = fixture(async () => JSON.stringify({
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceName: 'wymiana oleju',
+    rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00',
+  }));
+  await expect(f.dialogue.submit(transcript)).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(f.actions.availability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ service_id: null }));
 });
 
 it('allows one safe repair for an unknown call-local slotRef without an external action', async () => {
@@ -181,7 +193,7 @@ it('does not expose model error details when a local engine fails', async () => 
 
 it('keeps dialogue history within entry and UTF-8 byte caps and clears it on close', async () => {
   const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
-    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
     rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
   const f = fixture(request);
   vi.mocked(f.actions.availability).mockImplementation(async () => ({ status: 'RELAY_REQUIRED',
@@ -208,7 +220,7 @@ it('keeps dialogue history within entry and UTF-8 byte caps and clears it on clo
 
 it('does not retain one history entry larger than the byte cap', async () => {
   const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
-    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
       rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
   const f = fixture(request);
   vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'R'.repeat(20_000) });

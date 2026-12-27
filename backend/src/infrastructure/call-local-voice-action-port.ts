@@ -36,7 +36,7 @@ type ActionHandler = (call: CallContext, body: unknown) => Promise<ActionRespons
 type ContactSubmit = TwilioContactInput['submit'];
 
 export interface CallLocalVoiceActionUseCases {
-  readonly availability: ActionHandler;
+  readonly availability: (call: CallContext, body: unknown, serviceName?: string) => Promise<ActionResponse>;
   readonly book: ActionHandler;
   readonly relay: ActionHandler;
 }
@@ -54,7 +54,7 @@ export type CallLocalAvailabilityResult =
 
 export interface CallLocalVoiceActionPort {
   readonly attemptBudget: 1;
-  readonly availability: (request: CallLocalAvailabilityRequest) => Promise<CallLocalAvailabilityResult>;
+  readonly availability: (request: CallLocalAvailabilityRequest, serviceName?: string) => Promise<CallLocalAvailabilityResult>;
   readonly book: (payload: CallLocalBookingPayload) => Promise<CallLocalVoiceActionResult>;
   readonly relay: (payload: CallLocalRelayPayload) => Promise<CallLocalVoiceActionResult>;
   readonly fallbackRelay: (payload: CallLocalRelayPayload) => Promise<CallLocalVoiceActionResult>;
@@ -100,7 +100,7 @@ export function createCallLocalVoiceActionPort(input: {
   let relayFallbackAllowed = false;
   let closed = false;
 
-  async function availability(payload: CallLocalAvailabilityRequest): Promise<CallLocalAvailabilityResult> {
+  async function availability(payload: CallLocalAvailabilityRequest, serviceName?: string): Promise<CallLocalAvailabilityResult> {
     if (closed || input.context.signal.aborted) return { status: 'UNKNOWN' };
     slots.clear();
     relayToken = null;
@@ -108,7 +108,10 @@ export function createCallLocalVoiceActionPort(input: {
     const parsed = availabilityPayload.safeParse(payload);
     if (!parsed.success) return { status: 'UNKNOWN' };
     try {
-      const result = response(await input.useCases.availability(trustedCall(input.context), parsed.data));
+      const call = trustedCall(input.context);
+      const result = response(serviceName === undefined
+        ? await input.useCases.availability(call, parsed.data)
+        : await input.useCases.availability(call, parsed.data, serviceName));
       if (result?.status !== 200 || typeof (result.body as Record<string, unknown>).status !== 'string')
         return { status: 'UNKNOWN' };
       const body = result.body as Record<string, unknown>;

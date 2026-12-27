@@ -260,6 +260,18 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
     });
   };
 
+  const enabledServices = (tenantId: string) => deps.pool.query<{ id: string; name: string; durationMinutes: number }>(
+    `SELECT id,name,duration_minutes AS "durationMinutes" FROM public.services
+     WHERE tenant_id=$1 AND enabled=true ORDER BY id`, [tenantId]);
+
+  async function findNamedService(tenantId: string, name: string) {
+    const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pl');
+    const requested = normalize(name);
+    const { rows } = await enabledServices(tenantId);
+    const matches = rows.filter((service) => normalize(service.name) === requested);
+    return matches.length === 1 ? { ...matches[0]!, enabled: true } : null;
+  }
+
   // ---- POST /tools/context : body exactly {} ----
   handler('/tools/context', CONTEXT_BODY_LIMIT, async (_request, body, context) => {
     if (Object.keys(body as Record<string, unknown>).length !== 0)
@@ -270,9 +282,7 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
        FROM public.tenant_config WHERE tenant_id=$1`, [context.tenantId]);
     const c = cfg.rows[0];
     if (c === undefined || c.lifecycle !== 'CONFIGURED') throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
-    const services = await deps.pool.query<{ id: string; name: string; durationMinutes: number; enabled: boolean }>(
-      `SELECT id,name,duration_minutes AS "durationMinutes",enabled FROM public.services
-       WHERE tenant_id=$1 AND enabled=true ORDER BY id`, [context.tenantId]);
+    const services = await enabledServices(context.tenantId);
     const session = await deps.pool.query<{ handling: string; aiState: string; presence: string; expiresAt: Date }>(
       `SELECT handling_state AS handling,ai_state AS "aiState",ai_presence AS presence,expires_at AS "expiresAt"
        FROM public.call_sessions WHERE tenant_id=$1 AND call_id=$2 AND expires_at>clock_timestamp()`,
@@ -300,7 +310,7 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
   });
 
   // ---- POST /tools/availability ----
-  const availability = async (context: CallContext, body: unknown) => {
+  const availability = async (context: CallContext, body: unknown, serviceName?: string) => {
     if (booking === undefined) throw new ToolError(503, 'DEPENDENCY_UNAVAILABLE');
     const req = parseAvailabilityRequest(body);
     const state = await readAvailabilityState(deps.pool, context.tenantId, context.callId);
@@ -320,16 +330,16 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
     // service_id=null means the catalogue service is not identified. A foreign
     // or missing non-null id is an indistinguishable 404; a disabled own
     // service is UNKNOWN_SERVICE with a signed proof. No Calendar read here.
-    if (req.serviceId === null) {
-      return relayRequired('UNKNOWN_SERVICE',
-        issueRelayToken(deps, context, state.configVersion, 'UNKNOWN_SERVICE', now, state.expiresAt));
+    let service = null;
+    if (serviceName !== undefined) service = await findNamedService(context.tenantId, serviceName);
+    else if (req.serviceId !== null) {
+      const { rows } = await deps.pool.query<{ id: string; durationMinutes: number; enabled: boolean }>(
+        `SELECT id,duration_minutes AS "durationMinutes",enabled FROM public.services
+         WHERE tenant_id=$1 AND id=$2`, [context.tenantId, req.serviceId]);
+      service = rows[0];
+      if (service === undefined) throw new ToolError(404, 'SERVICE_NOT_FOUND');
     }
-    const serviceResult = await deps.pool.query<{ durationMinutes: number; enabled: boolean }>(
-      `SELECT duration_minutes AS "durationMinutes",enabled FROM public.services
-       WHERE tenant_id=$1 AND id=$2`, [context.tenantId, req.serviceId]);
-    const service = serviceResult.rows[0];
-    if (service === undefined) throw new ToolError(404, 'SERVICE_NOT_FOUND');
-    if (!service.enabled) {
+    if (service === null || !service.enabled) {
       return relayRequired('UNKNOWN_SERVICE',
         issueRelayToken(deps, context, state.configVersion, 'UNKNOWN_SERVICE', now, state.expiresAt));
     }
@@ -390,7 +400,7 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
     try {
       slots = selected.map((slot) => ({
         slot_id: booking.slotToken.issue({ tenantId: context.tenantId, callId: context.callId,
-          serviceId: req.serviceId!, startAt: slot.start, endAt: slot.end, configVersion: state.configVersion },
+           serviceId: service.id, startAt: slot.start, endAt: slot.end, configVersion: state.configVersion },
           now, state.expiresAt),
         start_at: slot.start.toISOString(), end_at: slot.end.toISOString(),
       }));

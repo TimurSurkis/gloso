@@ -143,9 +143,10 @@ try {
             expiresAt: result.aiDeadlineAt.getTime() };
         },
         ...speech,
-        structuredModel: { request: (messages, signal) => generateLocalIntent(localModelPort, messages, signal) },
+        structuredModel: { request: (messages, signal, canSelectSlot) =>
+          generateLocalIntent(localModelPort, messages, signal, canSelectSlot) },
         actionUseCases: {
-          availability: (call, body) => voiceActionUseCases?.availability(call, body)
+          availability: (call, body, serviceName) => voiceActionUseCases?.availability(call, body, serviceName)
             ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
           book: (call, body) => voiceActionUseCases?.book(call, body)
             ?? Promise.resolve({ status: 503, body: { status: 'PENDING_VERIFICATION' } }),
@@ -197,7 +198,7 @@ try {
     }
     if (mediaStreams !== undefined && tools !== undefined) {
       const handlers = createTools(tools);
-      voiceActionUseCases = { availability: handlers.availability, book: handlers.book, relay: handlers.relay };
+      voiceActionUseCases = handlers;
     }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);

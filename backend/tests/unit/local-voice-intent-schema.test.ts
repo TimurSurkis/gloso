@@ -7,7 +7,7 @@ const intake = { clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fa
 it('accepts all five strict D-078 v1 intents', () => {
   const values = [
     { version: 1, kind: 'CLARIFY_D078', missingFields: ['service', 'timeWindow'], reply: 'Jaka usługa?' },
-    { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    { version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
       rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00', limit: 5 },
     { version: 1, kind: 'BOOK_SLOT', slotRef: 'slot_ref-1', ...intake },
     { version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST', preferredTime: { kind: 'ANY' }, ...intake },
@@ -54,7 +54,7 @@ it('rejects control characters, newlines, raw phone numbers, and obvious secrets
 });
 
 it('resolves Warsaw wall times using the offset in effect at each boundary', () => {
-  const base = { version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+  const base = { version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
     rangeStart: '2030-03-31T01:30:00', rangeEnd: '2030-03-31T03:30:00' };
   expect(LocalIntentSchema.parse(base)).toMatchObject({
     rangeStart: '2030-03-31T01:30:00.000+01:00', rangeEnd: '2030-03-31T03:30:00.000+02:00',
@@ -68,7 +68,7 @@ it.each([
   ['2030-03-31T01:30:00+01:00', '2030-03-31T03:30:00'],
 ])('rejects model-generated offsets in availability bounds %s and %s', (rangeStart, rangeEnd) => {
   expect(parseLocalIntentJson(JSON.stringify({
-    version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null, rangeStart, rangeEnd,
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null, rangeStart, rangeEnd,
   }))).toEqual({ status: 'INVALID' });
 });
 
@@ -77,7 +77,7 @@ it.each([
   ['2030-10-27T02:30:00', '2030-10-27T03:30:00'],
 ])('requires clarification of nonexistent or ambiguous local bounds %s and %s', (rangeStart, rangeEnd) => {
   expect(parseLocalIntentJson(JSON.stringify({
-    version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null, rangeStart, rangeEnd,
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null, rangeStart, rangeEnd,
   }))).toEqual({ status: 'INCOMPLETE_REQUEST', missing_fields: ['timeWindow'] });
 });
 

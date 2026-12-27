@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { DateTime } from 'luxon';
 import WebSocket from 'ws';
 import { firstAudibleSample, markSyntheticSpeechEnd } from '../../scripts/local-voice-audio.js';
 import { makePiper, transcribe } from '../../scripts/local-voice-engines.js';
@@ -14,6 +15,9 @@ import { createTools } from '../../src/http/tools-routes.js';
 import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import { createLocalVoiceModelDialogue } from '../../src/infrastructure/local-voice-model-dialogue.js';
+import { createLocalVoiceIntentDialogue, type StructuredIntentRequest } from '../../src/infrastructure/local-voice-intent-dialogue.js';
+import { createCallLocalVoiceActionPort } from '../../src/infrastructure/call-local-voice-action-port.js';
+import { TwilioContactInput } from '../../src/infrastructure/twilio-contact-input.js';
 import { createLocalVoiceModelFailure, type ModelFailurePrompt } from '../../src/infrastructure/local-voice-model-failure.js';
 import type { ContactPrompt } from '../../src/infrastructure/twilio-contact-dialogue.js';
 import { PgCallContextResolver, localMockTransportVerifier } from '../../src/infrastructure/pg-call-context-resolver.js';
@@ -900,6 +904,82 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect([reads, writes, inspections]).toEqual([1, 0, 0]);
         expect(await d.bookingGate(scenarios[1]!.tenant.tenantId)).toMatchObject({ state: 'RECOVERY_REQUIRED' });
       } finally { await new Promise<void>((r) => server.close(() => r())); }
+    });
+  });
+
+  it('voice intent uses the workshop catalogue for a booking and relays an unconfigured combination', async () => {
+    await withOperationFixture(async (d) => {
+      const known = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE, serviceDuration: 45 });
+      const unknown = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE });
+      const anotherWorkshop = await d.makeTenant();
+      await d.client.query("UPDATE services SET name='Wymiana oleju' WHERE id IN ($1, $2)", [known.serviceId, unknown.serviceId]);
+      await d.client.query("UPDATE services SET name='Wymiana oleju i filtrów' WHERE id=$1", [anotherWorkshop.serviceId]);
+      const readBusy = vi.fn(calendar.readBusy);
+      const createEvent = vi.fn(calendar.createEvent);
+      const send = vi.fn(sms.send);
+      const { server, tools } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit,
+        calendar: { ...calendar, readBusy, createEvent }, sms: { send } });
+      const day = DateTime.fromJSDate(d.now, { zone: 'Europe/Warsaw' }).plus({ days: 1 }).startOf('day');
+      const baseIntent = { version: 1, kind: 'CHECK_AVAILABILITY',
+        rangeStart: day.toISO({ includeOffset: false }), rangeEnd: day.plus({ days: 1 }).toISO({ includeOffset: false }) };
+      const intake = { clientName: REQ_COMMON.client_name, vehicle: REQ_COMMON.vehicle, problemDescription: REQ_COMMON.problem_description };
+
+      function bind(tenant: Ctx, request: StructuredIntentRequest) {
+        const signal = new AbortController().signal;
+        const callSid = `CA${randomBytes(16).toString('hex')}`;
+        let claimed = false;
+        let confirm: (() => void) | undefined;
+        const contact = new TwilioContactInput({ call: tenant, streamSid: '', from: REQ_COMMON.contact_phone, allowedCountries: null });
+        contact.confirmCallerId();
+        const actions = createCallLocalVoiceActionPort({ context: { ...tenant, callSid, accountSid: '', streamSid: '', signal,
+          claimExternalAction() {
+            if (claimed) return false;
+            claimed = true;
+            return true;
+          },
+        }, submitContact: contact.submit.bind(contact), useCases: tools });
+        const onAction = vi.fn();
+        const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal,
+          onClarify: async () => {}, onSlots: async () => {},
+          async onConfirmSlot(_slot, played) { confirm = played; },
+          onEnd: async () => {}, onFailure: async () => {}, onSecurityViolation: () => {}, onAction,
+        });
+        return { dialogue, confirm: () => confirm?.(), onAction };
+      }
+
+      try {
+        const booking = bind(known, async (messages) => {
+          const previous = messages.at(-2);
+          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymiana oleju' });
+          const offered = JSON.parse(previous.content) as { slots: { slotRef: string }[] };
+          return JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: offered.slots[1]!.slotRef, ...intake });
+        });
+        expect(await booking.dialogue.submit('Proszę: wymiana oleju jutro.')).toBe('AVAILABILITY_CHECKED');
+        expect(readBusy).toHaveBeenCalledOnce();
+        expect(await booking.dialogue.submit('Drugi termin.')).toBe('CONFIRMATION_REQUIRED');
+        expect(createEvent).not.toHaveBeenCalled();
+        booking.confirm();
+        expect(await booking.dialogue.submit('Tak.')).toBe('BOOKED');
+        expect(booking.onAction).toHaveBeenCalledWith(
+          { status: 'COMPLETED', action: 'BOOKING', result: 'BOOKED' }, expect.anything());
+        expect(createEvent).toHaveBeenCalledOnce();
+        const [visit] = createEvent.mock.calls[0]!;
+        expect(visit.endAt.getTime() - visit.startAt.getTime()).toBe(45 * 60_000);
+
+        const relay = bind(unknown, async (messages) => {
+          const previous = messages.at(-2);
+          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymiana oleju i filtrów' });
+          expect(JSON.parse(previous.content)).toEqual({ status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE' });
+          return JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+            preferredTime: { kind: 'REQUEST', text: 'jutro' }, ...intake });
+        });
+        expect(await relay.dialogue.submit('Interesuje mnie wymiana oleju i filtrów jutro.')).toBe('AVAILABILITY_CHECKED');
+        expect(readBusy).toHaveBeenCalledTimes(2); // Initial search and booking recheck, none for Relay.
+        expect(await relay.dialogue.submit('Proszę przekazać zgłoszenie.')).toBe('RELAYED');
+        expect(send).toHaveBeenCalledOnce();
+        expect(createEvent).toHaveBeenCalledOnce();
+      } finally { await new Promise<void>((done) => server.close(() => done())); }
     });
   });
 

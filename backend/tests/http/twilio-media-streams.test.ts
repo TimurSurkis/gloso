@@ -383,12 +383,12 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
   const relay = vi.fn();
   let modelCalls = 0;
   const structuredRequest = vi.fn(async (messages: readonly { role: 'user' | 'assistant'; content: string }[],
-    signal: AbortSignal) => {
+    signal: AbortSignal, canSelectSlot: boolean) => {
     if (options.model) {
-      return generateLocalIntent(Number(process.env.VOICE_LOCAL_MODEL_PORT ?? '8180'), messages, signal);
+      return generateLocalIntent(Number(process.env.VOICE_LOCAL_MODEL_PORT ?? '8180'), messages, signal, canSelectSlot);
     }
     modelCalls++;
-    if (modelCalls === 1) return JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceId: null,
+    if (modelCalls === 1) return JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
       rangeStart: '2030-01-01T00:00:00', rangeEnd: '2030-01-02T00:00:00' });
     const offered = JSON.parse(messages.filter((message) => message.role === 'assistant').at(-1)!.content) as {
       slots: { slotRef: string }[];
@@ -401,7 +401,7 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
   const recognize = vi.fn<ContactDialogueDependencies['recognize']>(speech?.recognize);
   if (!speech) recognize.mockResolvedValueOnce('Tak.')
     .mockResolvedValueOnce(options.model
-      ? 'Proszę sprawdzić terminy od 2030-01-01T09:00:00+01:00 do 2030-01-01T17:00:00+01:00.'
+      ? 'Proszę: wymiana oleju od 2030-01-01T09:00:00 do 2030-01-01T17:00:00.'
       : 'Sprawdź termin.')
     .mockResolvedValueOnce(options.model ? 'Drugi termin. Nazywam się Jan Testowy. Skoda Fabia. Piszczą hamulce.' : 'Drugi termin.')
     .mockResolvedValue(status === 'DECLINED' ? 'Nie.' : 'Tak.');
@@ -435,12 +435,13 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
     expect(onContactReady.mock.calls[0]![3]?.attemptBudget).toBe(1);
     await say(options.model
-      ? 'Proszę sprawdzić terminy pierwszego stycznia dwa tysiące trzydziestego roku, od dziewiątej do siedemnastej.'
+      ? 'Sprawdź terminy dla usługi wymiana oleju pierwszego stycznia dwa tysiące trzydziestego roku od dziewiątej do siedemnastej.'
       : 'Sprawdź termin.');
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
     expect(availability).toHaveBeenCalledOnce();
     if (options.model) {
       const request = availability.mock.calls[0]![1] as CallLocalAvailabilityRequest;
+      expect(availability.mock.calls[0]![2]).toMatch(/^wymiana oleju$/i);
       expect(Date.parse(request.range_start)).toBe(Date.parse('2030-01-01T09:00:00+01:00'));
       expect(Date.parse(request.range_end)).toBe(Date.parse('2030-01-01T17:00:00+01:00'));
     }

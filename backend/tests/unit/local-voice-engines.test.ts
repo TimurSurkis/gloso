@@ -115,7 +115,12 @@ describe('local voice engine adapters', () => {
     expect(requests).toBe(1);
   });
 
-  it('caps structured intent tokens and marks length-truncated JSON as unusable', async () => {
+  it.each([false, true])('bounds structured output and only allows BOOK_SLOT when offered=%s', async (canSelectSlot) => {
+    const bookingShape = expect.objectContaining({
+      properties: expect.objectContaining({ kind: { type: 'string', const: 'BOOK_SLOT' } }),
+      required: expect.arrayContaining(['version', 'kind', 'slotRef']),
+      additionalProperties: false,
+    });
     let captured: unknown;
     await withServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -127,16 +132,13 @@ describe('local voice engine adapters', () => {
       });
     }, async (port) => {
       const result = await generateLocalIntent(port, [{ role: 'user', content: 'synthetic intent request' }],
-        new AbortController().signal);
+        new AbortController().signal, canSelectSlot);
       expect(result).toEqual({ text: '{\"version\":1,', truncated: true });
       expect(captured).toMatchObject({
         max_tokens: 512, temperature: 0, stream: false,
         response_format: { type: 'json_schema', json_schema: {
-          name: 'LocalIntent', schema: { oneOf: expect.arrayContaining([expect.objectContaining({
-            properties: expect.objectContaining({ kind: { type: 'string', const: 'BOOK_SLOT' } }),
-            required: expect.arrayContaining(['version', 'kind', 'slotRef']),
-            additionalProperties: false,
-          })]) },
+          name: 'LocalIntent', schema: { oneOf: canSelectSlot
+            ? expect.arrayContaining([bookingShape]) : expect.not.arrayContaining([bookingShape]) },
         } },
       });
       await expect(generateReply(port, [{ role: 'user', content: 'synthetic' }], undefined, 1000, 513))

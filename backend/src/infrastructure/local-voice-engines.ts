@@ -21,17 +21,23 @@ const chatResult = z.object({
 
 // Constrain the shape during generation. The backend still validates formats
 // and refinements that the local engine's grammar cannot express.
-const { $schema: _schemaDialect, ...localIntentShape } = z.toJSONSchema(LocalIntentSchema, {
-  io: 'input',
-  override: ({ jsonSchema }) => {
-    delete jsonSchema.pattern;
-    delete jsonSchema.format;
-  },
-});
-const localIntentResponseFormat = {
-  type: 'json_schema',
-  json_schema: { name: 'LocalIntent', schema: localIntentShape },
-} as const;
+function intentResponseFormat(schema: z.ZodType) {
+  const { $schema: _schemaDialect, ...shape } = z.toJSONSchema(schema, {
+    io: 'input',
+    override: ({ jsonSchema }) => {
+      delete jsonSchema.pattern;
+      delete jsonSchema.format;
+    },
+  });
+  return { type: 'json_schema', json_schema: { name: 'LocalIntent', schema: shape } } as const;
+}
+
+const localIntentResponseFormat = intentResponseFormat(LocalIntentSchema);
+const [firstBeforeOffers, ...otherBeforeOffers] = LocalIntentSchema.options
+  .filter((option) => option.shape.kind.value !== 'BOOK_SLOT');
+if (firstBeforeOffers === undefined) throw new Error('LOCAL_INTENT_SCHEMA_EMPTY');
+const localIntentBeforeOffersResponseFormat = intentResponseFormat(z.discriminatedUnion('kind',
+  [firstBeforeOffers, ...otherBeforeOffers]));
 
 export const localVoiceEngineLimits = Object.freeze({
   piperTimeoutMs: 20_000,
@@ -227,9 +233,10 @@ export async function generateReply(
   }
 }
 
-export function generateLocalIntent(port: number, messages: readonly ChatTurn[], signal: AbortSignal) {
+export function generateLocalIntent(port: number, messages: readonly ChatTurn[], signal: AbortSignal, canSelectSlot: boolean) {
   return generateReply(port, messages, signal, localVoiceEngineLimits.httpTimeoutMs,
-    localVoiceEngineLimits.localIntentMaxTokens, localIntentResponseFormat);
+    localVoiceEngineLimits.localIntentMaxTokens,
+    canSelectSlot ? localIntentResponseFormat : localIntentBeforeOffersResponseFormat);
 }
 
 const promptText: Record<ContactPrompt, string> = {

@@ -8,7 +8,7 @@ export interface StructuredIntentReply {
   readonly text: string;
   readonly truncated?: boolean;
 }
-export type StructuredIntentRequest = (messages: readonly ChatTurn[], signal: AbortSignal) =>
+export type StructuredIntentRequest = (messages: readonly ChatTurn[], signal: AbortSignal, canSelectSlot: boolean) =>
   Promise<string | StructuredIntentReply>;
 export type LocalIntentTurnStatus =
   | 'CLARIFIED' | 'AVAILABILITY_CHECKED' | 'BOOKED' | 'RELAYED' | 'ENDED'
@@ -18,9 +18,10 @@ export type LocalIntentTurnStatus =
 export const localVoiceIntentHistoryLimits = Object.freeze({ maxEntries: 12, maxBytes: 16 * 1024 });
 
 const protocolInstruction = 'Return one JSON object using the supplied schema. '
-  + 'If the caller asks to find dates, use CHECK_AVAILABILITY with serviceId null. '
+  + 'If the caller asks to find dates, use CHECK_AVAILABILITY. Set serviceName to the complete service phrase from the caller, '
+  + 'including all requested services if they ask for more than one, or null if no service was named. '
+  + 'For example, "wymiana oleju jutro" has serviceName "wymiana oleju"; do not include the date in the name. '
   + 'For rangeStart and rangeEnd, write Warsaw wall-clock time as YYYY-MM-DDTHH:mm:ss, with no offset and no Z. '
-  + 'Replace null only if Gloso supplied a serviceId. '
   + 'When slots have been offered, choosing one by number or ordinal is a BOOK_SLOT request, not another search. '
   + 'For example, "drugi termin" means the second offered slot. Use its slotRef and the caller’s name, vehicle and problem. '
   + 'For missing required information, use CLARIFY_D078. Do not use placeholders such as N/A or invent missing fields.';
@@ -37,6 +38,17 @@ export function normalizePolishAnswer(text: string): string {
 
 export function isPolishYes(text: string): boolean {
   return ['tak', 'tak proszę', 'tak prosze'].includes(normalizePolishAnswer(text));
+}
+
+function statedService(name: string, transcript: string): boolean {
+  const words = (value: string) => value.normalize('NFC').toLocaleLowerCase('pl').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  const label = words(name);
+  if (label.length === 0) return false;
+  const spoken = words(transcript);
+  const joinsServices = /^(i|oraz|plus|także|również)$/u;
+  return spoken.some((_, index) => !joinsServices.test(spoken[index - 1] ?? '')
+    && !joinsServices.test(spoken[index + label.length] ?? '')
+    && label.every((word, offset) => spoken[index + offset] === word));
 }
 
 export function createLocalVoiceIntentDialogue(input: {
@@ -78,7 +90,9 @@ export function createLocalVoiceIntentDialogue(input: {
   }
 
   function requestMessages(instruction: string, transcript: string): ChatTurn[] | null {
-    const slotOrder = offered.length === 0 ? '' : '\nOffered slots in spoken order: '
+    const slotOrder = offered.length === 0
+      ? '\nNo slots have been offered. For a service and date request, use CHECK_AVAILABILITY, never BOOK_SLOT.'
+      : '\nOffered slots in spoken order: '
       + offered.map((slot, index) => `${index + 1}. ${slot.slotRef}`).join('; ') + '.';
     const current: ChatTurn = { role: 'user', content: protocolInstruction + instruction + slotOrder
       + '\nCaller input: ' + transcript };
@@ -119,7 +133,7 @@ export function createLocalVoiceIntentDialogue(input: {
         const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 15_000);
         const signal = AbortSignal.any([input.signal, timeout]);
         let response: string | StructuredIntentReply;
-        try { response = await input.request(messages, signal); }
+        try { response = await input.request(messages, signal, offered.length > 0); }
         catch { return fail(); }
         if (signal.aborted) return fail();
         const text = typeof response === 'string' ? response : response.text;
@@ -159,9 +173,12 @@ export function createLocalVoiceIntentDialogue(input: {
           return 'CLARIFIED';
         case 'CHECK_AVAILABILITY': {
           offered = [];
-          const available = await input.actions.availability({ service_id: intent.serviceId,
+          fallbackCandidate = undefined;
+          const query = { service_id: null,
             range_start: intent.rangeStart, range_end: intent.rangeEnd,
-            limit: Math.min(intent.limit ?? spokenSlotLimit, spokenSlotLimit) });
+            limit: Math.min(intent.limit ?? spokenSlotLimit, spokenSlotLimit) };
+          const available = intent.serviceName !== null && statedService(intent.serviceName, transcript)
+            ? await input.actions.availability(query, intent.serviceName) : await input.actions.availability(query);
           if (closed || input.signal.aborted) return 'CLOSED';
           if (available.status === 'SLOTS_AVAILABLE') {
             offered = available.slots.filter((slot) => Number.isFinite(Date.parse(slot.startAt))).slice(0, spokenSlotLimit);

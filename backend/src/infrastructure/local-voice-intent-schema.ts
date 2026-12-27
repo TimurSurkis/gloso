@@ -47,7 +47,7 @@ export const LocalIntentSchema = z.discriminatedUnion('kind', [
     missingFields: z.array(z.enum(['service', 'timeWindow', 'clientName', 'vehicleMake', 'vehicleModel', 'problemDescription']))
       .min(1).max(6).refine((fields) => new Set(fields).size === fields.length),
     reply: safeText(240) }),
-  z.strictObject({ version: z.literal(1), kind: z.literal('CHECK_AVAILABILITY'), serviceId: z.uuid().nullable(),
+  z.strictObject({ version: z.literal(1), kind: z.literal('CHECK_AVAILABILITY'), serviceName: safeText(160).nullable(),
     rangeStart: warsawBoundary, rangeEnd: warsawBoundary,
     limit: z.number().int().min(1).max(20).optional() })
     .refine((value) => Date.parse(value.rangeStart) < Date.parse(value.rangeEnd)),

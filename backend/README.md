@@ -140,6 +140,16 @@ npm test -- tests/http/twilio-media-streams.test.ts -t 'after a spoken Polish da
 конфигурации `gosia` с `inference.noise_scale=0` и `inference.noise_w=0`;
 голос, озвучивающий ответы, использовался с обычными настройками.
 
+Для сквозной проверки с теми же локальными движками, штатным каталогом и
+обработчиками записи и Relay запустите интеграционный тест. PostgreSQL создаётся
+отдельно для каждого сценария; Calendar, SMS и входящий звонок имитируются:
+
+```bash
+GLOSO_TEST_LOCAL_CONTACT_SPEECH=1 GLOSO_TEST_LOCAL_INTENT_MODEL=1 \
+npm run test:integration -- tests/integration/tools-http.integration.test.ts \
+  -t 'runs the signed local voice flow on PostgreSQL'
+```
+
 ### Отдельный Media Streams probe для тестового звонка
 
 `npm run voice:media-probe` запускает отдельный сервер на `127.0.0.1:4182`

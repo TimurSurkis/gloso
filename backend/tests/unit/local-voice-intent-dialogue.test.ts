@@ -3,7 +3,7 @@ import { createLocalVoiceIntentDialogue, localVoiceIntentHistoryLimits,
   type StructuredIntentRequest } from '../../src/infrastructure/local-voice-intent-dialogue.js';
 import type { CallLocalVoiceActionPort } from '../../src/infrastructure/call-local-voice-action-port.js';
 
-function fixture(request: StructuredIntentRequest) {
+function fixture(request: StructuredIntentRequest, now?: () => Date) {
   const actions = {
     attemptBudget: 1 as const,
     availability: vi.fn(async () => ({ status: 'NO_SLOTS' as const })),
@@ -21,7 +21,8 @@ function fixture(request: StructuredIntentRequest) {
   const onSecurityViolation = vi.fn();
   const controller = new AbortController();
   const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal: controller.signal,
-    onClarify, onSlots, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation });
+    onClarify, onSlots, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation,
+    ...(now === undefined ? {} : { now }) });
   return { actions, onClarify, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
 }
 
@@ -131,8 +132,63 @@ it('does not search a guessed window after an ambiguous Warsaw clock time', asyn
 });
 
 it.each([
+  ['dzisiaj', '2030-10-27', '2030-10-28', '+02:00'],
+  ['jutro', '2030-10-28', '2030-10-29', '+01:00'],
+  ['po jutrze', '2030-10-29', '2030-10-30', '+01:00'],
+])('grounds %s at the Warsaw date even when UTC is still on the previous day', async (word, day, next, offset) => {
+  const request = vi.fn<StructuredIntentRequest>().mockResolvedValue(JSON.stringify({
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceName: 'wymiana oleju',
+    rangeStart: `${day}T00:00:00`, rangeEnd: `${next}T00:00:00`,
+  }));
+  const f = fixture(request, () => new Date('2030-10-26T22:30:00Z'));
+  await expect(f.dialogue.submit(`Sprawdź: wymiana oleju ${word}.`)).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(request.mock.calls[0]![0].at(-1)?.content).toContain(`Caller input: Sprawdź: wymiana oleju ${day}.`);
+  expect(f.actions.availability).toHaveBeenCalledExactlyOnceWith({
+    service_id: null, range_start: `${day}T00:00:00.000${offset}`, range_end: `${next}T00:00:00.000+01:00`, limit: 3,
+  }, 'wymiana oleju');
+});
+
+it.each(['jutro', 'od jutra', 'jutro albo pojutrze', 'nie jutro'])(
+  'does not search when a relative day is ambiguous or the model returns the wrong day: %s', async (word) => {
+    const request = vi.fn<StructuredIntentRequest>()
+      .mockResolvedValueOnce(JSON.stringify({
+        version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
+        rangeStart: `${word === 'jutro' ? '2023-04-15' : '2030-01-02'}T09:00:00`,
+        rangeEnd: '2030-01-02T10:00:00',
+      }))
+      .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["timeWindow"],"reply":"Którego dnia?"}');
+    const f = fixture(request, () => new Date('2030-01-01T10:00:00Z'));
+    await expect(f.dialogue.submit(`Sprawdź terminy ${word}.`)).resolves.toBe('CLARIFIED');
+    expect(request.mock.calls[1]![0].at(-2)).toEqual({
+      role: 'assistant', content: '{"status":"INCOMPLETE_REQUEST","missing_fields":["timeWindow"]}',
+    });
+    expect(f.actions.availability).not.toHaveBeenCalled();
+  },
+);
+
+it('does not confirm a previously offered slot when the caller says a different relative day', async () => {
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
+      rangeStart: '2030-01-02T09:00:00', rangeEnd: '2030-01-02T10:00:00' }))
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: 'offered',
+      clientName: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' }))
+    .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["timeWindow"],"reply":"Którego dnia?"}');
+  const f = fixture(request, () => new Date('2030-01-01T10:00:00Z'));
+  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'SLOTS_AVAILABLE', truncated: false, nextRangeStart: null,
+    slots: [{ slotRef: 'offered', startAt: '2030-01-02T09:00:00+01:00', endAt: '2030-01-02T10:00:00+01:00' }] });
+  await expect(f.dialogue.submit('Proszę o terminy jutro.')).resolves.toBe('AVAILABILITY_CHECKED');
+  await expect(f.dialogue.submit('Ten sam termin, ale pojutrze.')).resolves.toBe('CLARIFIED');
+  expect(f.onConfirmSlot).not.toHaveBeenCalled();
+  expect(f.actions.book).not.toHaveBeenCalled();
+  expect(request.mock.calls[2]![2]).toBe(false);
+});
+
+it.each([
   'Potrzebuję wymiany akumulatora.',
   'Potrzebna wymiana oleju i filtrów.',
+  'Proszę o wymianę oleju i filtrów.',
+  'Szukam terminu bez wymiany oleju.',
+  'Chodzi o kontrolę, nie wymianę oleju.',
 ])('does not forward a service the caller did not request on its own: %s', async (transcript) => {
   const f = fixture(async () => JSON.stringify({
     version: 1, kind: 'CHECK_AVAILABILITY', serviceName: 'wymiana oleju',
@@ -140,6 +196,19 @@ it.each([
   }));
   await expect(f.dialogue.submit(transcript)).resolves.toBe('AVAILABILITY_CHECKED');
   expect(f.actions.availability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ service_id: null }));
+});
+
+it.each([
+  ['Proszę o wymianę oleju.', 'wymiana oleju'],
+  ['Potrzebuję wymiany oleju.', 'wymiana oleju'],
+  ['Proszę o wymianę oleju i filtrów.', 'wymiana oleju i filtrów'],
+])('accepts a supported case form in the complete spoken label: %s', async (transcript, serviceName) => {
+  const f = fixture(async () => JSON.stringify({
+    version: 1, kind: 'CHECK_AVAILABILITY', serviceName,
+    rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00',
+  }));
+  await expect(f.dialogue.submit(transcript)).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(f.actions.availability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ service_id: null }), serviceName);
 });
 
 it('allows one safe repair for an unknown call-local slotRef without an external action', async () => {

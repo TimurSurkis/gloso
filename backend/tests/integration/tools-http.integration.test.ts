@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import { firstAudibleSample, markSyntheticSpeechEnd } from '../../scripts/local-voice-audio.js';
 import { makePiper, transcribe } from '../../scripts/local-voice-engines.js';
 import { makeLocalContactSpeech } from '../../scripts/local-contact-speech.js';
+import { generateLocalIntent } from '../../src/infrastructure/local-voice-engines.js';
 import { createTools } from '../../src/http/tools-routes.js';
 import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
@@ -33,6 +34,7 @@ import { PgBookingRecoveryRepository } from '../../src/infrastructure/database/b
 import { GoogleCalendarPort } from '../../src/infrastructure/google-calendar-port.js';
 import { scanPilotAlerts } from '../../src/infrastructure/database/pilot-alerts.js';
 import { withOperationFixture } from '../helpers/operation-fixtures.js';
+import { withCall } from '../helpers/signed-media-stream.js';
 import { CALENDAR_PROTOCOL, type CalendarCreateResult, type CalendarPort } from '../../src/modules/bookings/domain/calendar-port.js';
 import type { SmsPort } from '../../src/modules/relay/domain/sms-port.js';
 import type { HolidayCalendar } from '../../src/modules/scheduling/domain/holiday-calendar.js';
@@ -49,6 +51,7 @@ interface Ctx { tenantId: string; callId: string }
 
 async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: HmacSlotToken; permitProvider: () => Promise<any>;
   calendar?: CalendarPort; holidays?: HolidayCalendar; sms?: SmsPort; reconcile?: ReconcileRecovery;
+  now?: () => Date;
   notification?: import('../../src/modules/bookings/application/dispatch-booking.js').BookingNotificationOptions }) {
   const app = express();
   const usedCalendar = deps.calendar ?? calendar;
@@ -66,6 +69,7 @@ async function startApp(deps: { pool: any; keys: any; codec: any; slotToken: Hma
     calendar: usedCalendar,
     holidays: deps.holidays ?? { holiday: () => ({ status: 'KNOWN', isHoliday: false, datasetVersion: 'test' }) },
     permitProvider: deps.permitProvider, isReady: () => true, reportInternalError: () => {},
+    ...(deps.now === undefined ? {} : { now: deps.now }),
   });
   app.use(tools.router);
   const server = app.listen(0, '127.0.0.1');
@@ -907,7 +911,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
     });
   });
 
-  it('voice intent uses the workshop catalogue for a booking and relays an unconfigured combination', async () => {
+  it('voice intent uses the workshop catalogue for an inflected service and relays an unconfigured combination', async () => {
     await withOperationFixture(async (d) => {
       const known = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE, serviceDuration: 45 });
       const unknown = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE });
@@ -940,7 +944,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           },
         }, submitContact: contact.submit.bind(contact), useCases: tools });
         const onAction = vi.fn();
-        const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal,
+        const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal, now: () => d.now,
           onClarify: async () => {}, onSlots: async () => {},
           async onConfirmSlot(_slot, played) { confirm = played; },
           onEnd: async () => {}, onFailure: async () => {}, onSecurityViolation: () => {}, onAction,
@@ -951,11 +955,11 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
       try {
         const booking = bind(known, async (messages) => {
           const previous = messages.at(-2);
-          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymiana oleju' });
+          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymianę oleju' });
           const offered = JSON.parse(previous.content) as { slots: { slotRef: string }[] };
           return JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: offered.slots[1]!.slotRef, ...intake });
         });
-        expect(await booking.dialogue.submit('Proszę: wymiana oleju jutro.')).toBe('AVAILABILITY_CHECKED');
+        expect(await booking.dialogue.submit('Proszę o wymianę oleju jutro.')).toBe('AVAILABILITY_CHECKED');
         expect(readBusy).toHaveBeenCalledOnce();
         expect(await booking.dialogue.submit('Drugi termin.')).toBe('CONFIRMATION_REQUIRED');
         expect(createEvent).not.toHaveBeenCalled();
@@ -969,16 +973,135 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
 
         const relay = bind(unknown, async (messages) => {
           const previous = messages.at(-2);
-          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymiana oleju i filtrów' });
+          if (!previous) return JSON.stringify({ ...baseIntent, serviceName: 'wymianę oleju i filtrów' });
           expect(JSON.parse(previous.content)).toEqual({ status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE' });
           return JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
             preferredTime: { kind: 'REQUEST', text: 'jutro' }, ...intake });
         });
-        expect(await relay.dialogue.submit('Interesuje mnie wymiana oleju i filtrów jutro.')).toBe('AVAILABILITY_CHECKED');
+        expect(await relay.dialogue.submit('Chcę wymianę oleju i filtrów jutro.')).toBe('AVAILABILITY_CHECKED');
         expect(readBusy).toHaveBeenCalledTimes(2); // Initial search and booking recheck, none for Relay.
         expect(await relay.dialogue.submit('Proszę przekazać zgłoszenie.')).toBe('RELAYED');
         expect(send).toHaveBeenCalledOnce();
         expect(createEvent).toHaveBeenCalledOnce();
+
+        const ambiguous = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE });
+        await d.client.query("UPDATE services SET name='Wymiana oleju' WHERE id=$1", [ambiguous.serviceId]);
+        await d.client.query(`INSERT INTO services (id, tenant_id, name, duration_minutes)
+          VALUES (gen_random_uuid(), $1, 'Wymianę oleju', 75)`, [ambiguous.tenantId]);
+        const conflicting = await tools.availability({ ...d.context(ambiguous), binding: `CA${randomBytes(16).toString('hex')}` }, {
+          service_id: null, range_start: day.toISO(), range_end: day.plus({ days: 1 }).toISO(),
+        }, 'Wymiana oleju');
+        expect(conflicting.body).toMatchObject({ status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE' });
+        expect(readBusy).toHaveBeenCalledTimes(2);
+      } finally { await new Promise<void>((done) => server.close(() => done())); }
+    });
+  });
+
+  it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1' && process.env.GLOSO_TEST_LOCAL_INTENT_MODEL === '1').each([
+    { scenario: 'catalogue booking', known: true },
+    { scenario: 'unknown service to Relay', known: false },
+  ])('runs the signed local voice flow on PostgreSQL: $scenario', { timeout: 180_000 }, async ({ known }) => {
+    const piperBinary = process.env.VOICE_PIPER_BIN ?? '';
+    const speak = await makePiper(piperBinary, process.env.VOICE_PIPER_FIXTURE_MODEL ?? '');
+    const speech = await makeLocalContactSpeech({
+      piperBinary, piperModel: process.env.VOICE_PIPER_REPLY_MODEL ?? '',
+      whisperSmallPort: Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179'),
+    });
+    const modelPort = Number(process.env.VOICE_LOCAL_MODEL_PORT ?? '8180');
+    const timing = { timeout: 40_000 };
+    await withOperationFixture(async (d) => {
+      const schedule = { ...ALL_DAY_SCHEDULE, weekly: {
+        ...ALL_DAY_SCHEDULE.weekly, '3': [{ start: '09:00', end: '10:15' }],
+      } };
+      const tenant = await d.makeTenant({ schedule, serviceDuration: 45 });
+      const catalogueOwner = known ? tenant : await d.makeTenant();
+      await d.client.query("UPDATE services SET name='Wymiana oleju' WHERE id=$1", [tenant.serviceId]);
+      if (!known) {
+        await d.client.query("UPDATE services SET name='Wymiana oleju i filtrów' WHERE id=$1", [catalogueOwner.serviceId]);
+      }
+      const readBusy = vi.fn(calendar.readBusy);
+      const createEvent = vi.fn(calendar.createEvent);
+      const send = vi.fn(sms.send);
+      // Pin the scheduler clock so the spoken absolute date is repeatable.
+      const now = new Date('2019-12-31T12:00:00+01:00');
+      const { server, tools } = await startApp({ pool: d.pool, keys: d.keys, codec: d.codec,
+        slotToken: new HmacSlotToken(d.keys), permitProvider: async () => d.permit,
+        calendar: { ...calendar, readBusy, createEvent }, sms: { send }, now: () => now });
+      const availability = vi.fn(tools.availability);
+      const onContactReady = vi.fn(async () => {});
+      const synthesizeReply = vi.fn(speech.synthesizeReply);
+      const recognize = vi.fn(speech.recognize);
+      const intake = 'Nazywam się Anna, Skoda Fabia, silnik nie działa.';
+      const caller = '+12025550190';
+      try {
+        await withCall({ ...speech, onContactReady, synthesizeReply, recognize,
+          structuredModel: { request: (messages, signal, canSelectSlot) =>
+            generateLocalIntent(modelPort, messages, signal, canSelectSlot) },
+          actionUseCases: { ...tools, availability },
+        }, async ({ socket, peer, grant }) => {
+          async function say(text: string) {
+            const audio = await speak(text);
+            try { peer.speak(audio); } finally { audio.fill(0); }
+          }
+          peer.start(grant);
+          await vi.waitFor(() => expect(peer.marks).toHaveLength(1), timing);
+          peer.acknowledge(peer.marks[0]!);
+          await say('Tak.');
+          await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
+          await say(known
+            ? 'Sprawdź terminy na wymianę oleju pierwszego stycznia dwa tysiące dwudziestego roku od dziewiątej do siedemnastej.'
+            : 'Sprawdź terminy na wymianę oleju i filtrów pierwszego stycznia dwa tysiące dwudziestego roku od dziewiątej do siedemnastej.');
+          await vi.waitFor(() => expect(availability).toHaveBeenCalledOnce(), timing);
+          const service = availability.mock.calls[0]?.[2];
+          if (known) expect(service).toMatch(/^wymian[aę] oleju$/i);
+          else expect(service ?? '').not.toMatch(/^wymian[aę] oleju$/i);
+          const range = availability.mock.calls[0]![1] as { range_start: string; range_end: string };
+          expect([Date.parse(range.range_start), Date.parse(range.range_end)], await recognize.mock.results[1]!.value)
+            .toEqual([Date.parse('2020-01-01T09:00:00+01:00'), Date.parse('2020-01-01T17:00:00+01:00')]);
+          expect((await availability.mock.results[0]!.value).body).toMatchObject(known
+            ? { status: 'SLOTS_AVAILABLE' } : { status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE' });
+          if (known) {
+            await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
+            expect(synthesizeReply.mock.lastCall?.[0]).toMatch(/1\..*09:00.*2\..*09:30/);
+            peer.acknowledge(peer.marks[1]!);
+            await say('Drugi termin, nazywam się Anna, Skoda Fabia, silnik nie działa.');
+            await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
+            expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value).toMatch(/09:30.*potwierdzasz/);
+            expect(await d.operations(tenant)).toEqual([]);
+            peer.acknowledge(peer.marks[2]!);
+            await say('Tak.');
+          } else {
+            expect(readBusy).not.toHaveBeenCalled();
+            expect(await d.operations(tenant)).toEqual([]);
+            await say(`Proszę przekazać zgłoszenie do warsztatu. ${intake} Termin dowolny.`);
+          }
+          await vi.waitFor(() => expect(peer.marks).toHaveLength(known ? 4 : 2), timing);
+          const outcome = synthesizeReply.mock.lastCall?.[0];
+          if (known) expect(outcome).toMatch(/Wizyta potwierdzona:.*09:30/);
+          else expect(outcome).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');
+          const end = once(socket, 'close');
+          peer.acknowledge(peer.marks.at(-1)!);
+          expect((await end)[0]).toBe(1000);
+          if (known) {
+            expect(createEvent).toHaveBeenCalledOnce();
+            const [visit] = createEvent.mock.calls[0]!;
+            expect(visit.startAt).toEqual(new Date('2020-01-01T09:30:00+01:00'));
+            expect(visit.endAt.getTime() - visit.startAt.getTime()).toBe(45 * 60_000);
+            expect(visit.content.contactPhone).toBe(caller);
+            expect(send).not.toHaveBeenCalled();
+          } else {
+            expect(send).toHaveBeenCalledOnce();
+            expect(send.mock.calls[0]?.[0].body).toContain(`Kontakt: ${caller}`);
+            expect(createEvent).not.toHaveBeenCalled();
+            expect(readBusy).not.toHaveBeenCalled();
+            expect(await d.operations(catalogueOwner)).toEqual([]);
+          }
+          expect(await d.operations(tenant)).toMatchObject([{
+            kind: known ? 'BOOKING' : 'RELAY_SMS', status: 'COMPLETED',
+            result_code: known ? 'BOOKED' : 'ACCEPTED_BY_PROVIDER',
+          }]);
+          expect((await d.audit(tenant.tenantId))?.payload.outcome).toBe(known ? 'BOOKING_CREATED' : 'RELAY_SENT');
+        }, false, 150_000, caller, d.context(tenant));
       } finally { await new Promise<void>((done) => server.close(() => done())); }
     });
   });

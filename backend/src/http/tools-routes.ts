@@ -21,6 +21,7 @@ import type { HolidayCalendar } from '../modules/scheduling/domain/holiday-calen
 import { HolidayCoverageUnavailable } from '../modules/scheduling/domain/holiday-calendar.js';
 import type { Schedule } from '../modules/scheduling/domain/schedule.js';
 import { InvalidScheduleInput, SCHEDULING_TIMEZONE } from '../modules/scheduling/domain/schedule.js';
+import { normalizeSpokenServiceLabel } from '../modules/scheduling/domain/spoken-service.js';
 import { findAvailableSlots } from '../modules/scheduling/application/find-slots.js';
 import { scheduleInputSchema } from '../modules/tenants/application/configuration-input.js';
 
@@ -265,10 +266,9 @@ export function createTools(deps: ToolsDependencies | RelayToolsDependencies) {
      WHERE tenant_id=$1 AND enabled=true ORDER BY id`, [tenantId]);
 
   async function findNamedService(tenantId: string, name: string) {
-    const normalize = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pl');
-    const requested = normalize(name);
+    const requested = normalizeSpokenServiceLabel(name);
     const { rows } = await enabledServices(tenantId);
-    const matches = rows.filter((service) => normalize(service.name) === requested);
+    const matches = rows.filter((service) => normalizeSpokenServiceLabel(service.name) === requested);
     return matches.length === 1 ? { ...matches[0]!, enabled: true } : null;
   }
 

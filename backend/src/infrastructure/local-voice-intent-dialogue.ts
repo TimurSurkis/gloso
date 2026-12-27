@@ -1,6 +1,9 @@
+import { DateTime } from 'luxon';
+import { SCHEDULING_TIMEZONE } from '../modules/scheduling/domain/schedule.js';
+import { normalizeSpokenServiceLabel } from '../modules/scheduling/domain/spoken-service.js';
 import type { CallLocalAvailabilityResult, CallLocalBookingPayload, CallLocalRelayPayload,
   CallLocalVoiceActionPort, CallLocalVoiceActionResult } from './call-local-voice-action-port.js';
-import { parseLocalIntentJson } from './local-voice-intent-schema.js';
+import { parseLocalIntentJson, type LocalIntent } from './local-voice-intent-schema.js';
 
 interface ChatTurn { readonly role: 'user' | 'assistant'; readonly content: string }
 
@@ -32,6 +35,40 @@ const clarificationInstruction = 'Gloso could not use the last intent. Ask about
 const spokenSlotLimit = 3;
 type OfferedSlot = Extract<CallLocalAvailabilityResult, { status: 'SLOTS_AVAILABLE' }>['slots'][number];
 
+const relativeDayWording = /(?<![\p{L}\p{M}])(?:(nie|od|do|po|przed|zamiast|najwcześniej|najpóźniej|niż)\s+)?(po\s*jutrze|pojutrza|jutro|jutra|dzisiaj|dziś)(?![\p{L}\p{M}])(?:\s+(nie)\b)?/giu;
+
+/** undefined: no relative day; null: not an unambiguous single-day request. */
+function resolveRelativeDay(transcript: string, now: Date) {
+  const mentions = [...transcript.matchAll(relativeDayWording)];
+  if (mentions.length === 0) return undefined;
+  const days = new Set<number>();
+  for (const [, qualifier, phrase, negation] of mentions) {
+    const word = phrase!.toLocaleLowerCase('pl');
+    if (qualifier !== undefined || negation !== undefined || word === 'jutra' || word === 'pojutrza') return null;
+    days.add(word === 'jutro' ? 1 : word.startsWith('po') ? 2 : 0);
+  }
+  if (days.size !== 1) return null;
+  const day = DateTime.fromJSDate(now, { zone: SCHEDULING_TIMEZONE })
+    .startOf('day').plus({ days: [...days][0]! });
+  const date = day.toISODate();
+  if (date === null) return null;
+  return {
+    text: transcript.replace(relativeDayWording, date),
+    start: day.toMillis(),
+    end: day.plus({ days: 1 }).toMillis(),
+  };
+}
+
+function matchesRelativeDay(intent: LocalIntent, relativeDay: ReturnType<typeof resolveRelativeDay>,
+  offered: readonly OfferedSlot[]) {
+  if (relativeDay === undefined) return true;
+  const slot = intent.kind === 'BOOK_SLOT' ? offered.find((option) => option.slotRef === intent.slotRef) : undefined;
+  const start = intent.kind === 'CHECK_AVAILABILITY' ? intent.rangeStart : slot?.startAt;
+  const end = intent.kind === 'CHECK_AVAILABILITY' ? intent.rangeEnd : slot?.endAt;
+  if (start === undefined || end === undefined) return true;
+  return relativeDay !== null && Date.parse(start) >= relativeDay.start && Date.parse(end) <= relativeDay.end;
+}
+
 export function normalizePolishAnswer(text: string): string {
   return text.normalize('NFC').toLocaleLowerCase('pl').replace(/[.,!]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
@@ -42,13 +79,15 @@ export function isPolishYes(text: string): boolean {
 
 function statedService(name: string, transcript: string): boolean {
   const words = (value: string) => value.normalize('NFC').toLocaleLowerCase('pl').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-  const label = words(name);
+  const label = words(normalizeSpokenServiceLabel(name));
   if (label.length === 0) return false;
   const spoken = words(transcript);
   const joinsServices = /^(i|oraz|plus|także|również)$/u;
-  return spoken.some((_, index) => !joinsServices.test(spoken[index - 1] ?? '')
+  return spoken.some((word, index) => normalizeSpokenServiceLabel(word) === label[0]
+    && !joinsServices.test(spoken[index - 1] ?? '')
+    && !/^(?:nie|bez|zamiast)$/u.test(spoken[index - 1] ?? '')
     && !joinsServices.test(spoken[index + label.length] ?? '')
-    && label.every((word, offset) => spoken[index + offset] === word));
+    && label.every((part, offset) => offset === 0 || spoken[index + offset] === part));
 }
 
 export function createLocalVoiceIntentDialogue(input: {
@@ -63,6 +102,7 @@ export function createLocalVoiceIntentDialogue(input: {
   readonly onFailure: () => Promise<void>;
   readonly onSecurityViolation: () => void;
   readonly requestTimeoutMs?: number;
+  readonly now?: () => Date;
 }) {
   const history: ChatTurn[] = [];
   let historyBytes = 0;
@@ -127,8 +167,9 @@ export function createLocalVoiceIntentDialogue(input: {
       }
       let instruction = '';
       let awaitingClarification = false;
+      const relativeDay = resolveRelativeDay(transcript.normalize('NFC'), input.now?.() ?? new Date());
       for (let turn = 0; turn < 2; turn++) {
-        const messages = requestMessages(instruction, transcript);
+        const messages = requestMessages(instruction, relativeDay?.text ?? transcript);
         if (messages === null) return fail();
         const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 15_000);
         const signal = AbortSignal.any([input.signal, timeout]);
@@ -137,13 +178,17 @@ export function createLocalVoiceIntentDialogue(input: {
         catch { return fail(); }
         if (signal.aborted) return fail();
         const text = typeof response === 'string' ? response : response.text;
-        const parsed = typeof response !== 'string' && response.truncated === true
+        let parsed = typeof response !== 'string' && response.truncated === true
           ? { status: 'INVALID' as const } : parseLocalIntentJson(text);
         if (parsed.status === 'INJECTION') {
           closed = true;
           input.actions.close();
           input.onSecurityViolation();
           return 'SECURITY_VIOLATION';
+        }
+        if (parsed.status === 'VALID' && !matchesRelativeDay(parsed.intent, relativeDay, offered)) {
+          offered = [];
+          parsed = { status: 'INCOMPLETE_REQUEST', missing_fields: ['timeWindow'] };
         }
         if (parsed.status === 'INCOMPLETE_REQUEST') {
           fallbackCandidate = undefined;

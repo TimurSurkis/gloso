@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
+import { RELAY_REASONS } from '../modules/relay/domain/relay-token.js';
 import type { TwilioContactInput } from './twilio-contact-input.js';
 import { safeText } from './local-voice-intent-schema.js';
 
@@ -51,6 +52,12 @@ export type CallLocalAvailabilityResult =
     readonly truncated: boolean; readonly nextRangeStart: string | null }
   | { readonly status: 'RELAY_REQUIRED'; readonly reason: string }
   | { readonly status: 'NO_SLOTS' | 'CALL_ALREADY_HANDLED' | 'PENDING_VERIFICATION' | 'UNKNOWN' };
+
+const relayAvailabilityReasons = new Set<string>([...RELAY_REASONS, 'WORKSHOP_RELAY_MODE', 'CALENDAR_RECOVERY_REQUIRED']);
+
+export function isRelayAvailabilityReason(reason: string): boolean {
+  return relayAvailabilityReasons.has(reason);
+}
 
 export interface CallLocalVoiceActionPort {
   readonly attemptBudget: 1;
@@ -119,8 +126,7 @@ export function createCallLocalVoiceActionPort(input: {
         const reason = 'reason' in body && typeof body.reason === 'string' ? body.reason : '';
         const proof = 'relay_token' in body && typeof body.relay_token === 'string' ? body.relay_token : null;
         relayToken = proof !== null && proof.length <= 2048 ? proof : null;
-        relayFallbackAllowed = ['WORKSHOP_RELAY_MODE', 'CALENDAR_RECOVERY_REQUIRED', 'UNKNOWN_SERVICE',
-          'CALENDAR_UNAVAILABLE', 'NO_SLOTS'].includes(reason) || relayToken !== null;
+        relayFallbackAllowed = isRelayAvailabilityReason(reason) || relayToken !== null;
         return { status: 'RELAY_REQUIRED', reason };
       }
       if (body.status === 'NO_SLOTS') {

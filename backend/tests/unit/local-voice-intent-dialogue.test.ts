@@ -308,15 +308,47 @@ it('keeps dialogue history within entry and UTF-8 byte caps and clears it on clo
   expect(request).toHaveBeenCalledTimes(40);
 });
 
-it('does not retain one history entry larger than the byte cap', async () => {
+it('keeps only the status when the availability reason is not recognized', async () => {
   const request = vi.fn(async (_messages: readonly { role: 'user' | 'assistant'; content: string }[]) =>
     JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
-      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
+    rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }));
   const f = fixture(request);
-  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'R'.repeat(20_000) });
-
+  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'Dane klienta: Łucja Żak' });
   await expect(f.dialogue.submit('check')).resolves.toBe('AVAILABILITY_CHECKED');
-  expect(f.dialogue.historyEntryCount).toBe(0);
-  expect(f.dialogue.historyByteCount).toBe(0);
-  expect(request).toHaveBeenCalledOnce();
+  await expect(f.dialogue.submit('check again')).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(request.mock.calls[1]![0][0]).toEqual({
+    role: 'assistant', content: '{"status":"RELAY_REQUIRED"}',
+  });
+});
+
+it('keeps exact slot times in the current local offer and omits dates and clarification text from history', async () => {
+  const search = JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
+    rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' });
+  const reply = 'Pani Łucjo Żak, jaka marka samochodu?';
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(search)
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CLARIFY_D078', missingFields: ['vehicleMake'], reply }))
+    .mockResolvedValueOnce(search)
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'END_CALL', outcome: 'ABANDONED' }));
+  const f = fixture(request);
+  const slot = { slotRef: 'slot-one', startAt: '2030-01-01T13:00:00.000Z', endAt: '2030-01-01T14:00:00.000Z' };
+  vi.mocked(f.actions.availability)
+    .mockResolvedValueOnce({ status: 'SLOTS_AVAILABLE', slots: [slot], truncated: true,
+      nextRangeStart: '2030-01-01T13:30:00.000Z' })
+    .mockResolvedValueOnce({ status: 'NO_SLOTS' });
+
+  await expect(f.dialogue.submit('Sprawdź terminy.')).resolves.toBe('AVAILABILITY_CHECKED');
+  await expect(f.dialogue.submit('Czy pasuje ten o czternastej?')).resolves.toBe('CLARIFIED');
+  expect(f.onClarify).toHaveBeenCalledExactlyOnceWith(reply);
+  const activeOffer = request.mock.calls[1]![0].at(-2);
+  expect(JSON.parse(activeOffer!.content)).toMatchObject({ status: 'SLOTS_AVAILABLE', slots: [slot] });
+  await expect(f.dialogue.submit('Sprawdź nowe terminy.')).resolves.toBe('AVAILABILITY_CHECKED');
+  await expect(f.dialogue.submit('Do widzenia.')).resolves.toBe('ENDED');
+  const messages = request.mock.calls[3]![0];
+  expect(messages.slice(0, -1)).toEqual([
+    { role: 'assistant', content: '{"status":"SLOTS_AVAILABLE","slots":[{"slotRef":"slot-one"}],"truncated":true}' },
+    { role: 'assistant', content: '{"version":1,"kind":"CLARIFY_D078","missingFields":["vehicleMake"]}' },
+    { role: 'assistant', content: '{"status":"NO_SLOTS"}' },
+  ]);
+  expect(JSON.stringify(messages)).not.toMatch(/2030-01|Łucjo/);
 });

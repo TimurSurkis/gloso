@@ -1037,7 +1037,6 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
       const onContactReady = vi.fn(async () => {});
       const synthesizeReply = vi.fn(speech.synthesizeReply);
       const recognize = vi.fn(speech.recognize);
-      const intake = 'Nazywam się Anna, Skoda Fabia, silnik nie działa.';
       const caller = '+12025550190';
       try {
         await withCall({ ...speech, onContactReady, synthesizeReply, recognize,
@@ -1082,9 +1081,10 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             peer.acknowledge(peer.marks[1]!);
             expect(readBusy).not.toHaveBeenCalled();
             expect(await d.operations(tenant)).toEqual([]);
-            await say(`Proszę przekazać zgłoszenie do warsztatu. ${intake} Termin dowolny.`);
+            await say('Proszę przekazać zgłoszenie do warsztatu, nazywam się Anna, Skoda Fabia, silnik nie działa, termin dowolny.');
             await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
-            expect(synthesizeReply.mock.lastCall?.[0]).toContain('Czy potwierdzasz przekazanie');
+            expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value)
+              .toContain('Czy potwierdzasz przekazanie');
             expect(send).not.toHaveBeenCalled();
             expect(await d.operations(tenant)).toEqual([]);
             peer.acknowledge(peer.marks[2]!);

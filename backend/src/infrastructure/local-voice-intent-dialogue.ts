@@ -3,6 +3,7 @@ import { SCHEDULING_TIMEZONE } from '../modules/scheduling/domain/schedule.js';
 import { normalizeSpokenServiceLabel } from '../modules/scheduling/domain/spoken-service.js';
 import type { CallLocalAvailabilityResult, CallLocalBookingPayload, CallLocalRelayPayload,
   CallLocalVoiceActionPort, CallLocalVoiceActionResult } from './call-local-voice-action-port.js';
+import { isRelayAvailabilityReason } from './call-local-voice-action-port.js';
 import { parseLocalIntentJson, type LocalIntent } from './local-voice-intent-schema.js';
 
 interface ChatTurn { readonly role: 'user' | 'assistant'; readonly content: string }
@@ -119,6 +120,7 @@ export function createLocalVoiceIntentDialogue(input: {
   let terminal = false;
   let fallbackCandidate: CallLocalRelayPayload | undefined;
   let offered: readonly OfferedSlot[] = [];
+  let activeOffer: { historyEntry: ChatTurn; localContent: string } | undefined;
   let unknownService = false;
   let confirmation: Confirmation | undefined;
 
@@ -131,6 +133,12 @@ export function createLocalVoiceIntentDialogue(input: {
   function dropOldestHistoryEntry() {
     const removed = history.shift();
     if (removed !== undefined) historyBytes -= Buffer.byteLength(removed.content, 'utf8');
+    if (removed === activeOffer?.historyEntry) activeOffer = undefined;
+  }
+
+  function clearOffer() {
+    offered = [];
+    activeOffer = undefined;
   }
 
   function appendHistory(entry: ChatTurn) {
@@ -151,9 +159,16 @@ export function createLocalVoiceIntentDialogue(input: {
       + '\nCaller input: ' + transcript };
     const currentBytes = Buffer.byteLength(current.content, 'utf8');
     if (currentBytes > localVoiceIntentHistoryLimits.maxBytes) return null;
-    while (history.length > localVoiceIntentHistoryLimits.maxEntries
-      || historyBytes + currentBytes > localVoiceIntentHistoryLimits.maxBytes) dropOldestHistoryEntry();
-    return [...history, current];
+    function activeOfferBytes() {
+      return activeOffer === undefined ? 0
+        : Buffer.byteLength(activeOffer.localContent, 'utf8') - Buffer.byteLength(activeOffer.historyEntry.content, 'utf8');
+    }
+    while (history.length > 0 && historyBytes + currentBytes + activeOfferBytes() > localVoiceIntentHistoryLimits.maxBytes) {
+      dropOldestHistoryEntry();
+    }
+    // Rehydrate only the current tool result for the loopback model.
+    return [...history.map((entry) => entry === activeOffer?.historyEntry
+      ? { role: entry.role, content: activeOffer.localContent } : entry), current];
   }
 
   async function request(transcript: string): Promise<LocalIntentTurnStatus> {
@@ -209,7 +224,7 @@ export function createLocalVoiceIntentDialogue(input: {
           return 'SECURITY_VIOLATION';
         }
         if (parsed.status === 'VALID' && !matchesRelativeDay(parsed.intent, relativeDay, offered)) {
-          offered = [];
+          clearOffer();
           parsed = { status: 'INCOMPLETE_REQUEST', missing_fields: ['timeWindow'] };
         }
         if (parsed.status === 'INCOMPLETE_REQUEST') {
@@ -235,11 +250,12 @@ export function createLocalVoiceIntentDialogue(input: {
         case 'CLARIFY_D078':
           if (clarifications >= 2) return fail();
           clarifications++;
-          appendHistory({ role: 'assistant', content: JSON.stringify(intent) });
+          const { version, kind, missingFields } = intent;
+          appendHistory({ role: 'assistant', content: JSON.stringify({ version, kind, missingFields }) });
           await input.onClarify(intent.reply);
           return 'CLARIFIED';
         case 'CHECK_AVAILABILITY': {
-          offered = [];
+          clearOffer();
           fallbackCandidate = undefined;
           const query = { service_id: null,
             range_start: intent.rangeStart, range_end: intent.rangeEnd,
@@ -249,11 +265,19 @@ export function createLocalVoiceIntentDialogue(input: {
           if (closed || input.signal.aborted) return 'CLOSED';
           unknownService = available.status === 'RELAY_REQUIRED' && available.reason === 'UNKNOWN_SERVICE';
           if (available.status === 'SLOTS_AVAILABLE') {
-            offered = available.slots.filter((slot) => Number.isFinite(Date.parse(slot.startAt))).slice(0, spokenSlotLimit);
-            appendHistory({ role: 'assistant', content: JSON.stringify({ ...available, slots: offered }) });
+            offered = available.slots.filter((slot) => Number.isFinite(Date.parse(slot.startAt))
+              && Number.isFinite(Date.parse(slot.endAt))).slice(0, spokenSlotLimit);
+            const { status, truncated, nextRangeStart } = available;
+            const historyEntry: ChatTurn = { role: 'assistant', content: JSON.stringify({ status,
+              slots: offered.map(({ slotRef }) => ({ slotRef })), truncated }) };
+            appendHistory(historyEntry);
+            const localSlots = offered.map(({ slotRef, startAt, endAt }) => ({ slotRef, startAt, endAt }));
+            activeOffer = { historyEntry, localContent: JSON.stringify({ status, slots: localSlots, truncated, nextRangeStart }) };
             if (offered.length > 0) await input.onSlots(offered);
           } else {
-            appendHistory({ role: 'assistant', content: JSON.stringify(available) });
+            const reason = available.status === 'RELAY_REQUIRED' && isRelayAvailabilityReason(available.reason)
+              ? available.reason : undefined;
+            appendHistory({ role: 'assistant', content: JSON.stringify({ status: available.status, reason }) });
             if (unknownService) await input.onUnknownService();
           }
           return 'AVAILABILITY_CHECKED';
@@ -332,7 +356,7 @@ export function createLocalVoiceIntentDialogue(input: {
       closed = true;
       history.length = 0;
       historyBytes = 0;
-      offered = [];
+      clearOffer();
       confirmation = undefined;
       fallbackCandidate = undefined;
       input.actions.close();

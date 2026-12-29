@@ -34,6 +34,10 @@ const clarificationInstruction = 'Gloso could not use the last intent. Ask about
   + 'or honor a request to end the call. Wait for a new caller turn before proposing another action.';
 const spokenSlotLimit = 3;
 type OfferedSlot = Extract<CallLocalAvailabilityResult, { status: 'SLOTS_AVAILABLE' }>['slots'][number];
+type Confirmation = { played: boolean } & (
+  | { kind: 'BOOKING'; slot: OfferedSlot; payload: CallLocalBookingPayload }
+  | { kind: 'RELAY'; payload: CallLocalRelayPayload }
+);
 
 const relativeDayWording = /(?<![\p{L}\p{M}])(?:(nie|od|do|po|przed|zamiast|najwcześniej|najpóźniej|niż)\s+)?(po\s*jutrze|pojutrza|jutro|jutra|dzisiaj|dziś)(?![\p{L}\p{M}])(?:\s+(nie)\b)?/giu;
 
@@ -97,6 +101,8 @@ export function createLocalVoiceIntentDialogue(input: {
   readonly onClarify: (reply: string) => Promise<void>;
   readonly onSlots: (slots: readonly OfferedSlot[]) => Promise<void>;
   readonly onConfirmSlot: (slot: OfferedSlot, played: () => void) => Promise<void>;
+  readonly onUnknownService: () => Promise<void>;
+  readonly onConfirmRelay: (played: () => void) => Promise<void>;
   readonly onEnd: (outcome: 'COMPLETED' | 'ABANDONED') => Promise<void>;
   readonly onAction: (result: CallLocalVoiceActionResult, slot?: OfferedSlot) => Promise<void>;
   readonly onFailure: () => Promise<void>;
@@ -113,7 +119,14 @@ export function createLocalVoiceIntentDialogue(input: {
   let terminal = false;
   let fallbackCandidate: CallLocalRelayPayload | undefined;
   let offered: readonly OfferedSlot[] = [];
-  let confirmation: { slot: OfferedSlot; payload: CallLocalBookingPayload; played: boolean } | undefined;
+  let unknownService = false;
+  let confirmation: Confirmation | undefined;
+
+  function confirm(candidate: Confirmation): Promise<void> {
+    confirmation = candidate;
+    const played = () => { candidate.played = true; };
+    return candidate.kind === 'BOOKING' ? input.onConfirmSlot(candidate.slot, played) : input.onConfirmRelay(played);
+  }
 
   function dropOldestHistoryEntry() {
     const removed = history.shift();
@@ -152,16 +165,25 @@ export function createLocalVoiceIntentDialogue(input: {
       confirmation = undefined;
       if (proposed && isPolishYes(transcript)) {
         if (!proposed.played) {
-          confirmation = proposed;
-          await input.onConfirmSlot(proposed.slot, () => { proposed.played = true; });
+          await confirm(proposed);
           return 'CONFIRMATION_REQUIRED';
         }
         terminal = true;
+        if (proposed.kind === 'RELAY') {
+          const result = await input.actions.relay(proposed.payload);
+          await input.onAction(result);
+          return result.status === 'COMPLETED' ? 'RELAYED' : 'ENDED';
+        }
         const result = await input.actions.book(proposed.payload);
         await input.onAction(result, proposed.slot);
         return result.status === 'COMPLETED' ? 'BOOKED' : 'ENDED';
       }
       if (proposed && normalizePolishAnswer(transcript) === 'nie') {
+        if (proposed.kind === 'RELAY') {
+          terminal = true;
+          await input.onEnd('ABANDONED');
+          return 'ENDED';
+        }
         if (offered.length > 0) await input.onSlots(offered);
         return 'AVAILABILITY_CHECKED';
       }
@@ -225,36 +247,43 @@ export function createLocalVoiceIntentDialogue(input: {
           const available = intent.serviceName !== null && statedService(intent.serviceName, transcript)
             ? await input.actions.availability(query, intent.serviceName) : await input.actions.availability(query);
           if (closed || input.signal.aborted) return 'CLOSED';
+          unknownService = available.status === 'RELAY_REQUIRED' && available.reason === 'UNKNOWN_SERVICE';
           if (available.status === 'SLOTS_AVAILABLE') {
             offered = available.slots.filter((slot) => Number.isFinite(Date.parse(slot.startAt))).slice(0, spokenSlotLimit);
             appendHistory({ role: 'assistant', content: JSON.stringify({ ...available, slots: offered }) });
             if (offered.length > 0) await input.onSlots(offered);
           } else {
             appendHistory({ role: 'assistant', content: JSON.stringify(available) });
+            if (unknownService) await input.onUnknownService();
           }
           return 'AVAILABILITY_CHECKED';
         }
         case 'BOOK_SLOT': {
           const slot = offered.find((option) => option.slotRef === intent.slotRef);
           if (slot === undefined) {
-            fallbackCandidate = { intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' },
-              client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
+            if (!unknownService) {
+              fallbackCandidate = { intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' },
+                client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
+            }
             if (repairUsed) return fail();
             repairUsed = true;
             instruction = '\n' + slotRepairInstruction;
             continue;
           }
           fallbackCandidate = undefined;
-          const candidate = { slot, played: false, payload: { slotRef: slot.slotRef, client_name: intent.clientName,
-            vehicle: intent.vehicle, problem_description: intent.problemDescription } };
-          confirmation = candidate;
-          await input.onConfirmSlot(slot, () => { candidate.played = true; });
+          await confirm({ kind: 'BOOKING', slot, played: false, payload: { slotRef: slot.slotRef,
+            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription } });
           return 'CONFIRMATION_REQUIRED';
         }
         case 'RELAY_REQUEST': {
-          const result = await input.actions.relay({ intent: intent.intent, preferred_time: intent.preferredTime,
-            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription });
+          const payload = { intent: intent.intent, preferred_time: intent.preferredTime,
+            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
+          if (unknownService) {
+            await confirm({ kind: 'RELAY', payload, played: false });
+            return 'CONFIRMATION_REQUIRED';
+          }
           terminal = true;
+          const result = await input.actions.relay(payload);
           await input.onAction(result);
           return result.status === 'COMPLETED' ? 'RELAYED' : 'ENDED';
         }

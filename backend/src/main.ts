@@ -67,6 +67,7 @@ import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-
 import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
 import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
+import { createMediaStreamsAdmission } from './http/twilio-media-admission.js';
 import { generateLocalIntent, makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
 import type { CallLocalVoiceActionUseCases } from './infrastructure/call-local-voice-action-port.js';
 
@@ -127,21 +128,7 @@ try {
       const localModelPort = Number(process.env['VOICE_LOCAL_MODEL_PORT'] ?? '8080');
       mediaStreams = {
         config: voice,
-        async admit({ callSid, to, from }) {
-          if (to !== voice.TWILIO_VOICE_NUMBER || !startup.isReady()) return null;
-          const occurredAt = await api.freshInbound(callSid, from, to);
-          if (occurredAt === null) return null;
-          const tenantId = await repository.tenantForNumber(to);
-          if (tenantId === null) return null;
-          const result = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile,
-            providerIncomingIdentity: callSid }, {
-            binding: { profileRef: twilioVoiceProfile, callRef: callSid, aiRef: null },
-            occurredAt, expectedVoiceNumber: to,
-          });
-          if (result.status !== 'ADMITTED') return null;
-          return { call: { tenantId, callId: result.callId, binding: callSid }, allowedCountries: null,
-            expiresAt: result.aiDeadlineAt.getTime() };
-        },
+        admit: createMediaStreamsAdmission(twilioVoice, () => startup.isReady()),
         ...speech,
         structuredModel: { request: (messages, signal, canSelectSlot) =>
           generateLocalIntent(localModelPort, messages, signal, canSelectSlot) },

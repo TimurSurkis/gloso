@@ -171,6 +171,12 @@ export function startContactDialogue(input: {
           async onConfirmSlot(slot, played) {
             await speakReply(`Wybrany termin: ${spokenSlot(slot.startAt)}. Czy potwierdzasz rezerwację?`, played);
           },
+          async onUnknownService() {
+            await speakReply('Nie znaleziono usługi w katalogu. Możesz poprosić o przekazanie zgłoszenia do warsztatu.');
+          },
+          async onConfirmRelay(played) {
+            await speakReply('Czy potwierdzasz przekazanie zgłoszenia do warsztatu? Wizyta nie zostanie zarezerwowana.', played);
+          },
           async onEnd() { await sayGoodbye(); },
           async onAction(result, slot) { await sayGoodbye(actionNotice(result, slot?.startAt)); },
           async onFailure() { await sayGoodbye(); },

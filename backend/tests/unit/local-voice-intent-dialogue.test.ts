@@ -22,6 +22,7 @@ function fixture(request: StructuredIntentRequest, now?: () => Date) {
   const controller = new AbortController();
   const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal: controller.signal,
     onClarify, onSlots, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation,
+    onUnknownService: vi.fn(), onConfirmRelay: vi.fn(),
     ...(now === undefined ? {} : { now }) });
   return { actions, onClarify, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
 }
@@ -236,6 +237,26 @@ it('uses only the gated NEW_REQUEST fallback after an invalid slotRef and a fail
     problem_description: 'Kontrolka oleju.' });
   expect(f.onAction).toHaveBeenCalledOnce();
   expect(f.onFailure).not.toHaveBeenCalled();
+});
+
+it('does not send an unknown-service Relay when an invalid slot proposal cannot be repaired', async () => {
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: null,
+      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-02T10:00:00' }))
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'BOOK_SLOT', slotRef: 'not-offered',
+      clientName: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' }, problemDescription: 'Kontrolka oleju.' }))
+    .mockRejectedValueOnce(new Error('model unavailable'));
+  const f = fixture(request);
+  vi.mocked(f.actions.availability).mockResolvedValue({ status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE' });
+  vi.mocked(f.actions.fallbackRelay).mockResolvedValue({
+    status: 'COMPLETED', action: 'RELAY', result: 'RELAY_ACCEPTED_BY_PROVIDER',
+  });
+
+  await expect(f.dialogue.submit('Proszę sprawdzić terminy.')).resolves.toBe('AVAILABILITY_CHECKED');
+  await expect(f.dialogue.submit('Czy można to zarezerwować?')).resolves.toBe('MODEL_UNAVAILABLE');
+  expect(f.actions.book).not.toHaveBeenCalled();
+  expect(f.actions.fallbackRelay).not.toHaveBeenCalled();
+  expect(f.actions.relay).not.toHaveBeenCalled();
 });
 
 it('allows at most two clarifications and then ends through safe failure handling', async () => {

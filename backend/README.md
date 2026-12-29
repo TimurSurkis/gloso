@@ -152,6 +152,13 @@ npm run test:integration -- tests/integration/tools-http.integration.test.ts \
 
 ### Отдельный Media Streams probe для тестового звонка
 
+Основной backend с `VOICE_RUNTIME=media-streams` допускает AI только на
+`TWILIO_VOICE_NUMBER` от `TWILIO_TEST_CALLER_NUMBER` или необязательного
+`TWILIO_SECOND_TEST_CALLER_NUMBER`. Сравнивается исходный `From` подписанного
+webhook; звонки с неизвестным или скрытым `From` завершаются до обращения к
+Twilio API и PostgreSQL. Чтобы проверить ввод другого контакта на тестовой линии,
+позвоните с разрешённого номера и откажитесь от использования Caller ID.
+
 `npm run voice:media-probe` запускает отдельный сервер на `127.0.0.1:4182`
 (`HTTP_PORT` переопределяет порт). Он проверяет Whisper `small` и Piper на
 короткой синтетической фразе до открытия порта, а затем допускает один

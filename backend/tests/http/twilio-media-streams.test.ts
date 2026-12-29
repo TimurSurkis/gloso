@@ -414,6 +414,70 @@ it('announces Relay acceptance without confirming a visit', async () => {
   });
 });
 
+it.each([true, false])('requires a separate answer after the unknown-service Relay prompt (accept: %s)', async (accept) => {
+  const relay = vi.fn(async (_call: unknown, _body: unknown) =>
+    ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
+  const book = vi.fn();
+  const synthesizeReply = vi.fn(async (_text: string) => Buffer.from([9]));
+  const request = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'CHECK_AVAILABILITY', serviceName: 'wymianę oleju i filtrów',
+      rangeStart: '2030-01-01T10:00:00', rangeEnd: '2030-01-01T12:00:00' }))
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+      preferredTime: { kind: 'ANY' }, clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
+      problemDescription: 'Wymiana oleju i filtrów.' }));
+  const recognize = vi.fn()
+    .mockResolvedValueOnce('Tak.')
+    .mockResolvedValueOnce('Proszę o wymianę oleju i filtrów.')
+    .mockResolvedValueOnce('Proszę przekazać zgłoszenie do warsztatu.')
+    .mockResolvedValueOnce('Tak.')
+    .mockResolvedValueOnce(accept ? 'Tak, proszę.' : 'Nie.')
+    .mockResolvedValue('Tak.');
+  await withCall({ synthesizeReply, recognize, structuredModel: { request },
+    synthesizeGoodbye: async () => Buffer.from([9]),
+    actionUseCases: { book, relay, availability: async () => ({ status: 200,
+      body: { status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE', relay_token: 'proof' } }) },
+  }, async ({ socket, peer }) => {
+    const say = () => peer.speak(Buffer.alloc(480, 2));
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
+    peer.acknowledge(peer.marks[0]!);
+    say(); // Confirm the contact.
+    await vi.waitFor(() => expect(recognize).toHaveBeenCalledOnce());
+    await peer.roundTrip();
+    say(); // Search for an unconfigured service.
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
+    expect(synthesizeReply.mock.lastCall?.[0]).toContain('Nie znaleziono usługi w katalogu.');
+    expect(relay).not.toHaveBeenCalled();
+    peer.acknowledge(peer.marks[1]!);
+    say(); // Ask to pass the request to staff.
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(3));
+    expect(synthesizeReply.mock.lastCall?.[0]).toContain('Czy potwierdzasz przekazanie');
+    expect(relay).not.toHaveBeenCalled();
+
+    const previousClears = peer.clears;
+    say(); // Interrupt the confirmation with a premature "yes".
+    peer.acknowledge(peer.marks[2]!);
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(4));
+    expect(peer.clears).toBe(previousClears + 1);
+    expect(relay).not.toHaveBeenCalled();
+
+    peer.acknowledge(peer.marks[3]!);
+    say();
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(5));
+    say(); // Extra speech while the goodbye plays must not send another SMS.
+    await peer.roundTrip();
+    expect(relay).toHaveBeenCalledTimes(accept ? 1 : 0);
+    expect(book).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+    if (accept) {
+      expect(relay.mock.calls[0]?.[1]).toMatchObject({ relay_token: 'proof', contact_phone: '+12025550190' });
+      expect(synthesizeReply.mock.lastCall?.[0]).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');
+    }
+    const closed = once(socket, 'close');
+    peer.acknowledge(peer.marks[4]!);
+    expect((await closed)[0]).toBe(1000);
+  });
+});
+
 it('settles only after signed started and stopped evidence for the bound StreamSid', async () => {
   const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>();
   const onUnconfirmedEnd = vi.fn<NonNullable<MediaStreamsDependencies['onUnconfirmedEnd']>>();

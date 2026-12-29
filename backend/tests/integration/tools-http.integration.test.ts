@@ -947,6 +947,8 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal, now: () => d.now,
           onClarify: async () => {}, onSlots: async () => {},
           async onConfirmSlot(_slot, played) { confirm = played; },
+          onUnknownService: async () => {},
+          async onConfirmRelay(played) { confirm = played; },
           onEnd: async () => {}, onFailure: async () => {}, onSecurityViolation: () => {}, onAction,
         });
         return { dialogue, confirm: () => confirm?.(), onAction };
@@ -980,7 +982,11 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         });
         expect(await relay.dialogue.submit('Chcę wymianę oleju i filtrów jutro.')).toBe('AVAILABILITY_CHECKED');
         expect(readBusy).toHaveBeenCalledTimes(2); // Initial search and booking recheck, none for Relay.
-        expect(await relay.dialogue.submit('Proszę przekazać zgłoszenie.')).toBe('RELAYED');
+        expect(await relay.dialogue.submit('Proszę przekazać zgłoszenie.')).toBe('CONFIRMATION_REQUIRED');
+        expect(send).not.toHaveBeenCalled();
+        relay.confirm();
+        expect(await relay.dialogue.submit('Tak.')).toBe('RELAYED');
+        expect(await relay.dialogue.submit('Tak.')).toBe('CLOSED');
         expect(send).toHaveBeenCalledOnce();
         expect(createEvent).toHaveBeenCalledOnce();
 
@@ -1071,11 +1077,20 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             peer.acknowledge(peer.marks[2]!);
             await say('Tak.');
           } else {
+            await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
+            expect(synthesizeReply.mock.lastCall?.[0]).toContain('Nie znaleziono usługi w katalogu.');
+            peer.acknowledge(peer.marks[1]!);
             expect(readBusy).not.toHaveBeenCalled();
             expect(await d.operations(tenant)).toEqual([]);
             await say(`Proszę przekazać zgłoszenie do warsztatu. ${intake} Termin dowolny.`);
+            await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
+            expect(synthesizeReply.mock.lastCall?.[0]).toContain('Czy potwierdzasz przekazanie');
+            expect(send).not.toHaveBeenCalled();
+            expect(await d.operations(tenant)).toEqual([]);
+            peer.acknowledge(peer.marks[2]!);
+            await say('Tak.');
           }
-          await vi.waitFor(() => expect(peer.marks).toHaveLength(known ? 4 : 2), timing);
+          await vi.waitFor(() => expect(peer.marks).toHaveLength(4), timing);
           const outcome = synthesizeReply.mock.lastCall?.[0];
           if (known) expect(outcome).toMatch(/Wizyta potwierdzona:.*09:30/);
           else expect(outcome).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');

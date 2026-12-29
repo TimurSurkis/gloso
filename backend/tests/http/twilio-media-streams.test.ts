@@ -448,8 +448,13 @@ it.each([true, false])('requires a separate answer after the unknown-service Rel
     expect(synthesizeReply.mock.lastCall?.[0]).toContain('Nie znaleziono usługi w katalogu.');
     expect(relay).not.toHaveBeenCalled();
     peer.acknowledge(peer.marks[1]!);
-    say(); // Ask to pass the request to staff.
+    // The intake spans two phrases separated by 520 ms of quiet.
+    peer.speak(Buffer.alloc(480, 2), 4160);
+    await peer.roundTrip();
+    expect(recognize).toHaveBeenCalledTimes(2);
+    say();
     await vi.waitFor(() => expect(peer.marks).toHaveLength(3));
+    expect(recognize.mock.calls[2]![0]).toHaveLength(480 + 4160 + 480 + 4800);
     expect(synthesizeReply.mock.lastCall?.[0]).toContain('Czy potwierdzasz przekazanie');
     expect(relay).not.toHaveBeenCalled();
 

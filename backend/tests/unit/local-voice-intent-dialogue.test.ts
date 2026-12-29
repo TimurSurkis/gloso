@@ -319,6 +319,11 @@ it('keeps only the status when the availability reason is not recognized', async
   expect(request.mock.calls[1]![0][0]).toEqual({
     role: 'assistant', content: '{"status":"RELAY_REQUIRED"}',
   });
+  expect(f.dialogue.prepareCloudTurn({
+    transcript: 'Proszę przekazać zgłoszenie do warsztatu.', known: {},
+  })).toMatchObject({
+    kind: 'READY', body: { history: [{ status: 'RELAY_REQUIRED' }, { status: 'RELAY_REQUIRED' }] },
+  });
 });
 
 it('keeps exact slot times in the current local offer and omits dates and clarification text from history', async () => {
@@ -342,8 +347,28 @@ it('keeps exact slot times in the current local offer and omits dates and clarif
   expect(f.onClarify).toHaveBeenCalledExactlyOnceWith(reply);
   const activeOffer = request.mock.calls[1]![0].at(-2);
   expect(JSON.parse(activeOffer!.content)).toMatchObject({ status: 'SLOTS_AVAILABLE', slots: [slot] });
+  expect(f.dialogue.prepareCloudTurn({
+    transcript: 'Pierwszy termin, nazywam się Łucja Żak, Skoda Fabia, silnik nie działa.',
+    known: { name: ['Łucja Żak'], make: ['Skoda'], model: ['Fabia'] },
+  })).toEqual({
+    kind: 'READY',
+    body: {
+      version: 1,
+      callerInput: 'Pierwszy termin. [IMIE] [MARKA] [MODEL] Silnik nie działa.',
+      offeredSlots: [1],
+      history: [
+        { status: 'SLOTS_AVAILABLE' },
+        { version: 1, kind: 'CLARIFY_D078', missingFields: ['vehicleMake'] },
+      ],
+    },
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(f.actions.book).not.toHaveBeenCalled();
   await expect(f.dialogue.submit('Sprawdź nowe terminy.')).resolves.toBe('AVAILABILITY_CHECKED');
+  expect(f.dialogue.prepareCloudTurn({ transcript: 'Do widzenia.', known: {} }))
+    .toMatchObject({ kind: 'READY', body: { offeredSlots: [] } });
   await expect(f.dialogue.submit('Do widzenia.')).resolves.toBe('ENDED');
+  expect(f.dialogue.prepareCloudTurn({ transcript: 'Do widzenia.', known: {} })).toEqual({ kind: 'CLOSED' });
   const messages = request.mock.calls[3]![0];
   expect(messages.slice(0, -1)).toEqual([
     { role: 'assistant', content: '{"status":"SLOTS_AVAILABLE","slots":[{"slotRef":"slot-one"}],"truncated":true}' },

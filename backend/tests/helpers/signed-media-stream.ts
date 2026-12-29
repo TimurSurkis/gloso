@@ -34,8 +34,8 @@ function mediaPeer(socket: WebSocket) {
   });
   const send = (event: string, fields: object, sid = streamSid) =>
     socket.send(JSON.stringify({ event, streamSid: sid, sequenceNumber: String(++sequence), ...fields }));
-  function speak(audio: Buffer) {
-    const frames = Buffer.alloc(Math.ceil(audio.length / 160) * 160 + 3200, 0xff);
+  function speak(audio: Buffer, trailingQuietSamples = 4800) {
+    const frames = Buffer.alloc(Math.ceil(audio.length / 160) * 160 + trailingQuietSamples, 0xff);
     audio.copy(frames);
     try {
       for (let offset = 0; offset < frames.length; offset += 160) {

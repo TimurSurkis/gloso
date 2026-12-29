@@ -66,7 +66,8 @@ function actionNotice(result: CallLocalVoiceActionResult, startAt?: string): str
 const contactAudioLimit = 3 * 8000;
 const conversationAudioLimit = 10 * 8000;
 const interruptionSamples = 480; // 60 ms of consecutive voiced audio at 8 kHz.
-const endOfUtteranceSamples = 3200;
+const shortAnswerQuietSamples = 3200; // 400 ms.
+const intakeQuietSamples = 4800; // 600 ms to tolerate pauses within multi-field intake.
 
 export function startContactDialogue(input: {
   call: CallContext;
@@ -257,6 +258,7 @@ export function startContactDialogue(input: {
       if (abort.signal.aborted || recognizing !== null || (!conversation && !intentConversation
         && contact.state !== 'CONFIRM_CALLER_ID')) return;
       const voiced = phoneAudioRms(frame) >= 250;
+      const endOfUtteranceSamples = intentConversation ? intakeQuietSamples : shortAnswerQuietSamples;
       if (discardingUtterance) {
         quietSamples = voiced ? 0 : quietSamples + frame.length;
         if (quietSamples >= endOfUtteranceSamples) {

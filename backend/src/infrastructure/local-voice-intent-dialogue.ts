@@ -4,6 +4,8 @@ import { normalizeSpokenServiceLabel } from '../modules/scheduling/domain/spoken
 import type { CallLocalAvailabilityResult, CallLocalBookingPayload, CallLocalRelayPayload,
   CallLocalVoiceActionPort, CallLocalVoiceActionResult } from './call-local-voice-action-port.js';
 import { isRelayAvailabilityReason } from './call-local-voice-action-port.js';
+import { prepareCloudVoiceIntentTurn } from './cloud-voice-intent-turn.js';
+import type { VoiceTurnForMasking } from './local-voice-model-dialogue.js';
 import { parseLocalIntentJson, type LocalIntent } from './local-voice-intent-schema.js';
 
 interface ChatTurn { readonly role: 'user' | 'assistant'; readonly content: string }
@@ -347,6 +349,11 @@ export function createLocalVoiceIntentDialogue(input: {
   }
 
   return {
+    prepareCloudTurn(turn: VoiceTurnForMasking) {
+      if (closed || terminal || input.signal.aborted) return { kind: 'CLOSED' as const };
+      if (inFlight) return { kind: 'BUSY' as const };
+      return prepareCloudVoiceIntentTurn(turn, history, offered.length);
+    },
     submit: (transcript: string) => {
       if (closed || terminal || input.signal.aborted) return Promise.resolve('CLOSED' as const);
       return request(transcript);

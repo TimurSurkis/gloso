@@ -42,9 +42,13 @@ const warsawBoundary = z.iso.datetime({ local: true }).refine((value) => !value.
     return resolved;
   });
 
+export const localIntentClarificationField = z.enum([
+  'service', 'timeWindow', 'clientName', 'vehicleMake', 'vehicleModel', 'problemDescription',
+]);
+
 export const LocalIntentSchema = z.discriminatedUnion('kind', [
   z.strictObject({ version: z.literal(1), kind: z.literal('CLARIFY_D078'),
-    missingFields: z.array(z.enum(['service', 'timeWindow', 'clientName', 'vehicleMake', 'vehicleModel', 'problemDescription']))
+    missingFields: z.array(localIntentClarificationField)
       .min(1).max(6).refine((fields) => new Set(fields).size === fields.length),
     reply: safeText(240) }),
   z.strictObject({ version: z.literal(1), kind: z.literal('CHECK_AVAILABILITY'), serviceName: safeText(160).nullable(),

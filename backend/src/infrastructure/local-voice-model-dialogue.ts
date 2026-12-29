@@ -9,6 +9,7 @@ const markers = {
   model: '[MODEL]',
   date: '[DATA]',
   time: '[GODZINA]',
+  service: '[USLUGA]',
 } as const;
 
 type Field = keyof typeof markers;
@@ -33,6 +34,17 @@ const allowedClauses = new Map<string, string>([
   ['piszczą hamulce', 'Piszczą hamulce.'],
   ['samochód nie odpala', 'Samochód nie odpala.'],
   ['świeci się kontrolka oleju', 'Świeci się kontrolka oleju.'],
+  ['sprawdź terminy na [USLUGA] [DATA]', 'Sprawdź terminy na [USLUGA] [DATA].'],
+  ['sprawdź terminy na [USLUGA] [DATA] od [GODZINA] do [GODZINA]',
+    'Sprawdź terminy na [USLUGA] [DATA] od [GODZINA] do [GODZINA].'],
+  ['pierwszy termin', 'Pierwszy termin.'],
+  ['drugi termin', 'Drugi termin.'],
+  ['trzeci termin', 'Trzeci termin.'],
+  ['[MARKA] [MODEL]', '[MARKA] [MODEL]'],
+  ['silnik nie działa', 'Silnik nie działa.'],
+  ['proszę przekazać zgłoszenie do warsztatu', 'Proszę przekazać zgłoszenie do warsztatu.'],
+  ['termin dowolny', 'Termin dowolny.'],
+  ['do widzenia', 'Do widzenia.'],
 ]);
 
 function normalize(text: string): string {
@@ -76,6 +88,23 @@ function projectDescription(transcript: string, known: LocalVoiceKnownValues): s
     projected.push(allowed);
   }
   return projected.length > 0 ? projected.join(' ') : null;
+}
+
+export interface VoiceTurnForMasking {
+  readonly transcript: string;
+  readonly known: LocalVoiceKnownValues;
+  readonly uncertainField?: 'name' | 'phone';
+}
+
+export function projectVoiceTurn(turn: VoiceTurnForMasking):
+  | { kind: 'MASKED'; text: string }
+  | { kind: 'REPEAT_DESCRIPTION' | 'REPEAT_NAME' | 'REPEAT_PHONE' } {
+  if (turn.uncertainField === 'name') return { kind: 'REPEAT_NAME' };
+  if (turn.uncertainField === 'phone') return { kind: 'REPEAT_PHONE' };
+  const content = projectDescription(turn.transcript, turn.known);
+  if (content !== null) return { kind: 'MASKED', text: content };
+  const onlyName = /^nazywam się[,:]?\s+[\p{L}\p{M}’' -]+[.!?]?$/u.test(normalize(turn.transcript));
+  return { kind: onlyName ? 'REPEAT_NAME' : 'REPEAT_DESCRIPTION' };
 }
 
 /** Create one per call. Private values are supplied by the local caller and never enter model history. */
@@ -123,21 +152,11 @@ export function createLocalVoiceModelDialogue(requestModel: LocalVoiceModelReque
   }
 
   return {
-    submit(turn: {
-      transcript: string;
-      known: LocalVoiceKnownValues;
-      uncertainField?: 'name' | 'phone';
-    }): Promise<LocalVoiceTurnResult> {
+    submit(turn: VoiceTurnForMasking): Promise<LocalVoiceTurnResult> {
       if (abort.signal.aborted) return Promise.resolve({ kind: 'CLOSED' });
       if (inFlight) return Promise.resolve({ kind: 'BUSY' });
-      if (turn.uncertainField === 'name') return Promise.resolve({ kind: 'REPEAT_NAME' });
-      if (turn.uncertainField === 'phone') return Promise.resolve({ kind: 'REPEAT_PHONE' });
-      const content = projectDescription(turn.transcript, turn.known);
-      if (content === null) {
-        const onlyName = /^nazywam się[,:]?\s+[\p{L}\p{M}’' -]+[.!?]?$/u.test(normalize(turn.transcript));
-        return Promise.resolve({ kind: onlyName ? 'REPEAT_NAME' : 'REPEAT_DESCRIPTION' });
-      }
-      return send(content);
+      const projected = projectVoiceTurn(turn);
+      return projected.kind === 'MASKED' ? send(projected.text) : Promise.resolve(projected);
     },
     close,
   };

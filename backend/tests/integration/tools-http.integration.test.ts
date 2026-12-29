@@ -1081,7 +1081,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             peer.acknowledge(peer.marks[1]!);
             expect(readBusy).not.toHaveBeenCalled();
             expect(await d.operations(tenant)).toEqual([]);
-            await say('Proszę przekazać zgłoszenie do warsztatu, nazywam się Anna, Skoda Fabia, silnik nie działa, termin dowolny.');
+            await say('Proszę przekazać zgłoszenie do warsztatu. Nazywam się Anna, Skoda Fabia, silnik nie działa. Termin dowolny.');
             await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
             expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value)
               .toContain('Czy potwierdzasz przekazanie');

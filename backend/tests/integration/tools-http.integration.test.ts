@@ -944,14 +944,15 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           },
         }, submitContact: contact.submit.bind(contact), useCases: tools });
         const onAction = vi.fn();
+        const onReviewedName = vi.fn();
         const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal, now: () => d.now,
           onClarify: async () => {}, onSlots: async () => {},
-          async onConfirmSlot(_slot, played) { confirm = played; },
+          async onConfirmSlot(_slot, played, name) { confirm = played; onReviewedName(name); },
           onUnknownService: async () => {},
-          async onConfirmRelay(played) { confirm = played; },
+          async onConfirmRelay(played, name) { confirm = played; onReviewedName(name); },
           onEnd: async () => {}, onFailure: async () => {}, onSecurityViolation: () => {}, onAction,
         });
-        return { dialogue, confirm: () => confirm?.(), onAction };
+        return { dialogue, confirm: () => confirm?.(), onAction, onReviewedName };
       }
 
       try {
@@ -964,6 +965,10 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect(await booking.dialogue.submit('Proszę o wymianę oleju jutro.')).toBe('AVAILABILITY_CHECKED');
         expect(readBusy).toHaveBeenCalledOnce();
         expect(await booking.dialogue.submit('Drugi termin.')).toBe('CONFIRMATION_REQUIRED');
+        expect(booking.onReviewedName).toHaveBeenLastCalledWith(intake.clientName);
+        booking.confirm();
+        expect(await booking.dialogue.submit('Nie, mam na imię Łucja.')).toBe('CONFIRMATION_REQUIRED');
+        expect(booking.onReviewedName).toHaveBeenLastCalledWith('Łucja');
         expect(createEvent).not.toHaveBeenCalled();
         booking.confirm();
         expect(await booking.dialogue.submit('Tak.')).toBe('BOOKED');
@@ -972,6 +977,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect(createEvent).toHaveBeenCalledOnce();
         const [visit] = createEvent.mock.calls[0]!;
         expect(visit.endAt.getTime() - visit.startAt.getTime()).toBe(45 * 60_000);
+        expect(visit.content.customerName).toBe('Łucja');
 
         const relay = bind(unknown, async (messages) => {
           const previous = messages.at(-2);
@@ -983,11 +989,16 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
         expect(await relay.dialogue.submit('Chcę wymianę oleju i filtrów jutro.')).toBe('AVAILABILITY_CHECKED');
         expect(readBusy).toHaveBeenCalledTimes(2); // Initial search and booking recheck, none for Relay.
         expect(await relay.dialogue.submit('Proszę przekazać zgłoszenie.')).toBe('CONFIRMATION_REQUIRED');
+        expect(relay.onReviewedName).toHaveBeenLastCalledWith(intake.clientName);
+        relay.confirm();
+        expect(await relay.dialogue.submit('Nie, mam na imię Anna.')).toBe('CONFIRMATION_REQUIRED');
+        expect(relay.onReviewedName).toHaveBeenLastCalledWith('Anna');
         expect(send).not.toHaveBeenCalled();
         relay.confirm();
         expect(await relay.dialogue.submit('Tak.')).toBe('RELAYED');
         expect(await relay.dialogue.submit('Tak.')).toBe('CLOSED');
         expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].body).toContain('\nKlient: Anna\n');
         expect(createEvent).toHaveBeenCalledOnce();
 
         const ambiguous = await d.makeTenant({ schedule: ALL_DAY_SCHEDULE });
@@ -1071,10 +1082,8 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             peer.acknowledge(peer.marks[1]!);
             await say('Drugi termin, nazywam się Anna, Skoda Fabia, silnik nie działa.');
             await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
-            expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value).toMatch(/09:30.*potwierdzasz/);
-            expect(await d.operations(tenant)).toEqual([]);
-            peer.acknowledge(peer.marks[2]!);
-            await say('Tak.');
+            expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value)
+              .toMatch(/09:30.*\bAnna\. Czy potwierdzasz/i);
           } else {
             await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
             expect(synthesizeReply.mock.lastCall?.[0]).toContain('Nie znaleziono usługi w katalogu.');
@@ -1084,13 +1093,20 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             await say('Proszę przekazać zgłoszenie do warsztatu. Nazywam się Anna, Skoda Fabia, silnik nie działa. Termin dowolny.');
             await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
             expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[2]!.value)
-              .toContain('Czy potwierdzasz przekazanie');
-            expect(send).not.toHaveBeenCalled();
-            expect(await d.operations(tenant)).toEqual([]);
-            peer.acknowledge(peer.marks[2]!);
-            await say('Tak.');
+              .toMatch(/\bAnna\. Czy potwierdzasz przekazanie/i);
           }
+          expect(await d.operations(tenant)).toEqual([]);
+          peer.acknowledge(peer.marks[2]!);
+          await say('Nie, nazywam się Maria.');
           await vi.waitFor(() => expect(peer.marks).toHaveLength(4), timing);
+          expect(synthesizeReply.mock.lastCall?.[0], await recognize.mock.results[3]!.value)
+            .toMatch(/\bMaria\. Czy potwierdzasz/i);
+          expect(await d.operations(tenant)).toEqual([]);
+          expect(createEvent).not.toHaveBeenCalled();
+          expect(send).not.toHaveBeenCalled();
+          peer.acknowledge(peer.marks[3]!);
+          await say('Tak.');
+          await vi.waitFor(() => expect(peer.marks).toHaveLength(5), timing);
           const outcome = synthesizeReply.mock.lastCall?.[0];
           if (known) expect(outcome).toMatch(/Wizyta potwierdzona:.*09:30/);
           else expect(outcome).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');
@@ -1102,11 +1118,13 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             const [visit] = createEvent.mock.calls[0]!;
             expect(visit.startAt).toEqual(new Date('2020-01-01T09:30:00+01:00'));
             expect(visit.endAt.getTime() - visit.startAt.getTime()).toBe(45 * 60_000);
+            expect(visit.content.customerName).toMatch(/^Maria$/i);
             expect(visit.content.contactPhone).toBe(caller);
             expect(send).not.toHaveBeenCalled();
           } else {
             expect(send).toHaveBeenCalledOnce();
             expect(send.mock.calls[0]?.[0].body).toContain(`Kontakt: ${caller}`);
+            expect(send.mock.calls[0]?.[0].body).toMatch(/^Klient: Maria$/im);
             expect(createEvent).not.toHaveBeenCalled();
             expect(readBusy).not.toHaveBeenCalled();
             expect(await d.operations(catalogueOwner)).toEqual([]);

@@ -1,4 +1,8 @@
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { makeLocalContactSpeech, makePiper, transcribe } from '../../scripts/local-voice-engines.js';
@@ -312,6 +316,7 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     }
     await vi.waitFor(() => expect(peer.marks).toHaveLength(3), timing);
     expect(synthesizeReply.mock.calls[1]?.[0]).toMatch(/13:00.*potwierdzasz/);
+    if (!options.model) expect(synthesizeReply.mock.calls[1]?.[0]).toContain('Jan Testowy.');
     expect(book).not.toHaveBeenCalled();
     const modelCallsBeforeConfirmation = structuredRequest.mock.calls.length;
 
@@ -389,12 +394,13 @@ it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1' && process.env.GLOS
   () => checkCallerBooking('BOOKED', 'Wizyta potwierdzona:', { speech: true, model: true }),
 );
 
-it('announces Relay acceptance without confirming a visit', async () => {
+it('reads back the Relay name and announces acceptance only after the caller confirms', async () => {
   const relay = vi.fn(async () => ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
   const book = vi.fn();
   const synthesizeReply = vi.fn(async (_text: string) => Buffer.from([9]));
   await withCall({ synthesizeReply,
-    recognize: vi.fn().mockResolvedValueOnce('Tak.').mockResolvedValueOnce('Proszę przekazać zgłoszenie.'),
+    recognize: vi.fn().mockResolvedValueOnce('Tak.').mockResolvedValueOnce('Proszę przekazać zgłoszenie. Nazywam się Jan Testowy.')
+      .mockResolvedValueOnce('Tak.'),
     structuredModel: { request: async () => JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
       preferredTime: { kind: 'ANY' }, clientName: 'Jan Testowy', vehicle: { make: 'Skoda', model: 'Fabia' },
       problemDescription: 'Świeci się kontrolka oleju.' }) },
@@ -405,14 +411,178 @@ it('announces Relay acceptance without confirming a visit', async () => {
     await peer.roundTrip();
     peer.speak(Buffer.alloc(480, 2));
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
-    expect(relay).toHaveBeenCalledOnce();
-    expect(book).not.toHaveBeenCalled();
-    expect(synthesizeReply.mock.calls[0]?.[0]).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');
-    const closed = once(socket, 'close');
+    expect(synthesizeReply.mock.calls[0]?.[0]).toContain('Jan Testowy. Czy potwierdzasz przekazanie');
+    expect(relay).not.toHaveBeenCalled();
     peer.acknowledge(peer.marks[1]!);
+    peer.speak(Buffer.alloc(480, 2));
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(3));
+    expect(relay).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ client_name: 'Jan Testowy' }));
+    expect(book).not.toHaveBeenCalled();
+    expect(synthesizeReply.mock.calls[1]?.[0]).toContain('Zgłoszenie przekazano. Wizyta nie jest potwierdzona.');
+    const closed = once(socket, 'close');
+    peer.acknowledge(peer.marks[2]!);
     expect((await closed)[0]).toBe(1000);
   });
 });
+
+async function checkRelayNameCorrection(useSpeech = false, accept = true) {
+  const piperBinary = process.env.VOICE_PIPER_BIN ?? '';
+  const fixtureSpeech = useSpeech ? await makePiper(piperBinary, process.env.VOICE_PIPER_FIXTURE_MODEL ?? '') : undefined;
+  const speech = useSpeech ? await makeLocalContactSpeech({
+    piperBinary, piperModel: process.env.VOICE_PIPER_REPLY_MODEL ?? '',
+    whisperSmallPort: Number(process.env.VOICE_WHISPER_SMALL_PORT ?? '8179'),
+  }) : undefined;
+  const timing = { timeout: useSpeech ? 30_000 : 1000 };
+  const relay = vi.fn(async (_call: unknown, _body: unknown) =>
+    ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER', visit_confirmed: false } }));
+  const request = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+      preferredTime: { kind: 'ANY' }, clientName: null, vehicle: { make: 'Skoda', model: 'Fabia' },
+      problemDescription: 'Świeci się kontrolka oleju.' }))
+    .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["clientName"],"reply":"Jak się nazywasz?"}');
+  const firstName = useSpeech ? 'Nazywam się Anna.' : 'Łucjażak.';
+  const correction = 'Nie, nazywam się Łucja Żak.';
+  const secondCorrection = useSpeech && accept ? 'Maria Kowalska' : undefined;
+  const recognize = vi.fn<ContactDialogueDependencies['recognize']>(speech?.recognize);
+  if (!speech) recognize.mockResolvedValueOnce('Tak.')
+    .mockResolvedValueOnce('Proszę przekazać zgłoszenie.')
+    .mockResolvedValueOnce(firstName)
+    .mockResolvedValueOnce(correction)
+    .mockResolvedValue('Tak.');
+  const synthesizeReply = vi.fn(speech?.synthesizeReply ?? (async (_text: string) => Buffer.from([9])));
+  const onContactReady = vi.fn(async () => {});
+  await withCall({ ...speech, synthesizeReply, recognize, onContactReady, structuredModel: { request },
+    actionUseCases: { book: vi.fn(), relay, availability: vi.fn() },
+  }, async ({ socket, peer, grant }) => {
+    async function say(text: string) {
+      const clip = fixtureSpeech ? await fixtureSpeech(text) : Buffer.alloc(480, 2);
+      try { peer.speak(clip); } finally { clip.fill(0); }
+    }
+    if (useSpeech) peer.start(grant);
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(1), timing);
+    peer.acknowledge(peer.marks[0]!);
+    await say('Tak.');
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce(), timing);
+    await say('Proszę przekazać zgłoszenie.');
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(2), timing);
+    expect(synthesizeReply.mock.lastCall?.[0]).toBe('Jak się nazywasz?');
+    expect(request.mock.calls[1]?.[0].at(-2)?.content)
+      .toBe('{"status":"INCOMPLETE_REQUEST","missing_fields":["clientName"]}');
+    peer.acknowledge(peer.marks[1]!);
+    let expectedMarks = 2;
+    if (useSpeech && accept) {
+      expectedMarks++;
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(expectedMarks), timing);
+      expect(synthesizeReply.mock.lastCall?.[0]).toBe('Jak się nazywasz?');
+      expect(recognize).toHaveBeenCalledTimes(2);
+      peer.acknowledge(peer.marks.at(-1)!);
+    }
+    await say(firstName);
+    expectedMarks++;
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(expectedMarks), timing);
+    expect(synthesizeReply.mock.lastCall?.[0]).toContain('Czy potwierdzasz przekazanie');
+    if (useSpeech && accept) expect(synthesizeReply.mock.lastCall?.[0]).toContain('Anna.');
+    peer.acknowledge(peer.marks.at(-1)!);
+    await say(correction);
+    await vi.waitFor(() => expect(recognize).toHaveBeenCalledTimes(4), timing);
+    const recognized = await recognize.mock.results[3]!.value;
+    const readBackName = /nazywam się[,:]?\s+(.+)\./iu.exec(recognized)?.[1];
+    expect(readBackName, recognized).toBeDefined();
+    expectedMarks++;
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(expectedMarks), timing);
+    expect(synthesizeReply.mock.lastCall?.[0]).toContain(`${readBackName}. Czy potwierdzasz przekazanie`);
+    expect(relay).not.toHaveBeenCalled();
+    peer.acknowledge(peer.marks.at(-1)!);
+    if (secondCorrection !== undefined) {
+      await say(`Nazywam się ${secondCorrection}.`);
+      expectedMarks++;
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(expectedMarks), timing);
+      expect(synthesizeReply.mock.lastCall?.[0]).toContain(`${secondCorrection}. Czy potwierdzasz przekazanie`);
+      expect(relay).not.toHaveBeenCalled();
+      peer.acknowledge(peer.marks.at(-1)!);
+    }
+    await say(accept ? 'Tak.' : 'Nie.');
+    await vi.waitFor(() => expect(peer.marks).toHaveLength(expectedMarks + 1), timing);
+    if (accept) {
+      expect(relay).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+        client_name: secondCorrection ?? 'Łucja Żak', vehicle: { make: 'Skoda', model: 'Fabia' },
+        problem_description: 'Świeci się kontrolka oleju.', contact_phone: '+12025550190',
+      }));
+    } else {
+      expect(relay).not.toHaveBeenCalled();
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+    const closed = once(socket, 'close');
+    peer.acknowledge(peer.marks.at(-1)!);
+    expect((await closed)[0]).toBe(1000);
+  }, !useSpeech, useSpeech ? 120_000 : 10_000);
+}
+
+it('keeps a Relay draft local while clarifying and correcting only the name', () => checkRelayNameCorrection());
+
+it('repeats the name question after an empty response from the Whisper endpoint', async () => {
+  const answers = ['Tak.', 'Proszę przekazać zgłoszenie.', ' \n ', 'Anna.', 'Tak.'];
+  const whisper = createServer((incoming, response) => {
+    incoming.resume();
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ text: answers.shift() }));
+  });
+  const fixture = await mkdtemp(join(tmpdir(), 'gloso-name-response-'));
+  try {
+    const listening = once(whisper, 'listening');
+    whisper.listen(0, '127.0.0.1');
+    await listening;
+    const address = whisper.address();
+    if (address === null || typeof address === 'string') throw new Error('TEST_WHISPER_UNAVAILABLE');
+    const model = join(fixture, 'reply.onnx');
+    await writeFile(`${model}.json`, '{"audio":{"sample_rate":22050},"language":{"code":"pl_PL"}}');
+    const { recognize } = await makeLocalContactSpeech({
+      whisperSmallPort: address.port, piperBinary: process.execPath, piperModel: model,
+    });
+    const request = vi.fn()
+      .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+        preferredTime: { kind: 'ANY' }, clientName: null, vehicle: { make: 'Skoda', model: 'Fabia' },
+        problemDescription: 'Silnik nie działa.' }))
+      .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["clientName"],"reply":"Jak masz na imię?"}');
+    const synthesizeReply = vi.fn(async (_text: string) => Buffer.from([9]));
+    const onContactReady = vi.fn(async () => {});
+    const relay = vi.fn(async () => ({ status: 200, body: { status: 'RELAY_ACCEPTED_BY_PROVIDER' } }));
+    await withCall({ recognize, synthesizeReply, onContactReady, structuredModel: { request },
+      actionUseCases: { book: vi.fn(), relay, availability: vi.fn() },
+    }, async ({ peer }) => {
+      peer.sayYes();
+      await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+      peer.sayYes();
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
+      peer.acknowledge(peer.marks[1]!);
+      peer.sayYes();
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(3));
+      expect(synthesizeReply.mock.calls.map(([text]) => text)).toEqual(['Jak masz na imię?', 'Jak masz na imię?']);
+      expect(relay).not.toHaveBeenCalled();
+      peer.acknowledge(peer.marks[2]!);
+      peer.sayYes();
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(4));
+      expect(synthesizeReply.mock.lastCall?.[0]).toContain('Anna. Czy potwierdzasz');
+      expect(relay).not.toHaveBeenCalled();
+      peer.acknowledge(peer.marks[3]!);
+      peer.sayYes();
+      await vi.waitFor(() => expect(relay).toHaveBeenCalledExactlyOnceWith(expect.anything(),
+        expect.objectContaining({ client_name: 'Anna' })));
+      expect(answers).toEqual([]);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+  } finally {
+    whisper.closeAllConnections();
+    await new Promise<void>((done) => whisper.close(() => done()));
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.env.GLOSO_TEST_LOCAL_CONTACT_SPEECH === '1').each([true, false])(
+  'uses Polish audio to review a corrected name before Relay confirmation (accept: %s)',
+  { timeout: 120_000 },
+  (accept) => checkRelayNameCorrection(true, accept),
+);
 
 it.each([true, false])('requires a separate answer after the unknown-service Relay prompt (accept: %s)', async (accept) => {
   const relay = vi.fn(async (_call: unknown, _body: unknown) =>

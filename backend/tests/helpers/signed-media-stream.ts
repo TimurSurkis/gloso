@@ -21,12 +21,14 @@ function mediaPeer(socket: WebSocket) {
   let sequence = 0;
   const marks: string[] = [];
   const clips: number[] = [];
+  let lastClipAt = 0;
   let clears = 0;
   socket.on('message', (raw) => {
     const message = JSON.parse(raw.toString());
     if (message.event === 'mark') marks.push(message.mark.name);
     if (message.event === 'clear') clears++;
     if (message.event === 'media') {
+      lastClipAt = performance.now();
       const clip = Buffer.from(message.media.payload, 'base64');
       clips.push(clip[0]!);
       clip.fill(0);
@@ -34,17 +36,18 @@ function mediaPeer(socket: WebSocket) {
   });
   const send = (event: string, fields: object, sid = streamSid) =>
     socket.send(JSON.stringify({ event, streamSid: sid, sequenceNumber: String(++sequence), ...fields }));
+  const media = (frame: Buffer) => send('media', { media: { track: 'inbound', payload: frame.toString('base64') } });
   function speak(audio: Buffer, trailingQuietSamples = 4800) {
     const frames = Buffer.alloc(Math.ceil(audio.length / 160) * 160 + trailingQuietSamples, 0xff);
     audio.copy(frames);
     try {
       for (let offset = 0; offset < frames.length; offset += 160) {
-        send('media', { media: { track: 'inbound', payload: frames.subarray(offset, offset + 160).toString('base64') } });
+        media(frames.subarray(offset, offset + 160));
       }
     } finally { frames.fill(0); }
   }
   return {
-    marks, clips, get clears() { return clears; },
+    marks, clips, media, get clears() { return clears; }, get lastClipAt() { return lastClipAt; },
     start(streamGrant: string, sid = streamSid, account = accountSid, call = callSid, includeConnected = true) {
       if (includeConnected) socket.send(JSON.stringify({ event: 'connected', protocol: 'Call', version: '1.0.0' }));
       send('start', { start: {

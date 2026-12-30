@@ -65,6 +65,7 @@ export const LocalIntentSchema = z.discriminatedUnion('kind', [
 ]);
 
 export type LocalIntent = z.infer<typeof LocalIntentSchema>;
+export type LocalActionIntent = Extract<LocalIntent, { kind: 'BOOK_SLOT' | 'RELAY_REQUEST' }>;
 
 const modelFieldNames = {
   client_name: 'clientName',
@@ -81,7 +82,8 @@ type LocalMissingField = NonNullable<(typeof modelFieldNames)[MissingField]> | '
 
 export type LocalIntentParseResult =
   | { readonly status: 'VALID'; readonly intent: LocalIntent }
-  | { readonly status: 'INCOMPLETE_REQUEST'; readonly missing_fields: readonly LocalMissingField[] }
+  | { readonly status: 'INCOMPLETE_REQUEST'; readonly missing_fields: readonly LocalMissingField[];
+      readonly nameDraft?: LocalActionIntent }
   | { readonly status: 'INVALID' | 'INJECTION' };
 
 const deniedKeys = new Set([
@@ -101,7 +103,7 @@ function containsDeniedKey(value: unknown): boolean {
 }
 
 /** Parse exactly one JSON object. No raw model output is returned on failure. */
-export function parseLocalIntentJson(raw: string): LocalIntentParseResult {
+export function parseLocalIntentJson(raw: string, namePlaceholderForDraft?: string): LocalIntentParseResult {
   if (raw.length === 0 || Buffer.byteLength(raw, 'utf8') > 16 * 1024) return { status: 'INVALID' };
   let value: unknown;
   try { value = JSON.parse(raw); }
@@ -129,7 +131,15 @@ export function parseLocalIntentJson(raw: string): LocalIntentParseResult {
       slot_id: fields.slotRef,
       preferred_time: fields.preferredTime,
     }).map((field) => modelFieldNames[field]).filter((field) => field !== null);
-    if (missing.length > 0) return { status: 'INCOMPLETE_REQUEST', missing_fields: missing };
+    if (missing.length > 0) {
+      if (namePlaceholderForDraft !== undefined && missing.length === 1 && missing[0] === 'clientName') {
+        const draft = LocalIntentSchema.safeParse({ ...fields, clientName: namePlaceholderForDraft });
+        if (draft.success && (draft.data.kind === 'BOOK_SLOT' || draft.data.kind === 'RELAY_REQUEST')) {
+          return { status: 'INCOMPLETE_REQUEST', missing_fields: missing, nameDraft: draft.data };
+        }
+      }
+      return { status: 'INCOMPLETE_REQUEST', missing_fields: missing };
+    }
   }
   return { status: 'INVALID' };
 }

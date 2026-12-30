@@ -6,7 +6,7 @@ import type { CallLocalAvailabilityResult, CallLocalBookingPayload, CallLocalRel
 import { isRelayAvailabilityReason } from './call-local-voice-action-port.js';
 import { prepareCloudVoiceIntentTurn } from './cloud-voice-intent-turn.js';
 import type { VoiceTurnForMasking } from './local-voice-model-dialogue.js';
-import { parseLocalIntentJson, type LocalIntent } from './local-voice-intent-schema.js';
+import { parseLocalIntentJson, type LocalActionIntent, type LocalIntent, type LocalIntentParseResult } from './local-voice-intent-schema.js';
 
 interface ChatTurn { readonly role: 'user' | 'assistant'; readonly content: string }
 
@@ -36,10 +36,14 @@ const slotRepairInstruction = 'The slot reference was not offered in this call. 
 const clarificationInstruction = 'Gloso could not use the last intent. Ask about the missing fields with CLARIFY_D078, '
   + 'or honor a request to end the call. Wait for a new caller turn before proposing another action.';
 const spokenSlotLimit = 3;
+const nameMarker = '[IMIE]';
+const nameIntroduction = /^(?:nie[,.]?\s+)?(?:nazywam się|mam na imię|moje imię to)(?:\s*[:,]\s*|\s+|$)/iu;
+const nameWord = /^\p{L}[\p{L}\p{M}]*(?:[’'-]\p{L}[\p{L}\p{M}]*)*$/u;
+const conversationalAnswer = /^(?:tak|nie|proszę|dziękuję|dobrze|chyba|to|do)(?: |$)/iu;
 type OfferedSlot = Extract<CallLocalAvailabilityResult, { status: 'SLOTS_AVAILABLE' }>['slots'][number];
 type Confirmation = { played: boolean } & (
   | { kind: 'BOOKING'; slot: OfferedSlot; payload: CallLocalBookingPayload }
-  | { kind: 'RELAY'; payload: CallLocalRelayPayload }
+  | { kind: 'RELAY'; payload: CallLocalRelayPayload; fallback?: true }
 );
 
 const relativeDayWording = /(?<![\p{L}\p{M}])(?:(nie|od|do|po|przed|zamiast|najwcześniej|najpóźniej|niż)\s+)?(po\s*jutrze|pojutrza|jutro|jutra|dzisiaj|dziś)(?![\p{L}\p{M}])(?:\s+(nie)\b)?/giu;
@@ -84,6 +88,14 @@ export function isPolishYes(text: string): boolean {
   return ['tak', 'tak proszę', 'tak prosze'].includes(normalizePolishAnswer(text));
 }
 
+function isolatedName(text: string): string | undefined {
+  const name = text.normalize('NFC').trim().replace(nameIntroduction, '').replace(/[.!?]$/u, '').trim()
+    .replace(/[ \t]+/g, ' ');
+  const words = name.split(' ');
+  return name.length <= 80 && words.length <= 5 && words.every((word) => nameWord.test(word))
+    && !conversationalAnswer.test(name) ? name : undefined;
+}
+
 function statedService(name: string, transcript: string): boolean {
   const words = (value: string) => value.normalize('NFC').toLocaleLowerCase('pl').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   const label = words(normalizeSpokenServiceLabel(name));
@@ -101,11 +113,11 @@ export function createLocalVoiceIntentDialogue(input: {
   readonly request: StructuredIntentRequest;
   readonly actions: CallLocalVoiceActionPort;
   readonly signal: AbortSignal;
-  readonly onClarify: (reply: string) => Promise<void>;
+  readonly onClarify: (reply: string, field?: 'clientName') => Promise<void>;
   readonly onSlots: (slots: readonly OfferedSlot[]) => Promise<void>;
-  readonly onConfirmSlot: (slot: OfferedSlot, played: () => void) => Promise<void>;
+  readonly onConfirmSlot: (slot: OfferedSlot, played: () => void, reviewedName: string) => Promise<void>;
   readonly onUnknownService: () => Promise<void>;
-  readonly onConfirmRelay: (played: () => void) => Promise<void>;
+  readonly onConfirmRelay: (played: () => void, reviewedName: string) => Promise<void>;
   readonly onEnd: (outcome: 'COMPLETED' | 'ABANDONED') => Promise<void>;
   readonly onAction: (result: CallLocalVoiceActionResult, slot?: OfferedSlot) => Promise<void>;
   readonly onFailure: () => Promise<void>;
@@ -125,11 +137,15 @@ export function createLocalVoiceIntentDialogue(input: {
   let activeOffer: { historyEntry: ChatTurn; localContent: string } | undefined;
   let unknownService = false;
   let confirmation: Confirmation | undefined;
+  let nameClarification: { reply: string; draft?: LocalActionIntent } | undefined;
+  let localName: string | undefined;
 
   function confirm(candidate: Confirmation): Promise<void> {
     confirmation = candidate;
     const played = () => { candidate.played = true; };
-    return candidate.kind === 'BOOKING' ? input.onConfirmSlot(candidate.slot, played) : input.onConfirmRelay(played);
+    return candidate.kind === 'BOOKING'
+      ? input.onConfirmSlot(candidate.slot, played, candidate.payload.client_name)
+      : input.onConfirmRelay(played, candidate.payload.client_name);
   }
 
   function dropOldestHistoryEntry() {
@@ -157,7 +173,8 @@ export function createLocalVoiceIntentDialogue(input: {
       ? '\nNo slots have been offered. For a service and date request, use CHECK_AVAILABILITY, never BOOK_SLOT.'
       : '\nOffered slots in spoken order: '
       + offered.map((slot, index) => `${index + 1}. ${slot.slotRef}`).join('; ') + '.';
-    const current: ChatTurn = { role: 'user', content: protocolInstruction + instruction + slotOrder
+    const nameInstruction = localName === undefined ? '' : `\nThe caller supplied their name locally. Use ${nameMarker} as clientName.`;
+    const current: ChatTurn = { role: 'user', content: protocolInstruction + instruction + slotOrder + nameInstruction
       + '\nCaller input: ' + transcript };
     const currentBytes = Buffer.byteLength(current.content, 'utf8');
     if (currentBytes > localVoiceIntentHistoryLimits.maxBytes) return null;
@@ -180,13 +197,23 @@ export function createLocalVoiceIntentDialogue(input: {
     try {
       const proposed = confirmation;
       confirmation = undefined;
+      if (proposed && nameIntroduction.test(transcript.trim())) {
+        const corrected = isolatedName(transcript);
+        if (corrected !== undefined) {
+          localName = corrected;
+          proposed.payload.client_name = corrected;
+          await confirm({ ...proposed, played: false });
+          return 'CONFIRMATION_REQUIRED';
+        }
+      }
       if (proposed && isPolishYes(transcript)) {
         if (!proposed.played) {
-          await confirm(proposed);
+          await confirm({ ...proposed, played: false });
           return 'CONFIRMATION_REQUIRED';
         }
         terminal = true;
         if (proposed.kind === 'RELAY') {
+          if (proposed.fallback) return sendFallback(proposed.payload);
           const result = await input.actions.relay(proposed.payload);
           await input.onAction(result);
           return result.status === 'COMPLETED' ? 'RELAYED' : 'ENDED';
@@ -206,19 +233,42 @@ export function createLocalVoiceIntentDialogue(input: {
       }
       let instruction = '';
       let awaitingClarification = false;
-      const relativeDay = resolveRelativeDay(transcript.normalize('NFC'), input.now?.() ?? new Date());
+      let nameDraft: LocalActionIntent | undefined;
+      let modelInput = transcript;
+      if (nameClarification !== undefined) {
+        if (normalizePolishAnswer(transcript) === 'do widzenia') {
+          terminal = true;
+          await input.onEnd('ABANDONED');
+          return 'ENDED';
+        }
+        const name = isolatedName(transcript);
+        if (name === undefined) {
+          await input.onClarify(nameClarification.reply, 'clientName');
+          return 'CLARIFIED';
+        }
+        localName = name;
+        nameDraft = nameClarification.draft;
+        nameClarification = undefined;
+        modelInput = nameMarker;
+      }
+      const relativeDay = resolveRelativeDay(modelInput.normalize('NFC'), input.now?.() ?? new Date());
       for (let turn = 0; turn < 2; turn++) {
-        const messages = requestMessages(instruction, relativeDay?.text ?? transcript);
-        if (messages === null) return fail();
-        const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 15_000);
-        const signal = AbortSignal.any([input.signal, timeout]);
-        let response: string | StructuredIntentReply;
-        try { response = await input.request(messages, signal, offered.length > 0); }
-        catch { return fail(); }
-        if (signal.aborted) return fail();
-        const text = typeof response === 'string' ? response : response.text;
-        let parsed = typeof response !== 'string' && response.truncated === true
-          ? { status: 'INVALID' as const } : parseLocalIntentJson(text);
+        let parsed: LocalIntentParseResult;
+        if (nameDraft !== undefined && !awaitingClarification) {
+          parsed = { status: 'VALID', intent: nameDraft };
+          nameDraft = undefined;
+        } else {
+          const messages = requestMessages(instruction, relativeDay?.text ?? modelInput);
+          if (messages === null) return fail();
+          const timeout = AbortSignal.timeout(input.requestTimeoutMs ?? 15_000);
+          const signal = AbortSignal.any([input.signal, timeout]);
+          let response: string | StructuredIntentReply;
+          try { response = await input.request(messages, signal, offered.length > 0); }
+          catch { return fail(); }
+          if (signal.aborted) return fail();
+          parsed = typeof response !== 'string' && response.truncated === true
+            ? { status: 'INVALID' } : parseLocalIntentJson(typeof response === 'string' ? response : response.text, nameMarker);
+        }
         if (parsed.status === 'INJECTION') {
           closed = true;
           input.actions.close();
@@ -231,7 +281,13 @@ export function createLocalVoiceIntentDialogue(input: {
         }
         if (parsed.status === 'INCOMPLETE_REQUEST') {
           fallbackCandidate = undefined;
-          appendHistory({ role: 'assistant', content: JSON.stringify(parsed) });
+          const { status, missing_fields } = parsed;
+          appendHistory({ role: 'assistant', content: JSON.stringify({ status, missing_fields }) });
+          const draft = parsed.nameDraft;
+          if (draft !== undefined && matchesRelativeDay(draft, relativeDay, offered)
+            && (draft.kind === 'RELAY_REQUEST' || offered.some((slot) => slot.slotRef === draft.slotRef))) {
+            nameDraft = draft;
+          }
           awaitingClarification = true;
           instruction = '\n' + clarificationInstruction;
           continue;
@@ -248,13 +304,24 @@ export function createLocalVoiceIntentDialogue(input: {
         }
         if (parsed.status !== 'VALID') return fail();
         const intent = parsed.intent;
+        if ('clientName' in intent && intent.clientName.toUpperCase() === nameMarker && localName === undefined) {
+          fallbackCandidate = undefined;
+          return fail();
+        }
         switch (intent.kind) {
         case 'CLARIFY_D078':
           if (clarifications >= 2) return fail();
           clarifications++;
           const { version, kind, missingFields } = intent;
           appendHistory({ role: 'assistant', content: JSON.stringify({ version, kind, missingFields }) });
-          await input.onClarify(intent.reply);
+          if (missingFields.length === 1 && missingFields[0] === 'clientName') {
+            localName = undefined;
+            nameClarification = nameDraft === undefined ? { reply: intent.reply } : { reply: intent.reply, draft: nameDraft };
+            fallbackCandidate = undefined;
+            await input.onClarify(intent.reply, 'clientName');
+          } else {
+            await input.onClarify(intent.reply);
+          }
           return 'CLARIFIED';
         case 'CHECK_AVAILABILITY': {
           clearOffer();
@@ -285,11 +352,12 @@ export function createLocalVoiceIntentDialogue(input: {
           return 'AVAILABILITY_CHECKED';
         }
         case 'BOOK_SLOT': {
+          const clientName = localName ?? intent.clientName;
           const slot = offered.find((option) => option.slotRef === intent.slotRef);
           if (slot === undefined) {
-            if (!unknownService) {
+            if (!unknownService && localName === undefined) {
               fallbackCandidate = { intent: 'NEW_REQUEST', preferred_time: { kind: 'ANY' },
-                client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
+                client_name: clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
             }
             if (repairUsed) return fail();
             repairUsed = true;
@@ -298,20 +366,15 @@ export function createLocalVoiceIntentDialogue(input: {
           }
           fallbackCandidate = undefined;
           await confirm({ kind: 'BOOKING', slot, played: false, payload: { slotRef: slot.slotRef,
-            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription } });
+            client_name: clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription } });
           return 'CONFIRMATION_REQUIRED';
         }
         case 'RELAY_REQUEST': {
           const payload = { intent: intent.intent, preferred_time: intent.preferredTime,
-            client_name: intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
-          if (unknownService) {
-            await confirm({ kind: 'RELAY', payload, played: false });
-            return 'CONFIRMATION_REQUIRED';
-          }
-          terminal = true;
-          const result = await input.actions.relay(payload);
-          await input.onAction(result);
-          return result.status === 'COMPLETED' ? 'RELAYED' : 'ENDED';
+            client_name: localName ?? intent.clientName, vehicle: intent.vehicle, problem_description: intent.problemDescription };
+          fallbackCandidate = undefined;
+          await confirm({ kind: 'RELAY', payload, played: false });
+          return 'CONFIRMATION_REQUIRED';
         }
         case 'END_CALL':
           terminal = true;
@@ -326,24 +389,26 @@ export function createLocalVoiceIntentDialogue(input: {
   }
 
   async function fail(): Promise<LocalIntentTurnStatus> {
+    if (closed || input.signal.aborted) return 'CLOSED';
     if (fallbackCandidate !== undefined) {
-      const candidate = fallbackCandidate;
+      const payload = fallbackCandidate;
       fallbackCandidate = undefined;
-      try {
-        const result = await input.actions.fallbackRelay(candidate);
-        if (result.status === 'COMPLETED') {
-          terminal = true;
-          await input.onAction(result);
-          return 'RELAYED';
-        }
-        if (result.status === 'UNKNOWN' || result.status === 'NOT_COMPLETED') {
-          terminal = true;
-          await input.onAction(result);
-          return 'ENDED';
-        }
-      } catch { /* A fallback failure is handled by the safe goodbye path below. */ }
+      await confirm({ kind: 'RELAY', payload, fallback: true, played: false });
+      return 'CONFIRMATION_REQUIRED';
     }
     terminal = true;
+    await input.onFailure();
+    return 'MODEL_UNAVAILABLE';
+  }
+
+  async function sendFallback(payload: CallLocalRelayPayload): Promise<LocalIntentTurnStatus> {
+    try {
+      const result = await input.actions.fallbackRelay(payload);
+      if (result.status === 'COMPLETED' || result.status === 'UNKNOWN' || result.status === 'NOT_COMPLETED') {
+        await input.onAction(result);
+        return result.status === 'COMPLETED' ? 'RELAYED' : 'ENDED';
+      }
+    } catch { /* A fallback failure is handled by the safe goodbye path below. */ }
     await input.onFailure();
     return 'MODEL_UNAVAILABLE';
   }
@@ -352,7 +417,10 @@ export function createLocalVoiceIntentDialogue(input: {
     prepareCloudTurn(turn: VoiceTurnForMasking) {
       if (closed || terminal || input.signal.aborted) return { kind: 'CLOSED' as const };
       if (inFlight) return { kind: 'BUSY' as const };
-      return prepareCloudVoiceIntentTurn(turn, history, offered.length);
+      if (nameClarification !== undefined) return { kind: 'REPEAT_NAME' as const };
+      return prepareCloudVoiceIntentTurn(localName === undefined ? turn : {
+        ...turn, known: { ...turn.known, name: [localName] },
+      }, history, offered.length);
     },
     submit: (transcript: string) => {
       if (closed || terminal || input.signal.aborted) return Promise.resolve('CLOSED' as const);
@@ -366,9 +434,12 @@ export function createLocalVoiceIntentDialogue(input: {
       clearOffer();
       confirmation = undefined;
       fallbackCandidate = undefined;
+      nameClarification = undefined;
+      localName = undefined;
       input.actions.close();
     },
     get clarificationCount() { return clarifications; },
+    get awaitingName() { return nameClarification !== undefined; },
     get repairUsed() { return repairUsed; },
     get historyEntryCount() { return history.length; },
     get historyByteCount() { return historyBytes; },

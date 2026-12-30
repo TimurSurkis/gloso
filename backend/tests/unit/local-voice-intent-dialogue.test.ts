@@ -14,7 +14,8 @@ function fixture(request: StructuredIntentRequest, now?: () => Date) {
   } as unknown as CallLocalVoiceActionPort;
   const onClarify = vi.fn(async () => {});
   const onSlots = vi.fn(async () => {});
-  const onConfirmSlot = vi.fn(async (_slot: unknown, _played: () => void) => {});
+  const onConfirmSlot = vi.fn(async (_slot: unknown, _played: () => void, _reviewedName?: string) => {});
+  const onConfirmRelay = vi.fn(async (_played: () => void, _reviewedName: string) => {});
   const onEnd = vi.fn(async () => {});
   const onAction = vi.fn(async () => {});
   const onFailure = vi.fn(async () => {});
@@ -22,9 +23,9 @@ function fixture(request: StructuredIntentRequest, now?: () => Date) {
   const controller = new AbortController();
   const dialogue = createLocalVoiceIntentDialogue({ request, actions, signal: controller.signal,
     onClarify, onSlots, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation,
-    onUnknownService: vi.fn(), onConfirmRelay: vi.fn(),
+    onUnknownService: vi.fn(), onConfirmRelay,
     ...(now === undefined ? {} : { now }) });
-  return { actions, onClarify, onConfirmSlot, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
+  return { actions, onClarify, onConfirmSlot, onConfirmRelay, onEnd, onAction, onFailure, onSecurityViolation, dialogue };
 }
 
 it('fails closed on a model payload containing trusted identifiers without retry or action', async () => {
@@ -86,8 +87,47 @@ it('gives the model a missing-field list and allows complete intake on a later c
   await expect(f.dialogue.submit('Kontrolka oleju.')).resolves.toBe('CONFIRMATION_REQUIRED');
   expect(f.actions.book).not.toHaveBeenCalled();
   f.onConfirmSlot.mock.calls[0]![1]();
+  await expect(f.dialogue.submit('Nie, nazywam się Łucja Żak.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  expect(f.onConfirmSlot.mock.lastCall?.[2]).toBe('Łucja Żak');
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  expect(f.actions.book).not.toHaveBeenCalled();
+  f.onConfirmSlot.mock.calls[2]![1]();
   await expect(f.dialogue.submit('Tak.')).resolves.toBe('BOOKED');
-  expect(f.actions.book).toHaveBeenCalledOnce();
+  expect(f.actions.book).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    client_name: 'Łucja Żak', slotRef: 'offered',
+  }));
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it.each(['', 'Nie wiem.'])('repeats the name prompt after %j and accepts a name on the next answer', async (firstAnswer) => {
+  const request = vi.fn<StructuredIntentRequest>()
+    .mockResolvedValueOnce('{"version":1,"kind":"CLARIFY_D078","missingFields":["clientName"],"reply":"Jak się nazywasz?"}')
+    .mockResolvedValueOnce(JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+      preferredTime: { kind: 'ANY' }, clientName: '[IMIE]', vehicle: { make: 'Skoda', model: 'Fabia' },
+      problemDescription: 'Silnik nie działa.' }));
+  const f = fixture(request);
+  await expect(f.dialogue.submit('Proszę przekazać zgłoszenie.')).resolves.toBe('CLARIFIED');
+  expect(f.dialogue.prepareCloudTurn({ transcript: 'Łucja Żak.', known: {} })).toEqual({ kind: 'REPEAT_NAME' });
+  await expect(f.dialogue.submit(firstAnswer)).resolves.toBe('CLARIFIED');
+  expect(f.onClarify).toHaveBeenNthCalledWith(2, 'Jak się nazywasz?', 'clientName');
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  await expect(f.dialogue.submit('Nazywam się Łucja Żak.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(request.mock.calls[1]![0].at(-1)?.content).toMatch(/Caller input: \[IMIE\]$/);
+  expect(JSON.stringify(request.mock.calls)).not.toContain('Łucja Żak');
+  expect(f.dialogue.prepareCloudTurn({
+    transcript: 'Nazywam się Łucja Żak.', known: {},
+  })).toMatchObject({ kind: 'READY', body: { callerInput: '[IMIE]' } });
+});
+
+it('does not use a model-supplied name marker as a real name', async () => {
+  const f = fixture(async () => JSON.stringify({ version: 1, kind: 'RELAY_REQUEST', intent: 'NEW_REQUEST',
+    preferredTime: { kind: 'ANY' }, clientName: '[IMIE]', vehicle: { make: 'Skoda', model: 'Fabia' },
+    problemDescription: 'Silnik nie działa.' }));
+  await expect(f.dialogue.submit('Proszę przekazać zgłoszenie.')).resolves.toBe('MODEL_UNAVAILABLE');
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  expect(f.actions.fallbackRelay).not.toHaveBeenCalled();
 });
 
 it('does not send a Relay request if the model supplies missing data without another caller turn', async () => {
@@ -106,8 +146,13 @@ it('does not send a Relay request if the model supplies missing data without ano
   expect(f.onAction).not.toHaveBeenCalled();
   expect(f.onFailure).not.toHaveBeenCalled();
 
-  await expect(f.dialogue.submit('Godzina jest dowolna.')).resolves.toBe('RELAYED');
-  expect(f.actions.relay).toHaveBeenCalledOnce();
+  await expect(f.dialogue.submit('Godzina jest dowolna.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  const [played, name] = f.onConfirmRelay.mock.lastCall!;
+  expect(name).toBe('Jan Testowy');
+  expect(f.actions.relay).not.toHaveBeenCalled();
+  played();
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('RELAYED');
+  expect(f.actions.relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ client_name: name }));
 });
 
 it('does not search a guessed window after an ambiguous Warsaw clock time', async () => {
@@ -231,7 +276,16 @@ it('uses only the gated NEW_REQUEST fallback after an invalid slotRef and a fail
   const f = fixture(request);
   vi.mocked(f.actions.fallbackRelay).mockResolvedValue({ status: 'COMPLETED', action: 'RELAY',
     result: 'RELAY_ACCEPTED_BY_PROVIDER' });
-  await expect(f.dialogue.submit('book a slot')).resolves.toBe('RELAYED');
+  await expect(f.dialogue.submit('book a slot')).resolves.toBe('CONFIRMATION_REQUIRED');
+  const [played, name] = f.onConfirmRelay.mock.lastCall!;
+  expect(name).toBe('Jan');
+  expect(f.actions.fallbackRelay).not.toHaveBeenCalled();
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  played();
+  expect(f.actions.fallbackRelay).not.toHaveBeenCalled();
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('CONFIRMATION_REQUIRED');
+  f.onConfirmRelay.mock.lastCall![0]();
+  await expect(f.dialogue.submit('Tak.')).resolves.toBe('RELAYED');
   expect(f.actions.fallbackRelay).toHaveBeenCalledExactlyOnceWith({ intent: 'NEW_REQUEST',
     preferred_time: { kind: 'ANY' }, client_name: 'Jan', vehicle: { make: 'Skoda', model: 'Fabia' },
     problem_description: 'Kontrolka oleju.' });

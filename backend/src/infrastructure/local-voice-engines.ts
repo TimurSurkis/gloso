@@ -11,7 +11,7 @@ const piperConfig = z.object({
   audio: z.object({ sample_rate: z.number().int().min(8_000).max(48_000) }),
   language: z.object({ code: z.literal('pl_PL') }),
 });
-const whisperResult = z.object({ text: z.string().trim().min(1).max(2_000) });
+const whisperResult = z.object({ text: z.string().trim().max(2_000) });
 const chatResult = z.object({
   choices: z.tuple([z.object({
     message: z.object({ content: z.string().trim().min(1).max(2_000) }),
@@ -176,7 +176,7 @@ export async function makePiper(binary: string, model: string) {
   }
 }
 
-export async function transcribe(
+async function requestTranscript(
   port: number,
   phone: Buffer,
   initialPrompt?: string,
@@ -201,6 +201,18 @@ export async function transcribe(
   } catch {
     throw new ProbeFailure('WHISPER_FAILED');
   }
+}
+
+export async function transcribe(
+  port: number,
+  phone: Buffer,
+  initialPrompt?: string,
+  signal?: AbortSignal,
+  timeoutMs?: number,
+): Promise<string> {
+  const text = await requestTranscript(port, phone, initialPrompt, signal, timeoutMs);
+  if (text === '') throw new ProbeFailure('WHISPER_FAILED');
+  return text;
 }
 
 export async function generateReply(
@@ -259,7 +271,8 @@ export async function makeLocalContactSpeech(config: {
   if (!isValidPort(config.whisperSmallPort)) throw new ProbeFailure('BAD_CONFIGURATION');
   const speak = await makePiper(config.piperBinary, config.piperModel);
   return {
-    recognize: (audio, signal) => transcribe(config.whisperSmallPort, audio, undefined, signal),
+    recognize: (audio, signal, purpose) => (purpose === 'NAME' ? requestTranscript : transcribe)(
+      config.whisperSmallPort, audio, undefined, signal),
     synthesize: (prompt, signal) => speak(promptText[prompt], signal),
     synthesizeReply: (text, signal) => speak(text, signal),
     synthesizeGoodbye: (signal) => speak(twilioGoodbyeText, signal),

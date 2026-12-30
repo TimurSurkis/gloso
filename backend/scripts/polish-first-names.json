@@ -1,0 +1,29 @@
+{
+  "source": "https://dane.gov.pl/pl/dataset/1667,lista-imion-wystepujacych-w-rejestrze-pesel",
+  "snapshot": "2026-01-20",
+  "license": "CC0 1.0",
+  "female": [
+    "anna", "katarzyna", "małgorzata", "maria", "agnieszka", "ewa", "barbara", "magdalena", "elżbieta", "joanna",
+    "aleksandra", "krystyna", "monika", "zofia", "natalia", "julia", "teresa", "karolina", "marta", "danuta",
+    "beata", "dorota", "alicja", "jolanta", "hanna", "zuzanna", "iwona", "halina", "paulina", "grażyna",
+    "jadwiga", "justyna", "wiktoria", "janina", "irena", "bożena", "maja", "renata", "agata", "sylwia",
+    "urszula", "patrycja", "oliwia", "emilia", "izabela", "helena", "weronika", "aneta", "ewelina", "martyna",
+    "klaudia", "gabriela", "lena", "amelia", "marzena", "dominika", "kinga", "edyta", "kamila", "marianna",
+    "alina", "wiesława", "stanisława", "tetiana", "daria", "nataliia", "wanda", "olena", "laura", "iryna",
+    "lidia", "mariola", "nikola", "milena", "lucyna", "antonina", "wioletta", "olha", "mirosława", "oksana",
+    "angelika", "mariia", "svitlana", "olga", "michalina", "anastasiia", "yuliia", "viktoriia", "nadia", "ilona",
+    "sandra", "kornelia", "pola", "bogumiła", "liliana", "iga", "kateryna", "łucja", "nina", "marcelina"
+  ],
+  "male": [
+    "piotr", "krzysztof", "tomasz", "andrzej", "paweł", "michał", "jan", "marcin", "jakub", "adam",
+    "łukasz", "mateusz", "grzegorz", "marek", "stanisław", "wojciech", "mariusz", "dariusz", "maciej", "rafał",
+    "robert", "kamil", "zbigniew", "szymon", "dawid", "kacper", "jacek", "jerzy", "bartosz", "artur",
+    "ryszard", "józef", "jarosław", "tadeusz", "sebastian", "damian", "sławomir", "patryk", "antoni", "filip",
+    "roman", "mirosław", "janusz", "daniel", "karol", "przemysław", "aleksander", "henryk", "adrian", "mikołaj",
+    "franciszek", "dominik", "kazimierz", "arkadiusz", "wiesław", "bartłomiej", "oleksandr", "marian", "wiktor", "krystian",
+    "leszek", "radosław", "waldemar", "igor", "hubert", "bogdan", "konrad", "zdzisław", "marcel", "oskar",
+    "nikodem", "andrii", "serhii", "maksymilian", "edward", "mieczysław", "leon", "miłosz", "volodymyr", "dmytro",
+    "władysław", "oliwier", "ivan", "czesław", "ireneusz", "bogusław", "maksym", "eugeniusz", "witold", "alan",
+    "ignacy", "sylwester", "stefan", "cezary", "gabriel", "zygmunt", "mykola", "julian", "tymon", "włodzimierz"
+  ]
+}

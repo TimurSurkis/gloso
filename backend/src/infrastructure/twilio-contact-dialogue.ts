@@ -15,8 +15,8 @@ import {
 export type ContactPrompt = 'CONFIRM_CALLER_ID' | 'ENTER_CONTACT' | 'INVALID_CONTACT';
 
 export interface ContactDialogueDependencies {
-  /** Receives a complete μ-law utterance for local recognition. */
-  readonly recognize: (audio: Buffer, signal: AbortSignal) => Promise<string>;
+  /** Receives a complete μ-law utterance. A name answer may have no transcript. */
+  readonly recognize: (audio: Buffer, signal: AbortSignal, purpose?: 'NAME') => Promise<string>;
   readonly synthesize: (prompt: ContactPrompt, signal: AbortSignal) => Promise<Buffer>;
   /**
    * Supplies already-confirmed fields, and optionally transfers a final μ-law
@@ -68,6 +68,7 @@ const conversationAudioLimit = 10 * 8000;
 const interruptionSamples = 480; // 60 ms of consecutive voiced audio at 8 kHz.
 const shortAnswerQuietSamples = 3200; // 400 ms.
 const intakeQuietSamples = 4800; // 600 ms to tolerate pauses within multi-field intake.
+const nameReplyTimeoutMs = 5000;
 
 export function startContactDialogue(input: {
   call: CallContext;
@@ -100,6 +101,7 @@ export function startContactDialogue(input: {
   let promptId = 0;
   let pendingPrompt: { mark: string; abort: AbortController; playing: boolean; played?: (() => void) | undefined } | null = null;
   let goodbyeMark: string | null = null;
+  let nameReplyTimer: ReturnType<typeof setTimeout> | undefined;
 
   function fail() {
     if (!abort.signal.aborted) input.fail();
@@ -117,7 +119,13 @@ export function startContactDialogue(input: {
     voicedDuringPrompt = 0;
   }
 
+  function cancelNameReplyTimer() {
+    clearTimeout(nameReplyTimer);
+    nameReplyTimer = undefined;
+  }
+
   function stopPrompt() {
+    cancelNameReplyTimer();
     const previous = pendingPrompt;
     pendingPrompt = null;
     voicedDuringPrompt = 0;
@@ -164,19 +172,28 @@ export function startContactDialogue(input: {
       if (deps.structuredModel && actions && !abort.signal.aborted) {
         intentConversation = createLocalVoiceIntentDialogue({
           request: deps.structuredModel.request, actions, signal: abort.signal,
-          onClarify: speakReply,
+          onClarify(text, field) {
+            if (field !== 'clientName') return speakReply(text);
+            return speakReply(text, () => {
+              nameReplyTimer = setTimeout(() => {
+                nameReplyTimer = undefined;
+                void speakReply(text).catch(fail);
+              }, nameReplyTimeoutMs);
+            });
+          },
           async onSlots(slots) {
             const options = slots.map((slot, index) => `${index + 1}. ${spokenSlot(slot.startAt)}.`);
             await speakReply(`Dostępne terminy. ${options.join(' ')} Który termin wybierasz?`);
           },
-          async onConfirmSlot(slot, played) {
-            await speakReply(`Wybrany termin: ${spokenSlot(slot.startAt)}. Czy potwierdzasz rezerwację?`, played);
+          async onConfirmSlot(slot, played, reviewedName) {
+            const details = `Wybrany termin: ${spokenSlot(slot.startAt)}.`;
+            await speakReply(`${details} ${reviewedName}. Czy potwierdzasz rezerwację?`, played);
           },
           async onUnknownService() {
             await speakReply('Nie znaleziono usługi w katalogu. Możesz poprosić o przekazanie zgłoszenia do warsztatu.');
           },
-          async onConfirmRelay(played) {
-            await speakReply('Czy potwierdzasz przekazanie zgłoszenia do warsztatu? Wizyta nie zostanie zarezerwowana.', played);
+          async onConfirmRelay(played, reviewedName) {
+            await speakReply(`${reviewedName}. Czy potwierdzasz przekazanie zgłoszenia do warsztatu? Wizyta nie zostanie zarezerwowana.`, played);
           },
           async onEnd() { await sayGoodbye(); },
           async onAction(result, slot) { await sayGoodbye(actionNotice(result, slot?.startAt)); },
@@ -210,7 +227,7 @@ export function startContactDialogue(input: {
   async function recognize(utterance: Buffer) {
     recognizing = utterance;
     try {
-      const text = await deps.recognize(utterance, abort.signal);
+      const text = await deps.recognize(utterance, abort.signal, intentConversation?.awaitingName ? 'NAME' : undefined);
       if (abort.signal.aborted) return;
       if (intentConversation) {
         utterance.fill(0);
@@ -278,6 +295,7 @@ export function startContactDialogue(input: {
         if (abort.signal.aborted) return;
       }
       if (audioLength === 0 && !voiced) return;
+      if (voiced) cancelNameReplyTimer();
       if (audioLength + frame.length > (conversation || intentConversation ? conversationAudioLimit : contactAudioLimit)) {
         resetAudio();
         if (conversation || intentConversation) discardingUtterance = true;

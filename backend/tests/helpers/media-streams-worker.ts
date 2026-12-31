@@ -14,6 +14,7 @@ import { PgTwilioVoiceRepository } from '../../src/infrastructure/database/twili
 import { KeyringSnapshot } from '../../src/infrastructure/keyring.js';
 import { TwilioVoiceApi, twilioVoiceProfile } from '../../src/infrastructure/twilio-voice-api.js';
 import { ApplyAiFacts } from '../../src/modules/calls/application/apply-ai-facts.js';
+import { ReconcileCallLifecycle } from '../../src/modules/calls/application/reconcile-call-lifecycle.js';
 import { fixtureAdmit } from './admission-fixtures.js';
 import { temporaryPostgresPort } from './temporary-postgres.js';
 
@@ -34,8 +35,12 @@ const repository = new PgTwilioVoiceRepository(pool, keys);
 const admit = fixtureAdmit(pool, new PgCallAdmissionRepository(pool, keys));
 const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, (url, options) => {
   const provider = new URL(process.env['TEST_TWILIO_ORIGIN']!);
-  return fetch(new URL(new URL(String(url)).pathname, provider), options);
+  const target = new URL(String(url));
+  return fetch(new URL(target.pathname + target.search, provider), options);
 });
+const recovery = new ReconcileCallLifecycle(
+  { list: (after, limit) => repository.listMediaStreams(after, limit) },
+  { inspect: (binding) => api.inspectMediaStream(binding) }, apply, reserve);
 const dependencies = { config: voice, api, repository, admit, apply, reserve };
 const isReady = () => true;
 const router = Router();
@@ -45,8 +50,11 @@ const media = attachLocalTwilioMediaStreams(server, {
   config: voice, admit: createMediaStreamsAdmission(dependencies, isReady),
   recognize: async () => 'Tak.', synthesize: async () => Buffer.from([1]),
   onContactReady: async () => {},
-  async onReady({ tenantId, callId }, startedAt) {
-    const result = await apply.execute({ tenantId, callId }, { type: 'CONNECTED', startedAt }, await reserve());
+  async onReady(context, startedAt, stream) {
+    const { tenantId, callId, callSid, streamSid } = context;
+    const binding = await repository.bindMediaStream(context, callSid, streamSid, stream);
+    if (binding === null) throw new Error('TEST_STREAM_NOT_BOUND');
+    const result = await apply.execute({ tenantId, callId }, { type: 'CONNECTED', startedAt }, await reserve(), binding);
     if (result.status !== 'APPLIED') throw new Error('TEST_CALL_NOT_CONNECTED');
   },
   async onUnconfirmedEnd({ tenantId, callId }) {
@@ -57,5 +65,10 @@ const media = attachLocalTwilioMediaStreams(server, {
   },
 });
 router.use(media.router);
+process.on('message', (message) => {
+  if (message === 'reconcile') {
+    void recovery.runOnce().then(() => process.send?.('reconciled'), () => process.send?.('reconciliation-failed'));
+  }
+});
 process.on('disconnect', () => process.exit(0));
 server.listen(0, '127.0.0.1', () => process.send!((server.address() as AddressInfo).port));

@@ -38,6 +38,7 @@ const twilioSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-f]{32}$/i),
   TWILIO_AUTH_TOKEN: z.string().regex(/^[0-9a-f]{32}$/i),
   TWILIO_VOICE_NUMBER: phone,
+  TWILIO_MEDIA_STREAMS_TEST_NUMBER: phone.optional(),
   TWILIO_TEST_CALLER_NUMBER: phone,
   TWILIO_SECOND_TEST_CALLER_NUMBER: phone.optional(),
   ELEVENLABS_SIP_USERNAME: z.string().regex(/^[a-z0-9_.-]{1,64}$/i).optional(),
@@ -47,6 +48,10 @@ const twilioSchema = z.object({
 export type TwilioVoiceConfig = Omit<z.infer<typeof twilioSchema>, 'VOICE_RUNTIME'> & {
   voiceRuntime: 'sip' | 'media-streams';
 };
+
+export function mediaStreamsEnabled(voice: Readonly<TwilioVoiceConfig> | undefined): boolean {
+  return voice?.voiceRuntime === 'media-streams' || voice?.TWILIO_MEDIA_STREAMS_TEST_NUMBER !== undefined;
+}
 
 const twilioSmsSchema = z.object({
   TWILIO_API_KEY_SID: z.string().regex(/^SK[0-9a-f]{32}$/i),
@@ -118,7 +123,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   if (!result.success) throw new ConfigurationError('CONFIGURATION_INVALID');
   const value = result.data;
   assertLocalRuntime(value.NODE_ENV, value.PROVIDER_MODE);
-  if (value.PROVIDER_MODE !== 'twilio' && value.VOICE_RUNTIME !== undefined) {
+  if (value.PROVIDER_MODE !== 'twilio' && (value.VOICE_RUNTIME !== undefined || env.TWILIO_MEDIA_STREAMS_TEST_NUMBER !== undefined)) {
     throw new ConfigurationError('CONFIGURATION_INVALID');
   }
   const staging = value.GLOSO_NEON_STAGING === 'enabled';
@@ -138,8 +143,10 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
     const hasLegacyValues = legacyValues.some((entry) => entry !== undefined);
     const completeSipConfig = live.data.ELEVENLABS_SIP_USERNAME !== undefined
       && live.data.ELEVENLABS_SIP_PASSWORD !== undefined && live.data.ELEVENLABS_TOOLS_TOKEN !== undefined;
+    const mediaTestNumber = live.data.TWILIO_MEDIA_STREAMS_TEST_NUMBER;
     if ((live.data.VOICE_RUNTIME === 'sip' && !completeSipConfig)
       || (live.data.VOICE_RUNTIME === 'media-streams' && hasLegacyValues)
+      || (mediaTestNumber !== undefined && (live.data.VOICE_RUNTIME !== 'sip' || mediaTestNumber === live.data.TWILIO_VOICE_NUMBER))
       || adminTokens.includes(live.data.TWILIO_AUTH_TOKEN)
       || (live.data.ELEVENLABS_TOOLS_TOKEN !== undefined && adminTokens.includes(live.data.ELEVENLABS_TOOLS_TOKEN))
       || value.MOCK_PROVIDER_URL !== undefined || value.MOCK_CALL_EVENTS_TOKEN !== undefined
@@ -154,7 +161,7 @@ export function readConfig(env: NodeJS.ProcessEnv): RuntimeConfig {
   if (Object.keys(twilioSmsSchema.shape).some((key) => env[key] !== undefined)) {
     const sms = twilioSmsSchema.safeParse(env);
     if (!sms.success || value.NODE_ENV !== 'test' || twilioVoice === undefined
-      || twilioVoice.TWILIO_VOICE_NUMBER === sms.data.TWILIO_SMS_TEST_RECIPIENT
+      || [twilioVoice.TWILIO_VOICE_NUMBER, twilioVoice.TWILIO_MEDIA_STREAMS_TEST_NUMBER].includes(sms.data.TWILIO_SMS_TEST_RECIPIENT)
       || [twilioVoice.TWILIO_AUTH_TOKEN, twilioVoice.ELEVENLABS_TOOLS_TOKEN, ...adminTokens]
         .some((secret) => secret !== undefined && secret === sms.data.TWILIO_API_KEY_SECRET)) {
       throw new ConfigurationError('CONFIGURATION_INVALID');

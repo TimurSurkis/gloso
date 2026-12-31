@@ -1,7 +1,7 @@
 {
   "format": 1,
   "postgresMajor": 16,
-  "catalogHash": "f715baad1c23ed10d03d1410436df4eafbdc58f9863b4db37e8502bbc5d4aff0",
+  "catalogHash": "5dcba8812e71d8b4e16c441bded2021a7d072a4865590c3736ad43e598915f8a",
   "migrations": [
     {
       "hash": "afef223acac5457900faed7c6897825e667e477b9957c9f0e2c389713653f7a4",
@@ -14,6 +14,10 @@
     {
       "hash": "03d9a5e13102cf6016f66b44585892472edd42bc0c63dc5480694341c9658f56",
       "when": 1798744159413
+    },
+    {
+      "hash": "648486f4f53b577f847ed697298405fd149d59d32548ad099862fb0faad235c7",
+      "when": 1798745363609
     }
   ]
 }

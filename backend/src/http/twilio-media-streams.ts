@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import { Router } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
+import type { TwilioVoiceConfig } from '../config.js';
 import { startContactDialogue, type ContactDialogueDependencies } from '../infrastructure/twilio-contact-dialogue.js';
 import { twilioInboundDtmf } from '../infrastructure/twilio-contact-input.js';
 import type { CallLocalVoiceContext } from '../infrastructure/call-local-voice-action-port.js';
@@ -80,16 +81,18 @@ interface StreamGrant {
 }
 
 export interface MediaStreamsDependencies extends ContactDialogueDependencies {
-  readonly config: TwilioSignatureConfig;
+  readonly config: TwilioSignatureConfig & Pick<TwilioVoiceConfig, 'TWILIO_MEDIA_STREAMS_TEST_NUMBER'>;
   /** Checks signed From and To before admission. Only a verified call can request the Twilio fallback. */
   readonly admit: (input: { callSid: string; to: string; from: string }) => Promise<Admission | 'TWILIO_FALLBACK' | null>;
-  readonly onReady?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
+  readonly onReady?: (context: MediaStreamTrustedContext, occurredAt: Date,
+    stream: { name: string; statusCallbackUrl: string }) => void | Promise<void>;
   readonly onUnconfirmedEnd?: (context: MediaStreamTrustedContext) => void | Promise<void>;
   readonly onStreamStopped?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
 }
 
 /** Non-production Media Streams composition; missing proof remains unresolved. */
-export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreamsDependencies) {
+export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreamsDependencies,
+  options?: { readonly statusCallbackOrigin?: 'https://gloso-media-status.invalid' }) {
   if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') {
     throw new Error('LOCAL_MEDIA_STREAMS_ONLY');
   }
@@ -99,6 +102,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
     throw new Error('INVALID_TWILIO_PUBLIC_ORIGIN');
   }
   const mediaUrl = `wss://${origin.host}${twilioMediaPath}`;
+  const statusCallbackUrl = (options?.statusCallbackOrigin ?? origin.origin) + twilioMediaStatusPath;
   const signatures = [mediaUrl, origin.origin + twilioMediaPath].map((url) =>
     createHmac('sha1', config.TWILIO_AUTH_TOKEN).update(url).digest());
   const grants = new Map<string, StreamGrant>();
@@ -142,12 +146,16 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
     }
   }
 
-  router.post(twilioInboundPath, async (req, res) => {
+  router.post(twilioInboundPath, async (req, res, next) => {
     try {
       const fields = await signedTwilioForm(req, res, config, twilioInboundPath);
       if (!fields) return;
       const callSid = fields.get('CallSid') ?? '';
       const to = fields.get('To') ?? '';
+      if (config.TWILIO_MEDIA_STREAMS_TEST_NUMBER !== undefined && to !== config.TWILIO_MEDIA_STREAMS_TEST_NUMBER) {
+        next();
+        return;
+      }
       if (!twilioCallSid.test(callSid) || !/^\+[1-9]\d{1,14}$/.test(to) || fields.get('Direction') !== 'inbound') {
         res.status(403).end(); return;
       }
@@ -192,7 +200,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         res.type('text/xml').send(hangupTwiml); return;
       }
       res.type('text/xml').send(`<Response><Connect><Stream url="${xmlAttribute(mediaUrl)}" name="${grant.name}"`
-        + ` statusCallback="${xmlAttribute(origin.origin + twilioMediaStatusPath)}" statusCallbackMethod="POST">`
+        + ` statusCallback="${xmlAttribute(statusCallbackUrl)}" statusCallbackMethod="POST">`
         + `<Parameter name="streamGrant" value="${grant.pending.token}"/></Stream></Connect>`
         + `<Redirect method="POST">${xmlAttribute(origin.origin + twilioMediaEndedPath)}</Redirect></Response>`);
     } catch (error) {
@@ -389,7 +397,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           trustedContext: trusted,
           abortController: callAbort,
            onReady: async () => {
-             await deps.onReady?.(context, new Date());
+             await deps.onReady?.(context, new Date(), { name: grant.name, statusCallbackUrl });
              grant.readyApplied = true;
              await settleIfProven(grant);
              if (!context.signal.aborted) grant.timing.bind(start.streamSid);

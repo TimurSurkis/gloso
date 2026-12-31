@@ -50,8 +50,16 @@ function failure(response: Response, error: unknown) {
 export type TwilioSignatureConfig = Pick<TwilioVoiceConfig,
   'TWILIO_PUBLIC_ORIGIN' | 'TWILIO_AUTH_TOKEN' | 'TWILIO_ACCOUNT_SID'>;
 
-export async function signedTwilioForm(req: Request, res: Response, config: TwilioSignatureConfig, path: string) {
+// Both inbound routers share the same signed POST in the two-number test configuration.
+const verifiedInbound = new WeakMap<Request, { config: TwilioSignatureConfig; fields: ReadonlyMap<string, string> }>();
+
+export async function signedTwilioForm(req: Request, res: Response, config: TwilioSignatureConfig,
+  path: string): Promise<ReadonlyMap<string, string> | null> {
   if (req.originalUrl !== path) { res.status(404).end(); return null; }
+  if (path === twilioInboundPath) {
+    const verified = verifiedInbound.get(req);
+    if (verified?.config === config) return verified.fields;
+  }
   const signatures = req.headersDistinct['x-twilio-signature'];
   const signature = signatures?.length === 1 ? signatures[0] : undefined;
   if (!signature || !/^[A-Za-z0-9+/]{27}=$/.test(signature)) { res.status(403).end(); return null; }
@@ -71,6 +79,7 @@ export async function signedTwilioForm(req: Request, res: Response, config: Twil
     if (!timingSafeEqual(hmac.digest(), Buffer.from(signature, 'base64')) || fields.get('AccountSid') !== config.TWILIO_ACCOUNT_SID) {
       res.status(403).end(); return null;
     }
+    if (path === twilioInboundPath) verifiedInbound.set(req, { config, fields });
     return fields;
   } catch {
     res.status(400).end();
@@ -108,20 +117,21 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
     const timer = setTimeout(() => { if (available(res)) unavailable(res); }, 6_000);
     timer.unref();
     try {
-      // Media Streams is selected explicitly but is wired by a later rollout
-      // stage. Do not silently fall through to the legacy SIP route meanwhile.
       if (!isSipVoiceConfig(config)) { unavailable(res); return; }
       const fields = await signedTwilioForm(req, res, config, twilioInboundPath);
       if (!fields || !available(res)) return;
       const sid = fields.get('CallSid') ?? '';
       const from = fields.get('From') ?? '';
       const to = fields.get('To') ?? '';
-      if (!twilioCallSid.test(sid) || fields.get('Direction') !== 'inbound' || to !== config.TWILIO_VOICE_NUMBER) {
+      const needsMediaStreams = to === config.TWILIO_MEDIA_STREAMS_TEST_NUMBER;
+      if (!twilioCallSid.test(sid) || fields.get('Direction') !== 'inbound'
+        || (to !== config.TWILIO_VOICE_NUMBER && !needsMediaStreams)) {
         res.status(403).end(); return;
       }
       if (from !== config.TWILIO_TEST_CALLER_NUMBER && from !== config.TWILIO_SECOND_TEST_CALLER_NUMBER) {
         res.type('text/xml').send(twilioUnavailableTwiml); return;
       }
+      if (needsMediaStreams) { unavailable(res); return; }
       if (!isReady()) { unavailable(res); return; }
       const occurredAt = await api.freshInbound(sid, from, to);
       if (!available(res)) return;

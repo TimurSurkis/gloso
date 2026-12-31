@@ -151,6 +151,8 @@ export const callSessions = pgTable('call_sessions', {
   providerCallRef: text('provider_call_ref'),
   providerAiRef: text('provider_ai_ref'),
   voiceRuntime: text('voice_runtime'),
+  mediaStreamName: text('media_stream_name'),
+  mediaStatusUrl: text('media_status_url'),
   aiState: text('ai_state').notNull(),
   aiPresence: text('ai_presence').notNull().default('UNKNOWN'),
   usageState: text('usage_state').notNull(),
@@ -173,6 +175,13 @@ export const callSessions = pgTable('call_sessions', {
 }, (t): PgTableExtraConfigValue[] => [
   check('call_admission_key', sql`octet_length(${t.admissionKey}) = 32`),
   check('call_voice_runtime', sql`${t.voiceRuntime} IN ('sip', 'media-streams')`),
+  check('call_media_binding', sql`(${t.mediaStreamName} IS NULL AND ${t.mediaStatusUrl} IS NULL
+      AND (${t.voiceRuntime} IS DISTINCT FROM 'media-streams' OR ${t.providerAiRef} IS NULL))
+    OR (${t.voiceRuntime} IS NOT DISTINCT FROM 'media-streams' AND ${t.providerProfileRef} = 'twilio-ie1'
+      AND ${t.providerCallRef} IS NOT NULL AND ${t.providerCallRef} ~* '^CA[0-9a-f]{32}$'
+      AND ${t.providerAiRef} IS NOT NULL AND ${t.providerAiRef} ~* '^MZ[0-9a-f]{32}$'
+      AND ${t.mediaStreamName} IS NOT NULL AND ${t.mediaStreamName} ~ '^gloso-[a-f0-9]{32}$'
+      AND ${t.mediaStatusUrl} IS NOT NULL)`),
   check('call_ai_state', sql`${t.aiState} IN ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED')`),
   check('call_ai_presence', sql`${t.aiPresence} IN ('UNKNOWN', 'CONNECTED', 'NOT_CONNECTED')`),
   check('call_usage_state', sql`${t.usageState} IN ('PENDING', 'SETTLED', 'NOT_APPLICABLE')`),

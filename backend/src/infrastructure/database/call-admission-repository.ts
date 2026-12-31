@@ -77,8 +77,8 @@ export class PgCallAdmissionRepository implements CallAdmissionRepository {
           return { status: 'REJECTED', reason: 'TENANT_UNAVAILABLE', callId: null };
         if (live.rows[0]!.lifecycle === 'OFFBOARDING') return { status: 'REJECTED', reason: 'TENANT_OFFBOARDING', callId: null };
 
-        // Without metadata binding there is nothing to inspect. Bound calls
-        // are checked by the recovery worker; neither path releases the gate.
+        // Flag overdue calls if recovery has not resolved them. A deadline
+        // alone never releases the gate.
         await reconcileExpiredDeadlines(tx, trusted.tenantId, cutoff);
         await recordPilotAlerts(tx, trusted.tenantId, cutoff, 'ADMISSION');
 
@@ -152,7 +152,7 @@ async function reconcileExpiredDeadlines(tx: TenantTransaction, tenantId: string
   const expired = await tx.execute<{ callId: string; expiresAt: string; alert: boolean }>(sql`SELECT
     call_id AS "callId",expires_at::text AS "expiresAt",lifecycle_alert_recorded AS alert
     FROM public.call_sessions WHERE tenant_id=${tenantId} AND ai_state IN ('ADMITTED','ACTIVE')
-      AND (provider_call_ref IS NULL OR provider_ai_ref IS NULL)
+      AND (provider_call_ref IS NULL OR provider_ai_ref IS NULL OR voice_runtime='media-streams')
       AND ai_deadline_at IS NOT NULL AND ai_deadline_at<=${cutoff}::timestamptz AND expires_at>${cutoff}::timestamptz`);
   for (const row of expired.rows) {
     await tx.execute(sql`UPDATE public.call_sessions SET ai_state='END_UNCONFIRMED',lifecycle_alert_recorded=true,

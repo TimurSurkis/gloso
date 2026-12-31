@@ -8,7 +8,7 @@ import { twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-me
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import { mediaPeer, streamSid } from '../helpers/signed-media-stream.js';
 
-it.each([false, true])('admits only one fresh, signed test call (reject status callbacks: %s)', async (rejectStatusCallbacks) => {
+it.each(['accept', 'reject', 'unreachable'] as const)('admits only one fresh, signed test call (status callbacks: %s)', async (mode) => {
   const origin = 'https://voice.example.test';
   const accountSid = `AC${'1'.repeat(32)}`;
   const caller = '+12025550190';
@@ -22,7 +22,7 @@ it.each([false, true])('admits only one fresh, signed test call (reject status c
   const probe = createMediaStreamsProbe({
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: token },
     calledNumber: called, testCaller: caller, api: { freshInbound }, speech: { recognize, synthesize },
-    goodbye: Buffer.from([2]), rejectStatusCallbacks,
+    goodbye: Buffer.from([2]), ...(mode === 'accept' ? {} : { statusCallbacks: mode }),
   });
   let socket: WebSocket | undefined;
   try {
@@ -55,6 +55,9 @@ it.each([false, true])('admits only one fresh, signed test call (reject status c
     expect(probe.status()).toEqual({ state: 'WAITING_FOR_CALL' });
     const accepted = await inbound(approvedSid);
     expect(accepted.xml).toContain('<Connect><Stream');
+    const callbackOrigin = mode === 'unreachable' ? 'https://gloso-media-status.invalid' : origin;
+    expect(accepted.xml).toContain(`statusCallback="${callbackOrigin}${twilioMediaStatusPath}"`);
+    expect(accepted.xml).toContain('url="wss://voice.example.test/twilio/voice/media"');
     expect(await inbound(approvedSid)).toEqual(accepted);
     expect((await inbound(`CA${'3'.repeat(32)}`)).xml).toBe('<Response><Hangup/></Response>');
     expect(freshInbound).toHaveBeenCalledTimes(2);
@@ -80,14 +83,13 @@ it.each([false, true])('admits only one fresh, signed test call (reject status c
       StreamEvent: event, Timestamp: new Date().toISOString(),
     }, signed);
     expect((await callback('stream-started', false)).status).toBe(403);
-    const expectedStatus = rejectStatusCallbacks ? 503 : 204;
-    expect((await callback('stream-started')).status).toBe(expectedStatus);
+    if (mode !== 'unreachable') expect((await callback('stream-started')).status).toBe(mode === 'reject' ? 503 : 204);
     const closed = once(socket, 'close');
     peer.stop();
     await closed;
-    expect((await callback('stream-stopped')).status).toBe(expectedStatus);
-    expect(probe.status()).toMatchObject({ state: rejectStatusCallbacks ? 'INCOMPLETE' : 'COMPARABLE',
-      localDetached: true, twilioStarted: !rejectStatusCallbacks, twilioStopped: !rejectStatusCallbacks });
+    if (mode !== 'unreachable') expect((await callback('stream-stopped')).status).toBe(mode === 'reject' ? 503 : 204);
+    expect(probe.status()).toMatchObject({ state: mode === 'accept' ? 'COMPARABLE' : 'INCOMPLETE',
+      localDetached: true, twilioStarted: mode === 'accept', twilioStopped: mode === 'accept' });
   } finally {
     socket?.terminate();
     await probe.close();

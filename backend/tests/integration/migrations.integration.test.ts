@@ -3,22 +3,24 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { runMigrations } from '../../src/infrastructure/database/migrations.js';
+import { loadMigrations, runMigrations } from '../../src/infrastructure/database/migrations.js';
 import { withTemporaryPostgres } from '../helpers/temporary-postgres.js';
 import { withTemporaryMigrations, writeMigrations } from '../helpers/temporary-migrations.js';
 
 const execute = promisify(execFile);
 
 describe('explicit migrations on freshly allocated PostgreSQL only', () => {
+  const migrationCount = loadMigrations().length;
+
   it('applies 14 tables, keeps data and is a no-op on reapply', async () => {
     await withTemporaryPostgres(async (fixture) => {
       const client = await fixture.connect();
-      expect(await runMigrations(client)).toEqual({ applied: 2 });
+      expect(await runMigrations(client)).toEqual({ applied: migrationCount });
       expect((await client.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows).toEqual([{ n: 14 }]);
       await client.query('INSERT INTO tenants VALUES ($1)', ['00000000-0000-4000-8000-000000000001']);
       expect(await runMigrations(client)).toEqual({ applied: 0 });
       expect((await client.query('SELECT count(*)::int AS n FROM tenants')).rows).toEqual([{ n: 1 }]);
-      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: 2 }]);
+      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: migrationCount }]);
     });
   });
 
@@ -60,7 +62,7 @@ describe('explicit migrations on freshly allocated PostgreSQL only', () => {
         expect(result.value.stdout).toBe('');
         expect(JSON.parse(result.value.stderr.trim())).toEqual({ module: 'database', code: 'MIGRATIONS_APPLIED' });
       }
-      expect((await observer.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: 2 }]);
+      expect((await observer.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: migrationCount }]);
     });
   });
 

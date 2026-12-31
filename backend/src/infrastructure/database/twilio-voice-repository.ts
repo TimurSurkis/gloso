@@ -2,9 +2,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import type { TrustedCallIdentity } from '../../modules/calls/application/apply-ai-facts.js';
+import type { CallLifecycleCandidate } from '../../modules/calls/application/reconcile-call-lifecycle.js';
 import type { CallLifecycleBinding } from '../../modules/calls/domain/lifecycle.js';
 import type { KeyringSnapshot } from '../keyring.js';
-import { twilioVoiceProfile } from '../twilio-voice-api.js';
+import { twilioVoiceProfile, type MediaStreamLifecycleBinding } from '../twilio-voice-api.js';
 import { poolTransaction } from './pool-transaction.js';
 import { lockTenantRows } from './tenant-locks.js';
 
@@ -20,6 +21,35 @@ export class PgTwilioVoiceRepository {
     const { rows } = await this.pool.query<{ id: string }>(`SELECT tenant_id AS id FROM public.tenant_config
       WHERE voice_phone=$1 AND voice_profile_ref=$2 AND lifecycle='CONFIGURED'`, [number, twilioVoiceProfile]);
     return rows[0]?.id ?? null;
+  }
+
+  /** Called after the signed upgrade and the one-shot stream grant were verified. */
+  async bindMediaStream(identity: TrustedCallIdentity, callSid: string, streamSid: string,
+    stream: { name: string; statusCallbackUrl: string }): Promise<CallLifecycleBinding | null> {
+    const { rowCount } = await this.pool.query(`UPDATE public.call_sessions
+      SET provider_ai_ref=$4,media_stream_name=$5,media_status_url=$6,version=version+1
+      WHERE tenant_id=$1 AND call_id=$2 AND provider_call_ref=$3 AND provider_profile_ref=$7
+        AND voice_runtime='media-streams' AND ai_state='ADMITTED' AND provider_ai_ref IS NULL
+        AND ai_deadline_at>clock_timestamp() AND expires_at>clock_timestamp()`,
+    [identity.tenantId, identity.callId, callSid, streamSid, stream.name, stream.statusCallbackUrl, twilioVoiceProfile]);
+    return rowCount === 1 ? { profileRef: twilioVoiceProfile, callRef: callSid, aiRef: streamSid } : null;
+  }
+
+  async listMediaStreams(after: string | null, limit: number): Promise<readonly CallLifecycleCandidate<MediaStreamLifecycleBinding>[]> {
+    const { rows } = await this.pool.query<Omit<CallLifecycleCandidate, 'binding'> & MediaStreamLifecycleBinding>(
+      `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+      SELECT s.tenant_id AS "tenantId",s.call_id AS "callId",s.provider_profile_ref AS "profileRef",
+        s.provider_call_ref AS "callRef",s.provider_ai_ref AS "aiRef",s.first_seen_at AS "admittedAt",
+        s.media_stream_name AS "streamName",s.media_status_url AS "statusCallbackUrl",s.expires_at AS "expiresAt",
+        (s.ai_state IN ('ADMITTED','ACTIVE')) AS "needsEndConfirmation"
+      FROM public.call_sessions s JOIN public.tenant_config c USING (tenant_id) CROSS JOIN instant i
+      WHERE s.expires_at>i.now AND (c.lifecycle='CONFIGURED' OR c.erase_after>i.now)
+        AND s.provider_profile_ref=$3 AND s.voice_runtime='media-streams' AND s.provider_ai_ref IS NOT NULL
+        AND (s.ai_state='END_UNCONFIRMED' OR (s.ai_state IN ('ADMITTED','ACTIVE') AND s.ai_deadline_at<=i.now))
+        AND ($1::uuid IS NULL OR s.call_id>$1::uuid)
+      ORDER BY s.call_id LIMIT $2`, [after, limit, twilioVoiceProfile]);
+    return rows.map(({ profileRef, callRef, aiRef, admittedAt, streamName, statusCallbackUrl, ...candidate }) =>
+      ({ ...candidate, binding: { profileRef, callRef, aiRef, admittedAt, streamName, statusCallbackUrl } }));
   }
 
   async bindProgress(parentSid: string, childSid: string, eventAt: Date): Promise<BoundCall | null> {

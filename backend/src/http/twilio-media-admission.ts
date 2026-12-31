@@ -6,7 +6,7 @@ import type { TwilioVoiceDependencies } from './twilio-voice-routes.js';
 export function createMediaStreamsAdmission(
   { config, api, repository, admit }: {
     config: Pick<TwilioVoiceDependencies['config'],
-      'TWILIO_VOICE_NUMBER' | 'TWILIO_TEST_CALLER_NUMBER' | 'TWILIO_SECOND_TEST_CALLER_NUMBER'>;
+      'TWILIO_VOICE_NUMBER' | 'TWILIO_MEDIA_STREAMS_TEST_NUMBER' | 'TWILIO_TEST_CALLER_NUMBER' | 'TWILIO_SECOND_TEST_CALLER_NUMBER'>;
     api: Pick<TwilioVoiceDependencies['api'], 'freshInbound'>;
     repository: Pick<TwilioVoiceDependencies['repository'], 'tenantForNumber'>;
     admit: TwilioVoiceDependencies['admit'];
@@ -14,7 +14,7 @@ export function createMediaStreamsAdmission(
   isReady: () => boolean,
 ): MediaStreamsDependencies['admit'] {
   return async ({ callSid, to, from }) => {
-    if (to !== config.TWILIO_VOICE_NUMBER
+    if (to !== (config.TWILIO_MEDIA_STREAMS_TEST_NUMBER ?? config.TWILIO_VOICE_NUMBER)
       || (from !== config.TWILIO_TEST_CALLER_NUMBER && from !== config.TWILIO_SECOND_TEST_CALLER_NUMBER)
       || !isReady()) return null;
 

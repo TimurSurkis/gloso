@@ -39,7 +39,8 @@
 Ни одно поле ниже не содержит контакт, марку/модель, проблему, пожелание/время визита, slot token, тело SMS, хеш персонального содержимого или сырой webhook. Точные AI-секунды и пара точных меток начала/конца не сохраняются: для аудита достаточно UTC-часов, для usage — целых минут. Точное `first_seen_at` является техническим началом окна, не временем визита.
 
 - `provider_profile_ref` — имя конфигурационного профиля, не секрет. `provider_call_ref` и `provider_ai_ref` нужны только для проверенной сверки Twilio; локальные fixtures используют случайные фиктивные ссылки. Состав реальных ссылок ещё подтверждается V-02/V-03.
-- `voice_finish_requested` отмечает запрос отбоя в прежнем голосовом маршруте и сам по себе не доказывает завершение. Для профиля `twilio-ie1` непустые ссылки на входящий звонок и AI-участок уникальны каждая в своей колонке. Эти ограничения из `0001_twilio_voice.sql` продолжают действовать; `StreamSid` в них не записывается.
+- `voice_finish_requested` отмечает запрос отбоя в прежнем голосовом маршруте и сам по себе не доказывает завершение. Для профиля `twilio-ie1` непустые ссылки на входящий звонок и AI-участок уникальны каждая в своей колонке.
+- `voice_runtime` фиксирует выбранный маршрут нового звонка. Для `media-streams` в `provider_ai_ref` хранится проверенный `StreamSid` вместе со служебным именем потока (`media_stream_name`) и адресом уведомлений (`media_status_url`). Эти поля удаляются с сессией в пределах того же семидневного окна.
 - `admission_key` — HMAC-SHA256 от домена ключа, профиля и технической идентичности входящего звонка. Не от номера звонящего. `operation_key` описан в разделе 6. Ключи потенциально псевдонимны.
 - `expires_at = first_seen_at + 7×24h`; повторное событие не меняет начало/конец окна. `operations.expires_at` равно сроку сессии: дочерняя SMS-операция не продлевает техническую цепочку.
 - `ai_start_hour`/`ai_end_hour` — начала UTC-часов по проверенным исходным событиям, а не по времени доставки. `audit_id` существует только как краткоживущая связь из сессии.
@@ -70,6 +71,9 @@ CREATE TABLE call_sessions (
   idempotency_key_id text NOT NULL,
   provider_call_ref text,
   provider_ai_ref text,
+  voice_runtime text CHECK (voice_runtime IN ('sip', 'media-streams')),
+  media_stream_name text,
+  media_status_url text,
   voice_finish_requested boolean NOT NULL DEFAULT false,
   ai_state text NOT NULL CHECK (ai_state IN
     ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED')),
@@ -95,6 +99,13 @@ CREATE TABLE call_sessions (
   UNIQUE (provider_profile_ref, admission_key),
   FOREIGN KEY (tenant_id, audit_id) REFERENCES audit_logs(tenant_id, audit_id)
     ON DELETE RESTRICT,
+  CHECK ((media_stream_name IS NULL AND media_status_url IS NULL
+      AND (voice_runtime IS DISTINCT FROM 'media-streams' OR provider_ai_ref IS NULL))
+    OR (voice_runtime IS NOT DISTINCT FROM 'media-streams' AND provider_profile_ref = 'twilio-ie1'
+      AND provider_call_ref IS NOT NULL AND provider_call_ref ~* '^CA[0-9a-f]{32}$'
+      AND provider_ai_ref IS NOT NULL AND provider_ai_ref ~* '^MZ[0-9a-f]{32}$'
+      AND media_stream_name IS NOT NULL AND media_stream_name ~ '^gloso-[a-f0-9]{32}$'
+      AND media_status_url IS NOT NULL)),
   CHECK (expires_at > first_seen_at AND expires_at <= first_seen_at + interval '168 hours'),
   CHECK ((handling_state = 'OPEN' AND primary_operation_id IS NULL AND primary_operation_kind IS NULL)
     OR (handling_state <> 'OPEN' AND primary_operation_id IS NOT NULL AND primary_operation_kind IS NOT NULL)),

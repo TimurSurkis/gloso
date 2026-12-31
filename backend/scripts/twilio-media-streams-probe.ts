@@ -18,8 +18,9 @@ try {
   const publicUrl = URL.canParse(TWILIO_PUBLIC_ORIGIN) ? new URL(TWILIO_PUBLIC_ORIGIN) : null;
   const phone = /^\+[1-9]\d{1,14}$/;
   const port = Number(HTTP_PORT);
-  const rejectStatusCallbacks = process.argv[2] === '--reject-status-callbacks';
-  if ((NODE_ENV !== 'development' && NODE_ENV !== 'test') || process.argv.length !== (rejectStatusCallbacks ? 3 : 2)
+  const statusCallbacks = process.argv[2] === '--reject-status-callbacks' ? 'reject'
+    : process.argv[2] === '--unreachable-status-callbacks' ? 'unreachable' : undefined;
+  if ((NODE_ENV !== 'development' && NODE_ENV !== 'test') || process.argv.length !== (statusCallbacks ? 3 : 2)
     || publicUrl?.protocol !== 'https:' || publicUrl.origin !== TWILIO_PUBLIC_ORIGIN || publicUrl.port
     || !/^AC[a-f0-9]{32}$/i.test(TWILIO_ACCOUNT_SID) || !/^[a-f0-9]{32}$/i.test(TWILIO_AUTH_TOKEN)
     || !phone.test(TWILIO_VOICE_NUMBER) || !phone.test(TWILIO_TEST_CALLER_NUMBER)
@@ -44,7 +45,7 @@ try {
         api: new TwilioVoiceApi(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN),
         speech,
         goodbye,
-        rejectStatusCallbacks,
+        ...(statusCallbacks === undefined ? {} : { statusCallbacks }),
       });
       const commands = process.stdin.isTTY ? createInterface({ input: process.stdin, terminal: false }) : undefined;
       commands?.on('line', (line) => {

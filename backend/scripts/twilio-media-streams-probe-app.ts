@@ -20,7 +20,7 @@ export function createMediaStreamsProbe(input: {
   api: Pick<TwilioVoiceApi, 'freshInbound'>;
   speech: Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'>;
   goodbye: Buffer;
-  rejectStatusCallbacks?: boolean;
+  statusCallbacks?: 'reject' | 'unreachable';
 }) {
   const app = express();
   app.disable('x-powered-by');
@@ -55,9 +55,9 @@ export function createMediaStreamsProbe(input: {
     admit,
     ...input.speech,
     async onContactReady() { return { goodbye: Buffer.from(input.goodbye) }; },
-  });
+  }, input.statusCallbacks === 'unreachable' ? { statusCallbackOrigin: 'https://gloso-media-status.invalid' } : undefined);
   app.get('/health/ready', (_req, res) => res.status(204).end());
-  if (input.rejectStatusCallbacks) {
+  if (input.statusCallbacks === 'reject') {
     app.post(twilioMediaStatusPath, async (req, res) => {
       try {
         const fields = await signedTwilioForm(req, res, input.config, twilioMediaStatusPath);

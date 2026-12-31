@@ -1,4 +1,4 @@
-import { ConfigurationError, readConfig } from './config.js';
+import { ConfigurationError, mediaStreamsEnabled, readConfig } from './config.js';
 import { Router } from 'express';
 import { Client, Pool } from 'pg';
 import { createSafeLog } from './infrastructure/safe-log.js';
@@ -57,6 +57,7 @@ import { scanPilotAlerts } from './infrastructure/database/pilot-alerts.js';
 import { PgCallLifecycleRepository } from './infrastructure/database/call-lifecycle-repository.js';
 import { ApplyAiFacts } from './modules/calls/application/apply-ai-facts.js';
 import { ReconcileCallLifecycle } from './modules/calls/application/reconcile-call-lifecycle.js';
+import type { CallLifecycleBinding } from './modules/calls/domain/lifecycle.js';
 import { RecoverUnboundVoice } from './modules/calls/application/recover-unbound-voice.js';
 import { HttpMockCallLifecyclePort } from './infrastructure/mock-call-lifecycle-port.js';
 import { PgCallAdmissionRepository } from './infrastructure/database/call-admission-repository.js';
@@ -102,10 +103,11 @@ try {
   let mediaStreams: MediaStreamsDependencies | undefined;
   let voiceActionUseCases: CallLocalVoiceActionUseCases | undefined;
   let attachedMediaStreams: ReturnType<typeof attachLocalTwilioMediaStreams> | undefined;
-  const mediaStreamsRouter = config.twilioVoice?.voiceRuntime === 'media-streams' ? Router() : undefined;
+  const mediaStreamsRouter = mediaStreamsEnabled(config.twilioVoice) ? Router() : undefined;
   let reconciler: ReconcileRecovery | undefined;
   let alertLoop: BackgroundScanLoop | undefined;
   let callRecoveryLoop: BackgroundScanLoop | undefined;
+  let mediaRecoveryLoop: BackgroundScanLoop | undefined;
   if (config.twilioVoice !== undefined && keys !== undefined && adminPool !== undefined && voiceBudgetPool !== undefined) {
     const voice = config.twilioVoice;
     const codec = new AesGcmAuditCodec(keys);
@@ -120,15 +122,20 @@ try {
       checkAdmission: async () => ({ status: startup.isReady() ? 'READY' : 'UNAVAILABLE' }),
     }, holidays);
     twilioVoice = { config: voice, api, repository, admit, apply, reserve };
-    if (voice.voiceRuntime === 'media-streams') {
-      const speech = await makeLocalContactSpeech({
-        whisperSmallPort: Number(process.env['VOICE_WHISPER_SMALL_PORT'] ?? '8179'),
-        piperBinary: process.env['VOICE_PIPER_BIN'] ?? '',
-        piperModel: process.env['VOICE_PIPER_REPLY_MODEL'] ?? '',
-      });
+    const speech = mediaStreamsRouter === undefined ? undefined : await makeLocalContactSpeech({
+      whisperSmallPort: Number(process.env['VOICE_WHISPER_SMALL_PORT'] ?? '8179'),
+      piperBinary: process.env['VOICE_PIPER_BIN'] ?? '',
+      piperModel: process.env['VOICE_PIPER_REPLY_MODEL'] ?? '',
+    }).catch((error: unknown) => {
+      if (voice.voiceRuntime !== 'sip') throw error;
+      log('MEDIA_STREAMS_UNAVAILABLE');
+      return undefined;
+    });
+    if (speech !== undefined) {
       const localModelPort = Number(process.env['VOICE_LOCAL_MODEL_PORT'] ?? '8080');
-      async function recordMediaFact({ tenantId, callId }: MediaStreamTrustedContext, evidence: unknown) {
-        const { status } = await apply.execute({ tenantId, callId }, evidence, await reserve());
+      async function recordMediaFact({ tenantId, callId }: MediaStreamTrustedContext, evidence: unknown,
+        binding?: CallLifecycleBinding) {
+        const { status } = await apply.execute({ tenantId, callId }, evidence, await reserve(), binding);
         if (status !== 'APPLIED' && status !== 'REPLAY') throw new Error('MEDIA_CALL_FACT_NOT_APPLIED');
       }
       mediaStreams = {
@@ -148,7 +155,11 @@ try {
         async onContactReady() {
           return;
         },
-        onReady: (context, startedAt) => recordMediaFact(context, { type: 'CONNECTED', startedAt }),
+        async onReady(context, startedAt, stream) {
+          const binding = await repository.bindMediaStream(context, context.callSid, context.streamSid, stream);
+          if (binding === null) throw new Error('MEDIA_CALL_BINDING_NOT_APPLIED');
+          await recordMediaFact(context, { type: 'CONNECTED', startedAt }, binding);
+        },
         onUnconfirmedEnd: (context) => recordMediaFact(context, { type: 'END_UNCONFIRMED' }),
         onStreamStopped: (context, endedAt) => recordMediaFact(context, { type: 'ENDED', presence: 'UNKNOWN', endedAt }),
       };
@@ -184,7 +195,11 @@ try {
       voiceActionUseCases = handlers;
     }
     const callRecovery = new ReconcileCallLifecycle(lifecycle, api, apply, reserve);
+    const mediaRecovery = new ReconcileCallLifecycle(
+      { list: (after, limit) => repository.listMediaStreams(after, limit) },
+      { inspect: (binding) => api.inspectMediaStream(binding) }, apply, reserve);
     const unboundRecovery = new RecoverUnboundVoice(repository, api, apply, reserve);
+    mediaRecoveryLoop = new BackgroundScanLoop(() => mediaRecovery.runOnce(), () => log('CALL_RECONCILIATION_FAILED'));
     callRecoveryLoop = new BackgroundScanLoop(async () => {
       if (voice.voiceRuntime === 'sip') await unboundRecovery.runOnce();
       await callRecovery.runOnce();
@@ -287,6 +302,7 @@ try {
     maintenance?.stop();
     alertLoop?.stop();
     callRecoveryLoop?.stop();
+    mediaRecoveryLoop?.stop();
     const deadline = setTimeout(() => {
       server.closeAllConnections();
     }, 5_000);
@@ -333,6 +349,7 @@ try {
         // Recover abandoned authorizations and deliver READY alerts off the readiness path.
         alertLoop?.start();
         callRecoveryLoop?.start();
+        mediaRecoveryLoop?.start();
       }
     }).catch(() => {
       if (stopping) return;

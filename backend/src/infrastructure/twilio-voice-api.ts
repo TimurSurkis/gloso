@@ -32,6 +32,12 @@ interface TrustedMediaStream {
   readonly admittedAt: Date;
 }
 
+export interface MediaStreamLifecycleBinding extends CallLifecycleBinding {
+  readonly streamName: string;
+  readonly statusCallbackUrl: string;
+  readonly admittedAt: Date;
+}
+
 async function readCallEventsPage(response: Response): Promise<unknown> {
   if (!response.ok || response.body === null) {
     await response.body?.cancel();
@@ -108,6 +114,14 @@ export class TwilioVoiceApi implements CallLifecyclePort {
       const createdAt = new Date(date_created);
       return Number.isFinite(createdAt.getTime()) ? { sid, createdAt } : null;
     } catch { return null; }
+  }
+
+  async inspectMediaStream(binding: MediaStreamLifecycleBinding): Promise<CallLifecycleObservation> {
+    const end = await this.findMediaStreamEnd({
+      callSid: binding.callRef, streamSid: binding.aiRef, streamName: binding.streamName,
+      statusCallbackUrl: binding.statusCallbackUrl, admittedAt: binding.admittedAt,
+    });
+    return end === null ? { state: 'UNKNOWN' } : { state: 'ENDED', presence: 'UNKNOWN', endedAt: end.endedAt };
   }
 
   /** Re-reads the exact bound stream's status notifications after failed delivery.

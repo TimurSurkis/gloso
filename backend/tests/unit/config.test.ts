@@ -72,6 +72,9 @@ describe('runtime configuration', () => {
       ELEVENLABS_SIP_USERNAME: 'agent', ELEVENLABS_SIP_PASSWORD: 'fixture', ELEVENLABS_TOOLS_TOKEN: newToken() };
     expect(readConfig(env).twilioVoice?.voiceRuntime).toBe('sip');
     expect(readConfig({ ...env, VOICE_RUNTIME: 'sip' }).twilioVoice?.voiceRuntime).toBe('sip');
+    expect(readConfig({ ...env, TWILIO_MEDIA_STREAMS_TEST_NUMBER: '+15005550003' }).twilioVoice)
+      .toMatchObject({ voiceRuntime: 'sip', TWILIO_MEDIA_STREAMS_TEST_NUMBER: '+15005550003' });
+    expect(() => readConfig({ ...env, TWILIO_MEDIA_STREAMS_TEST_NUMBER: env.TWILIO_VOICE_NUMBER })).toThrow('CONFIGURATION_INVALID');
     expect(readConfig(env).twilioVoice?.TWILIO_PUBLIC_ORIGIN).toBe(env.TWILIO_PUBLIC_ORIGIN);
     expect(readConfig(env).twilioSms).toBeUndefined();
     const sms = { TWILIO_API_KEY_SID: `SK${'3'.repeat(32)}`, TWILIO_API_KEY_SECRET: '4'.repeat(32),
@@ -136,6 +139,7 @@ describe('runtime configuration', () => {
     expect(config.twilioVoice?.ELEVENLABS_SIP_USERNAME).toBeUndefined();
     expect(config.twilioVoice?.ELEVENLABS_SIP_PASSWORD).toBeUndefined();
     expect(config.twilioVoice?.ELEVENLABS_TOOLS_TOKEN).toBeUndefined();
+    expect(() => readConfig({ ...env, TWILIO_MEDIA_STREAMS_TEST_NUMBER: '+15005550003' })).toThrow('CONFIGURATION_INVALID');
 
     for (const [key, value] of [
       ['ELEVENLABS_SIP_USERNAME', 'agent'],
@@ -167,6 +171,7 @@ describe('runtime configuration', () => {
 
   it('rejects an unsupported or non-Twilio voice runtime selector', () => {
     expect(() => readConfig({ ...valid(), VOICE_RUNTIME: 'media-streams' })).toThrow('CONFIGURATION_INVALID');
+    expect(() => readConfig({ ...valid(), TWILIO_MEDIA_STREAMS_TEST_NUMBER: '+15005550003' })).toThrow('CONFIGURATION_INVALID');
     expect(() => readConfig({ ...valid(), PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'mystery',
       TWILIO_PUBLIC_ORIGIN: 'https://voice.example', TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`,
       TWILIO_AUTH_TOKEN: '2'.repeat(32), TWILIO_VOICE_NUMBER: '+15005550001',

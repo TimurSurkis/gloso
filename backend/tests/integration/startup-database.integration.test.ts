@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { runMigrations } from '../../src/infrastructure/database/migrations.js';
+import { loadMigrations, runMigrations } from '../../src/infrastructure/database/migrations.js';
 import { verifyDatabaseSchema } from '../../src/infrastructure/database/verify-schema.js';
 import { databaseStartupChecks } from '../../src/infrastructure/database/startup-checks.js';
 import { StartupCoordinator } from '../../src/shared/application/startup.js';
@@ -33,7 +33,8 @@ describe('real database-side startup checks, without auto-migration or audit dec
       expect(startup.isReady()).toBe(false); // Database checks cannot stand in for keys.
       expect((await client.query('SELECT count(*)::int AS n FROM audit_logs')).rows).toEqual([{ n: 0 }]);
       expect((await client.query('SELECT count(*)::int AS n FROM tenants')).rows).toEqual([{ n: 0 }]);
-      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows).toEqual([{ n: 2 }]);
+      expect((await client.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows)
+        .toEqual([{ n: loadMigrations().length }]);
       await verifyDatabaseSchema(client);
     });
   });

@@ -8,26 +8,26 @@ export type CallLifecycleObservation =
   | { readonly state: 'ENDED'; readonly presence: 'CONNECTED'; readonly startedAt: Date;
       readonly endedAt: Date | null; readonly aiSeconds: number | null };
 
-export interface CallLifecyclePort {
-  inspect(binding: CallLifecycleBinding): Promise<CallLifecycleObservation>;
+export interface CallLifecyclePort<Binding extends CallLifecycleBinding = CallLifecycleBinding> {
+  inspect(binding: Binding): Promise<CallLifecycleObservation>;
 }
 
-export interface CallLifecycleCandidate extends TrustedCallIdentity {
-  readonly binding: CallLifecycleBinding;
+export interface CallLifecycleCandidate<Binding extends CallLifecycleBinding = CallLifecycleBinding> extends TrustedCallIdentity {
+  readonly binding: Binding;
   readonly expiresAt: Date;
   readonly needsEndConfirmation: boolean;
 }
 
-export interface CallLifecycleCandidates {
-  list(after: string | null, limit: number): Promise<readonly CallLifecycleCandidate[]>;
+export interface CallLifecycleCandidates<Binding extends CallLifecycleBinding = CallLifecycleBinding> {
+  list(after: string | null, limit: number): Promise<readonly CallLifecycleCandidate<Binding>[]>;
 }
 
 /** Re-read metadata only. The original binding is checked again inside the
  * lifecycle transaction; neither this scan nor a timeout can start AI. */
-export class ReconcileCallLifecycle {
+export class ReconcileCallLifecycle<Binding extends CallLifecycleBinding = CallLifecycleBinding> {
   private cursor: string | null = null;
 
-  constructor(private readonly candidates: CallLifecycleCandidates, private readonly provider: CallLifecyclePort,
+  constructor(private readonly candidates: CallLifecycleCandidates<Binding>, private readonly provider: CallLifecyclePort<Binding>,
     private readonly apply: ApplyAiFacts, private readonly reserve: () => Promise<EncryptionPermit>,
     private readonly batchSize = 10) {}
 
@@ -40,7 +40,7 @@ export class ReconcileCallLifecycle {
     if (candidates.length < this.batchSize) this.cursor = null;
   }
 
-  private async reconcile({ tenantId, callId, binding, expiresAt, needsEndConfirmation }: CallLifecycleCandidate): Promise<void> {
+  private async reconcile({ tenantId, callId, binding, expiresAt, needsEndConfirmation }: CallLifecycleCandidate<Binding>): Promise<void> {
     if (expiresAt.getTime() <= Date.now()) return;
     const observation = await this.provider.inspect(binding);
     if (observation.state === 'UNKNOWN' && needsEndConfirmation) {

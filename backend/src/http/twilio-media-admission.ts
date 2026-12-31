@@ -27,6 +27,8 @@ export function createMediaStreamsAdmission(
       binding: { profileRef: twilioVoiceProfile, callRef: callSid, aiRef: null },
       occurredAt, expectedVoiceNumber: to,
     });
+    if (result.status === 'REJECTED' || result.status === 'DEPENDENCY_UNAVAILABLE'
+      || (result.status === 'ADMISSION_REPLAY' && result.aiState === 'REJECTED')) return 'TWILIO_FALLBACK';
     if (result.status !== 'ADMITTED') return null;
     return { call: { tenantId, callId: result.callId, binding: callSid }, allowedCountries: null,
       expiresAt: result.aiDeadlineAt.getTime() };

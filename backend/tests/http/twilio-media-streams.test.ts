@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { makeLocalContactSpeech, makePiper, transcribe } from '../../scripts/local-voice-engines.js';
 import { generateLocalIntent } from '../../src/infrastructure/local-voice-engines.js';
-import { twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
+import { twilioMediaEndedPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import type { MediaStreamsDependencies } from '../../src/http/twilio-media-streams.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
 import type { CallLocalAvailabilityRequest, CallLocalBookingPayload,
@@ -834,8 +834,8 @@ it('closes the Media Stream at the goodbye mark without waiting for the caller t
   const goodbye = Buffer.from([2, 3]);
   const onContactReady = vi.fn(async () => ({ goodbye }));
   const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
-  await withCall({ onContactReady, onStreamStopped }, async ({ socket, peer, xml, timing, callback }) => {
-    expect(xml).toContain('</Stream></Connect><Hangup/></Response>');
+  await withCall({ onContactReady, onStreamStopped }, async ({ socket, peer, xml, timing, callback, afterStream }) => {
+    expect(xml).toContain(`</Stream></Connect><Redirect method="POST">${origin}${twilioMediaEndedPath}</Redirect>`);
     peer.sayYes();
     await vi.waitFor(() => expect(peer.marks).toHaveLength(2));
     const introMark = peer.marks[0]!;
@@ -855,11 +855,49 @@ it('closes the Media Stream at the goodbye mark without waiting for the caller t
     expect((await closed)[0]).toBe(1000);
     expect(timing()).toMatchObject({ state: 'INCOMPLETE', detachReason: 'LOCAL_HANGUP' });
     expect(onStreamStopped).not.toHaveBeenCalled();
+    expect(await (await afterStream()).text()).toBe('<Response><Hangup/></Response>');
+    expect(onStreamStopped).not.toHaveBeenCalled();
     expect(await callback('stream-stopped', new Date().toISOString())).toBe(204);
     expect(onStreamStopped).toHaveBeenCalledOnce();
     expect(timing()).toBeNull();
+    expect(await (await afterStream()).text()).toBe('<Response><Hangup/></Response>');
     expect(onContactReady).toHaveBeenCalledOnce();
   });
+});
+
+it('returns a signed, non-AI telephone message after unexpected stream loss without settling usage', async () => {
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
+  const onUnconfirmedEnd = vi.fn();
+  await withCall({ onStreamStopped, onUnconfirmedEnd }, async ({ socket, afterStream, admit, timing }) => {
+    const closed = once(socket, 'close');
+    socket.terminate();
+    await closed;
+    await vi.waitFor(() => expect(onUnconfirmedEnd).toHaveBeenCalledOnce());
+    expect(timing()?.detachReason).toBe('SOCKET_LOST');
+
+    expect((await afterStream({}, false)).status).toBe(403);
+    expect((await afterStream({ AccountSid: `AC${'9'.repeat(32)}` })).status).toBe(403);
+    for (const fields of [{}, { CallSid: `CA${'9'.repeat(32)}` }]) {
+      const response = await afterStream(fields);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toMatch(/^<Response><Say [^>]+>[^<]+<\/Say><Hangup\/><\/Response>$/u);
+    }
+    expect(admit).toHaveBeenCalledOnce();
+    expect(onStreamStopped).not.toHaveBeenCalled();
+  });
+});
+
+it('revokes an unused stream grant when Twilio proceeds to the end route', async () => {
+  await withCall({}, async ({ socket, peer, grant, afterStream, repeatInbound, timing }) => {
+    const response = await afterStream();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('<Say ');
+    expect(await (await repeatInbound('+12025550190')).text()).toBe('<Response><Hangup/></Response>');
+    const closed = once(socket, 'close');
+    peer.start(grant);
+    expect((await closed)[0]).toBe(1008);
+    expect(timing()?.state).toBe('UNBOUND');
+  }, false);
 });
 
 it('binds signed callbacks to WebSocket readiness before greeting and separates the two clocks', async () => {

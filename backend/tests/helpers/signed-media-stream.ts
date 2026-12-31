@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { expect, vi } from 'vitest';
 import WebSocket from 'ws';
-import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
+import { attachLocalTwilioMediaStreams, twilioMediaEndedPath, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import type { MediaStreamsDependencies } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../../src/infrastructure/twilio-contact-dialogue.js';
@@ -17,7 +17,7 @@ export const callSid = `CA${'2'.repeat(32)}`;
 export const streamSid = `MZ${'3'.repeat(32)}`;
 export const otherStream = `MZ${'4'.repeat(32)}`;
 
-function mediaPeer(socket: WebSocket) {
+export function mediaPeer(socket: WebSocket) {
   let sequence = 0;
   const marks: string[] = [];
   const clips: number[] = [];
@@ -82,6 +82,7 @@ export async function withCall(deps: Partial<ContactDialogueDependencies>
   admit: ReturnType<typeof vi.fn>;
   timing: () => ReturnType<ReturnType<typeof attachLocalTwilioMediaStreams>['streamTiming']>;
   callback: (event: string, timestamp: string, fields?: Record<string, string>, signed?: boolean) => Promise<number>;
+  afterStream: (fields?: Record<string, string>, signed?: boolean) => Promise<Response>;
   repeatInbound: (from: string) => Promise<Response>;
 }) => Promise<void>, startImmediately = true, lifetimeMs = 10_000, from = '+12025550190',
   call = { tenantId: 'tenant', callId: 'call' }) {
@@ -144,6 +145,9 @@ export async function withCall(deps: Partial<ContactDialogueDependencies>
       peer.acknowledge(peer.marks[0]!);
     }
     await check({ socket, peer, xml, grant: grant!, admit, repeatInbound, timing: () => media.streamTiming(callSid),
+      afterStream: (fields, signed = true) => post(twilioMediaEndedPath, {
+        AccountSid: accountSid, CallSid: callSid, ...fields,
+      }, signed),
       async callback(event, timestamp, fields, signed = true) {
         return (await post(twilioMediaStatusPath, {
           AccountSid: accountSid, CallSid: callSid, StreamSid: streamSid, StreamName: name!,

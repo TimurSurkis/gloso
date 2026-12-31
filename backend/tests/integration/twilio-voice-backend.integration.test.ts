@@ -1,26 +1,35 @@
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Router } from 'express';
 import { expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { readConfig } from '../../src/config.js';
 import { createApp } from '../../src/http/app.js';
+import { createMediaStreamsAdmission } from '../../src/http/twilio-media-admission.js';
+import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
 import type { TwilioVoiceDependencies } from '../../src/http/twilio-voice-routes.js';
 import { toolsFinishPath, twilioInboundPath, twilioProgressPath, twilioToolTransportVerifier } from '../../src/http/twilio-voice-routes.js';
 import { AesGcmAuditCodec } from '../../src/infrastructure/audit-codec.js';
 import { AuditBudgetStore, registerAuditKey } from '../../src/infrastructure/database/audit-budget.js';
 import { PgCallLifecycleRepository } from '../../src/infrastructure/database/call-lifecycle-repository.js';
 import { PgCallOperationRepository } from '../../src/infrastructure/database/call-operation-repository.js';
+import { PgPilotAdministrationRepository } from '../../src/infrastructure/database/pilot-administration-repository.js';
 import { PgTwilioVoiceRepository } from '../../src/infrastructure/database/twilio-voice-repository.js';
 import { PgCallContextResolver } from '../../src/infrastructure/pg-call-context-resolver.js';
 import { HmacRelayToken } from '../../src/infrastructure/relay-token.js';
 import { stagingSmsTimeoutFetch, TwilioSmsPort, twilioSmsProfile } from '../../src/infrastructure/twilio-sms-port.js';
 import { TwilioVoiceApi, twilioVoiceProfile } from '../../src/infrastructure/twilio-voice-api.js';
+import { WarsawPilotCalendar } from '../../src/infrastructure/warsaw-pilot.js';
+import { ManagePilot } from '../../src/modules/access/application/manage-pilot.js';
 import { ApplyAiFacts } from '../../src/modules/calls/application/apply-ai-facts.js';
 import { AuthorizeOperation, ClaimOperation, FinalizeOperation } from '../../src/modules/calls/application/manage-operation.js';
 import { ReconcileCallLifecycle } from '../../src/modules/calls/application/reconcile-call-lifecycle.js';
 import { RecoverUnboundVoice } from '../../src/modules/calls/application/recover-unbound-voice.js';
 import { DispatchRelay } from '../../src/modules/relay/application/dispatch-relay.js';
 import { withAdmissionFixture } from '../helpers/admission-fixtures.js';
+import { mediaPeer, streamSid } from '../helpers/signed-media-stream.js';
 
 const config = readConfig({
   NODE_ENV: 'test', PROVIDER_MODE: 'twilio', ADMIN_API_TOKEN: '1'.repeat(64),
@@ -98,6 +107,127 @@ const parent = `CA${'5'.repeat(32)}`;
 const child = `CA${'6'.repeat(32)}`;
 const competingParent = `CA${'7'.repeat(32)}`;
 const inactivePilotParent = `CA${'9'.repeat(32)}`;
+
+it('pauses one Media Streams workshop while its active call and a separate SIP workshop keep working', async () => {
+  await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
+    const sipTenant = await makeTenant();
+    const mediaTenant = await makeTenant({ usedMinutes: 5 });
+    await client.query('UPDATE tenant_config SET voice_profile_ref=$1 WHERE tenant_id IN ($2, $3)',
+      [twilioVoiceProfile, sipTenant, mediaTenant]);
+    await registerAuditKey(client, keys.writerId('audit'));
+    const mediaConfig = readConfig({
+      NODE_ENV: 'test', PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'media-streams', ADMIN_API_TOKEN: '1'.repeat(64),
+      TWILIO_PUBLIC_ORIGIN: 'https://media.example', TWILIO_ACCOUNT_SID: voice.TWILIO_ACCOUNT_SID,
+      TWILIO_AUTH_TOKEN: voice.TWILIO_AUTH_TOKEN, TWILIO_VOICE_NUMBER: '+15005550002',
+      TWILIO_TEST_CALLER_NUMBER: voice.TWILIO_TEST_CALLER_NUMBER,
+    });
+    const mediaVoice = mediaConfig.twilioVoice!;
+    const mediaCall = `CA${'a'.repeat(32)}`;
+    const pausedCall = `CA${'b'.repeat(32)}`;
+    const destinations = new Map([
+      [parent, voice.TWILIO_VOICE_NUMBER],
+      [mediaCall, mediaVoice.TWILIO_VOICE_NUMBER],
+      [pausedCall, mediaVoice.TWILIO_VOICE_NUMBER],
+    ]);
+    const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, async (url) => {
+      const sid = String(url).match(/\/(CA[a-f0-9]{32})\.json$/)?.[1];
+      return Response.json({ sid, account_sid: voice.TWILIO_ACCOUNT_SID, parent_call_sid: null,
+        direction: 'inbound', status: 'in-progress', date_created: new Date().toISOString(),
+        from: voice.TWILIO_TEST_CALLER_NUMBER, to: destinations.get(sid ?? '') });
+    });
+    const repository = new PgTwilioVoiceRepository(pool, keys);
+    const apply = new ApplyAiFacts(new PgCallLifecycleRepository(pool, new AesGcmAuditCodec(keys), twilioVoiceProfile));
+    const budget = new AuditBudgetStore(fixture.createPool());
+    const reserve = () => budget.reserve(keys.writerId('audit'), 3);
+    const dependencies = { api, repository, admit, apply, reserve };
+    const admission = vi.spyOn(admit, 'execute');
+    const isReady = () => true;
+    const mediaRouter = Router();
+    const mediaServer = createServer(createApp({ config: mediaConfig, isReady, reportInternalError: vi.fn(),
+      twilioVoice: { ...dependencies, config: mediaVoice }, twilioMediaStreams: mediaRouter }));
+    const onContactReady = vi.fn(async () => {});
+    const media = attachLocalTwilioMediaStreams(mediaServer, {
+      config: mediaVoice, admit: createMediaStreamsAdmission({ ...dependencies, config: mediaVoice }, isReady),
+      recognize: async () => 'Tak.', synthesize: async () => Buffer.from([1]), onContactReady,
+      async onReady({ tenantId, callId }, startedAt) {
+        await apply.execute({ tenantId, callId }, { type: 'CONNECTED', startedAt }, await reserve());
+      },
+    });
+    mediaRouter.use(media.router);
+    const sipServer = createServer(createApp({ config, isReady, reportInternalError: vi.fn(),
+      twilioVoice: { ...dependencies, config: voice } }));
+    let socket: WebSocket | undefined;
+    try {
+      for (const server of [mediaServer, sipServer]) {
+        const listening = once(server, 'listening');
+        server.listen(0, '127.0.0.1');
+        await listening;
+      }
+      const mediaPort = (mediaServer.address() as AddressInfo).port;
+      const sipPort = (sipServer.address() as AddressInfo).port;
+      function inbound(port: number, route: typeof voice, call: string, to = route.TWILIO_VOICE_NUMBER) {
+        const body = new URLSearchParams({ AccountSid: route.TWILIO_ACCOUNT_SID, CallSid: call, Direction: 'inbound',
+          From: route.TWILIO_TEST_CALLER_NUMBER, To: to });
+        body.sort();
+        const hmac = createHmac('sha1', route.TWILIO_AUTH_TOKEN).update(route.TWILIO_PUBLIC_ORIGIN + twilioInboundPath);
+        for (const [key, value] of body) hmac.update(key).update(value);
+        return fetch(`http://127.0.0.1:${port}${twilioInboundPath}`, { method: 'POST', body,
+          headers: { 'x-twilio-signature': hmac.digest('base64') } });
+      }
+      const active = await inbound(mediaPort, mediaVoice, mediaCall);
+      expect(active.status).toBe(200);
+      const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(await active.text())?.[1];
+      expect(grant).toBeDefined();
+      socket = new WebSocket(`ws://127.0.0.1:${mediaPort}${twilioMediaPath}`, { headers: {
+        'x-twilio-signature': createHmac('sha1', mediaVoice.TWILIO_AUTH_TOKEN)
+          .update(`wss://media.example${twilioMediaPath}`).digest('base64'),
+      } });
+      const peer = mediaPeer(socket);
+      await once(socket, 'open');
+      peer.start(grant!, streamSid, mediaVoice.TWILIO_ACCOUNT_SID, mediaCall);
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
+      await vi.waitFor(async () => expect(await sessions(mediaTenant)).toMatchObject([{ ai_state: 'ACTIVE' }]));
+
+      const pilot = new ManagePilot(new PgPilotAdministrationRepository(pool, new WarsawPilotCalendar()));
+      const version = (await client.query<{ version: string }>(
+        'SELECT config_version::text AS version FROM tenant_config WHERE tenant_id=$1', [mediaTenant])).rows[0]!.version;
+      expect(await pilot.setPaused(mediaTenant, { expected_config_version: version, paused: true }))
+        .toMatchObject({ paused: true });
+
+      for (const status of ['REJECTED', 'ADMISSION_REPLAY']) {
+        const rejected = await inbound(mediaPort, mediaVoice, pausedCall);
+        expect(rejected.status).toBe(503);
+        expect(await rejected.text()).toBe('');
+        expect(await admission.mock.results.at(-1)?.value).toMatchObject(status === 'REJECTED'
+          ? { status, reason: 'ADMIN_PAUSED' } : { status, aiState: 'REJECTED' });
+      }
+      peer.acknowledge(peer.marks[0]!);
+      peer.sayYes();
+      await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+      expect(socket.readyState).toBe(WebSocket.OPEN);
+
+      const sip = await inbound(sipPort, voice, parent);
+      expect(sip.status).toBe(200);
+      expect(await sip.text()).toContain('<Sip ');
+      expect(await (await inbound(mediaPort, mediaVoice, parent, voice.TWILIO_VOICE_NUMBER)).text())
+        .toBe('<Response><Hangup/></Response>');
+      expect((await inbound(sipPort, voice, mediaCall, mediaVoice.TWILIO_VOICE_NUMBER)).status).toBe(403);
+
+      expect(await sessions(sipTenant)).toMatchObject([{ ai_state: 'ADMITTED', provider_call_ref: parent }]);
+      expect(await sessions(mediaTenant)).toMatchObject([
+        { ai_state: 'ACTIVE', provider_call_ref: mediaCall, charged_minutes: null },
+        { ai_state: 'REJECTED', provider_call_ref: null, charged_minutes: null },
+      ]);
+      expect(await gate(mediaTenant)).toMatchObject({ state: 'BUSY' });
+      expect((await client.query('SELECT used_minutes::text FROM pilot_usage WHERE tenant_id=$1', [mediaTenant])).rows[0])
+        .toEqual({ used_minutes: '5' });
+    } finally {
+      media.close();
+      socket?.terminate();
+      await Promise.all([mediaServer, sipServer].map((server) => new Promise<void>((done) => server.close(() => done()))));
+    }
+  });
+});
 
 it.each([
   {

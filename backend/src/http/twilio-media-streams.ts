@@ -10,10 +10,11 @@ import { trackTwilioStreamTiming, type StreamDetachReason } from '../infrastruct
 import { twilioCallSid, xmlAttribute } from '../infrastructure/twilio-voice-api.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { TransportError } from './admin-transport.js';
-import { signedTwilioForm, twilioInboundPath, type TwilioSignatureConfig } from './twilio-voice-routes.js';
+import { signedTwilioForm, twilioInboundPath, twilioUnavailableTwiml, type TwilioSignatureConfig } from './twilio-voice-routes.js';
 
 export const twilioMediaPath = '/twilio/voice/media';
 export const twilioMediaStatusPath = '/twilio/voice/media-status';
+export const twilioMediaEndedPath = '/twilio/voice/media-ended';
 export const twilioMediaStreamLimits = Object.freeze({
   maxPendingGrants: 64,
   maxSockets: 32,
@@ -47,7 +48,7 @@ const inboundMedia = z.object({ media: z.object({
 const markMessage = z.object({ mark: z.object({ name: z.string() }) });
 const dtmfFrame = z.object({ dtmf: z.object({ track: z.literal('inbound_track'), digit: z.string().regex(/^[0-9*#]$/) }) });
 const stopMessage = z.object({ stop: z.object({ accountSid: z.string(), callSid: z.string() }) });
-const denial = '<Response><Hangup/></Response>';
+const hangupTwiml = '<Response><Hangup/></Response>';
 const callbackTimestamp = z.iso.datetime({ offset: true });
 
 interface Admission {
@@ -71,6 +72,7 @@ interface StreamGrant {
   close: (() => void) | null;
   settlement: Promise<void> | null;
   terminalApplied: boolean;
+  endedByGloso: boolean;
   readyApplied: boolean;
   providerEvidence: { streamSid: string | null; startedAt: number | null; stoppedAt: number | null; conflicted: boolean };
   pending: { token: string; from: string; to: string } | null;
@@ -78,8 +80,8 @@ interface StreamGrant {
 
 export interface MediaStreamsDependencies extends ContactDialogueDependencies {
   readonly config: TwilioSignatureConfig;
-  /** Checks the original signed From and To against the provider before admission. */
-  readonly admit: (input: { callSid: string; to: string; from: string }) => Promise<Admission | null>;
+  /** Checks signed From and To before admission. Only a verified call can request the Twilio fallback. */
+  readonly admit: (input: { callSid: string; to: string; from: string }) => Promise<Admission | 'TWILIO_FALLBACK' | null>;
   readonly onReady?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
   readonly onUnconfirmedEnd?: (context: MediaStreamTrustedContext) => void | Promise<void>;
   readonly onStreamStopped?: (context: MediaStreamTrustedContext, occurredAt: Date) => void | Promise<void>;
@@ -127,7 +129,8 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
       await deps.onStreamStopped?.(context, stoppedAt);
       grant.terminalApplied = true;
       if (grant.close !== null) grant.close();
-      else forgetGrant(context.callSid, grant);
+      // An orderly end still needs a hangup-only reply when Twilio resumes TwiML.
+      else if (!grant.endedByGloso) forgetGrant(context.callSid, grant);
     })();
     try {
       await grant.settlement;
@@ -152,7 +155,13 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         if (res.destroyed) return;
         // A concurrent retry may have issued or consumed the grant during admission.
         grant = grants.get(callSid);
-        if (!grant && !closed && grants.size < twilioMediaStreamLimits.maxPendingGrants
+        if (admission === 'TWILIO_FALLBACK') {
+          if (!grant) {
+            // A failed primary webhook lets Twilio call its independent fallback URL.
+            res.status(503).end();
+            return;
+          }
+        } else if (!grant && !closed && grants.size < twilioMediaStreamLimits.maxPendingGrants
           && admission && admission.expiresAt > Date.now()) {
           const boundedAdmission: Admission = { ...admission, expiresAt: Math.min(admission.expiresAt,
             Date.now() + twilioMediaStreamLimits.maxCallContextTtlMs) };
@@ -169,7 +178,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           forget.unref();
           grant = { admission: boundedAdmission, expires, forget, name: `gloso-${randomBytes(16).toString('hex')}`,
             timing: trackTwilioStreamTiming(), context: null, socket: null, close: null,
-            settlement: null, terminalApplied: false, readyApplied: false,
+            settlement: null, terminalApplied: false, endedByGloso: false, readyApplied: false,
             providerEvidence: { streamSid: null, startedAt: null, stoppedAt: null, conflicted: false },
             pending: { token: randomBytes(32).toString('hex'), from, to } };
           grants.set(callSid, grant);
@@ -177,11 +186,27 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
       }
       if (closed || !grant?.pending || grant.admission.expiresAt <= Date.now()
         || grant.pending.to !== to || grant.pending.from !== from) {
-        res.type('text/xml').send(denial); return;
+        res.type('text/xml').send(hangupTwiml); return;
       }
       res.type('text/xml').send(`<Response><Connect><Stream url="${xmlAttribute(mediaUrl)}" name="${grant.name}"`
         + ` statusCallback="${xmlAttribute(origin.origin + twilioMediaStatusPath)}" statusCallbackMethod="POST">`
-        + `<Parameter name="streamGrant" value="${grant.pending.token}"/></Stream></Connect><Hangup/></Response>`);
+        + `<Parameter name="streamGrant" value="${grant.pending.token}"/></Stream></Connect>`
+        + `<Redirect method="POST">${xmlAttribute(origin.origin + twilioMediaEndedPath)}</Redirect></Response>`);
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) res.status(error instanceof TransportError ? error.status : 503).end();
+    }
+  });
+
+  router.post(twilioMediaEndedPath, async (req, res) => {
+    try {
+      const fields = await signedTwilioForm(req, res, config, twilioMediaEndedPath);
+      if (!fields || res.destroyed) return;
+      const callSid = fields.get('CallSid') ?? '';
+      if (!twilioCallSid.test(callSid)) { res.status(403).end(); return; }
+      const grant = grants.get(callSid);
+      // Twilio resumed TwiML, so an unused grant must not let this call start a new stream.
+      if (grant) grant.pending = null;
+      res.type('text/xml').send(grant?.endedByGloso ? hangupTwiml : twilioUnavailableTwiml);
     } catch (error) {
       if (!res.headersSent && !res.destroyed) res.status(error instanceof TransportError ? error.status : 503).end();
     }
@@ -277,11 +302,13 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         }
       } finally {
         if (activeGrant !== undefined) {
+          activeGrant.endedByGloso = reason === 'LOCAL_HANGUP' || reason === 'DEADLINE';
           activeGrant.socket = null;
           activeGrant.close = null;
           // Dialogue cleanup above releases the audio and contact. Keep the stream
           // identity and timing until the existing deadline for signed callbacks.
-          if (context !== null && (closed || activeGrant.terminalApplied || activeGrant.providerEvidence.conflicted)) {
+          if (context !== null && (closed || (!activeGrant.endedByGloso
+            && (activeGrant.terminalApplied || activeGrant.providerEvidence.conflicted)))) {
             forgetGrant(context.callSid, activeGrant);
           }
           activeGrant = undefined;
@@ -371,7 +398,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
             if (finished || socket.readyState !== WebSocket.OPEN) return;
             socket.send(JSON.stringify({ event: 'clear', streamSid }));
           },
-          // Closing <Connect><Stream> resumes the TwiML at <Hangup/>.
+          // Closing <Connect><Stream> resumes TwiML at the signed end route.
           end: () => finish(1000, 'LOCAL_HANGUP'),
           fail: () => finish(1011, 'ERROR'),
           reject: () => finish(1008),
@@ -441,7 +468,10 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
 
   return {
     router,
-    streamTiming: (callSid: string) => grants.get(callSid)?.timing.snapshot() ?? null,
+    streamTiming(callSid: string) {
+      const grant = grants.get(callSid);
+      return grant && !grant.terminalApplied ? grant.timing.snapshot() : null;
+    },
     close() {
       closed = true;
       server.off('upgrade', upgrade);

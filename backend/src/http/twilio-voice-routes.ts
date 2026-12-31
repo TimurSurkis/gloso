@@ -16,7 +16,7 @@ import { readBoundedBody, readAdminJson, TransportError } from './admin-transpor
 export const twilioInboundPath = '/twilio/voice/inbound';
 export const twilioProgressPath = '/twilio/voice/sip-progress';
 export const toolsFinishPath = '/tools/finish_call';
-const denial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent jest teraz niedostępny. Prosimy spróbować później.</Say><Hangup/></Response>';
+export const twilioUnavailableTwiml = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent jest teraz niedostępny. Prosimy spróbować później.</Say><Hangup/></Response>';
 const busyDenial = '<Response><Say language="pl-PL" voice="Polly.Ewa">Asystent prowadzi teraz inną rozmowę. Prosimy zadzwonić ponownie za chwilę.</Say><Hangup/></Response>';
 const terminal = new Set(['completed', 'busy', 'canceled', 'failed', 'no-answer']);
 
@@ -120,7 +120,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
         res.status(403).end(); return;
       }
       if (from !== config.TWILIO_TEST_CALLER_NUMBER && from !== config.TWILIO_SECOND_TEST_CALLER_NUMBER) {
-        res.type('text/xml').send(denial); return;
+        res.type('text/xml').send(twilioUnavailableTwiml); return;
       }
       if (!isReady()) { unavailable(res); return; }
       const occurredAt = await api.freshInbound(sid, from, to);
@@ -128,14 +128,14 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
       if (!occurredAt) { unavailable(res); return; }
       const tenantId = await repository.tenantForNumber(to);
       if (!available(res)) return;
-      if (!tenantId) { res.type('text/xml').send(denial); return; }
+      if (!tenantId) { res.type('text/xml').send(twilioUnavailableTwiml); return; }
       const binding = { profileRef: twilioVoiceProfile, callRef: sid, aiRef: null };
       const result = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile, providerIncomingIdentity: sid },
         { binding, occurredAt, expectedVoiceNumber: to });
       if (!available(res)) return;
       if (result.status === 'DEPENDENCY_UNAVAILABLE') { unavailable(res); return; }
       if (result.status !== 'ADMITTED') {
-        res.type('text/xml').send(result.status === 'REJECTED' && result.reason === 'AI_BUSY' ? busyDenial : denial);
+        res.type('text/xml').send(result.status === 'REJECTED' && result.reason === 'AI_BUSY' ? busyDenial : twilioUnavailableTwiml);
         return;
       }
       const correlation = await repository.issueCorrelation(result.callId, result.startOwnerToken);
@@ -143,7 +143,9 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
       if (!correlation) { unavailable(res); return; }
       res.type('text/xml').send(dialTwiml(config, correlation, result.maxAiSeconds));
     } catch (error) {
-      if (error instanceof AdmissionError && error.code === 'ADMISSION_STALE' && available(res)) res.type('text/xml').send(denial);
+      if (error instanceof AdmissionError && error.code === 'ADMISSION_STALE' && available(res)) {
+        res.type('text/xml').send(twilioUnavailableTwiml);
+      }
       else failure(res, error);
     } finally { clearTimeout(timer); }
   });

@@ -91,8 +91,8 @@ it('admits only signed, provider-verified calls on the configured Media Streams 
     await once(server, 'listening');
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     let sequence = 0;
-    async function inbound(from: string, destination = to, signed = true) {
-      const callSid = `CA${(++sequence).toString(16).padStart(32, '0')}`;
+    async function inbound(from: string, destination = to, signed = true,
+      callSid = `CA${(++sequence).toString(16).padStart(32, '0')}`) {
       const body = new URLSearchParams({ AccountSid: config.TWILIO_ACCOUNT_SID, CallSid: callSid,
         Direction: 'inbound', From: from, To: destination });
       body.sort();
@@ -131,6 +131,20 @@ it('admits only signed, provider-verified calls on the configured Media Streams 
       }, { binding: { profileRef: 'twilio-ie1', callRef: response.callSid, aiRef: null }, occurredAt, expectedVoiceNumber: to });
     }
     expect(execute).toHaveBeenCalledTimes(2);
+
+    const alreadyAdmitted = await inbound(primary);
+    expect(alreadyAdmitted.xml).toContain('<Connect><Stream');
+    execute.mockResolvedValueOnce({ status: 'REJECTED', reason: 'ADMIN_PAUSED', callId: 'paused-call' });
+    const paused = await inbound(primary);
+    expect(paused).toMatchObject({ status: 503, xml: '' });
+    expect(await inbound(primary, to, true, alreadyAdmitted.callSid)).toEqual(alreadyAdmitted);
+    execute.mockResolvedValueOnce({ status: 'ADMISSION_REPLAY', aiState: 'REJECTED',
+      callId: 'paused-call', expiresAt: new Date(Date.now() + 180_000) });
+    expect(await inbound(primary, to, true, paused.callSid)).toEqual(paused);
+
+    execute.mockResolvedValueOnce({ status: 'DEPENDENCY_UNAVAILABLE' });
+    expect(await inbound(primary)).toMatchObject({ status: 503, xml: '' });
+    expect((await inbound(primary)).xml).toContain('<Connect><Stream');
   } finally {
     media.close();
     await new Promise<void>((done) => server.close(() => done()));

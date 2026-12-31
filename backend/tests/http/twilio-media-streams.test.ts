@@ -887,6 +887,63 @@ it('returns a signed, non-AI telephone message after unexpected stream loss with
   });
 });
 
+it.each([
+  { outcome: 'ready', from: '+12025550190' },
+  { outcome: 'failed', from: 'restricted' },
+  { outcome: 'disconnected', from: 'restricted' },
+])('keeps the dialogue quiet while recording that the call connected: $outcome', async ({ outcome, from }) => {
+  let recordConnection!: () => void;
+  let failRecording!: (error: Error) => void;
+  const readiness = new Promise<void>((resolve, reject) => {
+    recordConnection = resolve;
+    failRecording = reject;
+  });
+  const onReady = vi.fn<NonNullable<MediaStreamsDependencies['onReady']>>(() => readiness);
+  const synthesize = vi.fn(async () => Buffer.from([1]));
+  const recognize = vi.fn(async () => 'Tak.');
+  const onContactReady = vi.fn(async () => {});
+  await withCall({ onReady, synthesize, recognize, onContactReady }, async ({ socket, peer, grant, timing, afterStream }) => {
+    peer.start(grant);
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    peer.sayYes();
+    peer.enterDigits('500123456#');
+    await peer.roundTrip();
+    expect(timing()?.state).toBe('UNBOUND');
+    expect(peer.marks).toHaveLength(0);
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(recognize).not.toHaveBeenCalled();
+    expect(onContactReady).not.toHaveBeenCalled();
+
+    if (outcome === 'ready') {
+      recordConnection();
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
+      expect(timing()?.localReadyAt).not.toBeNull();
+      peer.acknowledge(peer.marks[0]!);
+      peer.sayYes();
+      await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+      expect(recognize).toHaveBeenCalledOnce();
+      return;
+    }
+
+    const closed = once(socket, 'close');
+    const [context] = onReady.mock.calls[0]!;
+    if (outcome === 'failed') {
+      failRecording(new Error('TEST_READY_FAILED'));
+      expect((await closed)[0]).toBe(1011);
+    } else {
+      peer.stop();
+      expect((await closed)[0]).toBe(1000);
+      expect(context.signal.aborted).toBe(true);
+      recordConnection();
+    }
+    expect(await (await afterStream()).text()).toContain('<Say ');
+    expect(context.signal.aborted).toBe(true);
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(recognize).not.toHaveBeenCalled();
+    expect(onContactReady).not.toHaveBeenCalled();
+  }, false, 10_000, from);
+});
+
 it('revokes an unused stream grant when Twilio proceeds to the end route', async () => {
   await withCall({}, async ({ socket, peer, grant, afterStream, repeatInbound, timing }) => {
     const response = await afterStream();

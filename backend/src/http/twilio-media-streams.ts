@@ -365,7 +365,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         deadline.unref();
         const callAbort = new AbortController();
         let actionClaimed = false;
-        trusted = Object.freeze({ accountSid: config.TWILIO_ACCOUNT_SID, callSid: start.callSid,
+        const context = Object.freeze({ accountSid: config.TWILIO_ACCOUNT_SID, callSid: start.callSid,
           streamSid: start.streamSid, tenantId: grant.admission.call.tenantId,
           callId: grant.admission.call.callId, signal: callAbort.signal,
           claimExternalAction: () => {
@@ -373,18 +373,18 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
             actionClaimed = true;
             return true;
           } });
-        grant.context = trusted;
+        trusted = context;
+        grant.context = context;
         try {
           dialogue = startContactDialogue({
           call: grant.admission.call, streamSid, from, allowedCountries: grant.admission.allowedCountries, deps,
           trustedContext: trusted,
           abortController: callAbort,
-          onReady: () => {
-            grant.timing.bind(start.streamSid);
-            void Promise.resolve(deps.onReady?.(trusted!, new Date())).then(() => {
-              grant.readyApplied = true;
-              return settleIfProven(grant);
-            }).catch(() => finish(1011, 'ERROR'));
+           onReady: async () => {
+             await deps.onReady?.(context, new Date());
+             grant.readyApplied = true;
+             await settleIfProven(grant);
+             if (!context.signal.aborted) grant.timing.bind(start.streamSid);
           },
           play(audio, name) {
             if (finished || socket.readyState !== WebSocket.OPEN) return;

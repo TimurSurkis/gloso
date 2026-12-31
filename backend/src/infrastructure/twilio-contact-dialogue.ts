@@ -78,7 +78,7 @@ export function startContactDialogue(input: {
   deps: ContactDialogueDependencies;
   abortController?: AbortController;
   trustedContext?: CallLocalVoiceContext;
-  onReady?: () => void;
+  onReady?: () => void | Promise<void>;
   play: (audio: Buffer, mark: string) => void;
   clear: () => void;
   end: () => void;
@@ -102,6 +102,7 @@ export function startContactDialogue(input: {
   let pendingPrompt: { mark: string; abort: AbortController; playing: boolean; played?: (() => void) | undefined } | null = null;
   let goodbyeMark: string | null = null;
   let nameReplyTimer: ReturnType<typeof setTimeout> | undefined;
+  let acceptingInput = false;
 
   function fail() {
     if (!abort.signal.aborted) input.fail();
@@ -255,8 +256,15 @@ export function startContactDialogue(input: {
     }
   }
 
-  input.onReady?.();
-  void prompt(contact.state === 'CONFIRM_CALLER_ID' ? 'CONFIRM_CALLER_ID' : 'ENTER_CONTACT').catch(fail);
+  function start() {
+    if (abort.signal.aborted) return;
+    acceptingInput = true;
+    void prompt(contact.state === 'CONFIRM_CALLER_ID' ? 'CONFIRM_CALLER_ID' : 'ENTER_CONTACT').catch(fail);
+  }
+
+  const readiness = input.onReady?.();
+  if (readiness === undefined) start();
+  else void readiness.then(start, fail);
   return {
     signal: abort.signal,
     mark(name: string) {
@@ -272,7 +280,7 @@ export function startContactDialogue(input: {
       }
     },
     media(frame: Buffer) {
-      if (abort.signal.aborted || recognizing !== null || (!conversation && !intentConversation
+      if (!acceptingInput || abort.signal.aborted || recognizing !== null || (!conversation && !intentConversation
         && contact.state !== 'CONFIRM_CALLER_ID')) return;
       const voiced = phoneAudioRms(frame) >= 250;
       const endOfUtteranceSamples = intentConversation ? intakeQuietSamples : shortAnswerQuietSamples;
@@ -311,6 +319,7 @@ export function startContactDialogue(input: {
       }
     },
     dtmf(message: unknown) {
+      if (!acceptingInput || abort.signal.aborted) return;
       const result = contact.receive(message);
       if (result === 'INVALID_CONTACT') void prompt('INVALID_CONTACT').catch(fail);
       if (result === 'CONTACT_READY') void ready().catch(fail);

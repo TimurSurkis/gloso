@@ -66,7 +66,8 @@ import { TwilioVoiceApi, twilioVoiceProfile } from './infrastructure/twilio-voic
 import { PgTwilioVoiceRepository } from './infrastructure/database/twilio-voice-repository.js';
 import { twilioToolTransportVerifier } from './http/twilio-voice-routes.js';
 import type { TwilioVoiceDependencies } from './http/twilio-voice-routes.js';
-import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies } from './http/twilio-media-streams.js';
+import { attachLocalTwilioMediaStreams, type MediaStreamsDependencies,
+  type MediaStreamTrustedContext } from './http/twilio-media-streams.js';
 import { createMediaStreamsAdmission } from './http/twilio-media-admission.js';
 import { generateLocalIntent, makeLocalContactSpeech } from './infrastructure/local-voice-engines.js';
 import type { CallLocalVoiceActionUseCases } from './infrastructure/call-local-voice-action-port.js';
@@ -126,6 +127,10 @@ try {
         piperModel: process.env['VOICE_PIPER_REPLY_MODEL'] ?? '',
       });
       const localModelPort = Number(process.env['VOICE_LOCAL_MODEL_PORT'] ?? '8080');
+      async function recordMediaFact({ tenantId, callId }: MediaStreamTrustedContext, evidence: unknown) {
+        const { status } = await apply.execute({ tenantId, callId }, evidence, await reserve());
+        if (status !== 'APPLIED' && status !== 'REPLAY') throw new Error('MEDIA_CALL_FACT_NOT_APPLIED');
+      }
       mediaStreams = {
         config: voice,
         admit: createMediaStreamsAdmission(twilioVoice, () => startup.isReady()),
@@ -143,18 +148,9 @@ try {
         async onContactReady() {
           return;
         },
-        async onReady(context, occurredAt) {
-          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
-            { type: 'CONNECTED', startedAt: occurredAt }, await reserve());
-        },
-        async onUnconfirmedEnd(context) {
-          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
-            { type: 'END_UNCONFIRMED' }, await reserve());
-        },
-        async onStreamStopped(context, occurredAt) {
-          await apply.execute({ tenantId: context.tenantId, callId: context.callId },
-            { type: 'ENDED', presence: 'UNKNOWN', endedAt: occurredAt }, await reserve());
-        },
+        onReady: (context, startedAt) => recordMediaFact(context, { type: 'CONNECTED', startedAt }),
+        onUnconfirmedEnd: (context) => recordMediaFact(context, { type: 'END_UNCONFIRMED' }),
+        onStreamStopped: (context, endedAt) => recordMediaFact(context, { type: 'ENDED', presence: 'UNKNOWN', endedAt }),
       };
     }
     if (config.twilioSms !== undefined) {

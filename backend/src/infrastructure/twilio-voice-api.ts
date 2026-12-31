@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { CallLifecycleObservation, CallLifecyclePort } from '../modules/calls/application/reconcile-call-lifecycle.js';
 import type { CallLifecycleBinding } from '../modules/calls/domain/lifecycle.js';
 
@@ -5,6 +6,53 @@ export const twilioVoiceProfile = 'twilio-ie1';
 export const twilioCallSid = /^CA[0-9a-f]{32}$/i;
 export const twilioGoodbyeText = 'Dziękujemy za połączenie.';
 const notConnected = new Set(['busy', 'canceled', 'failed', 'no-answer']);
+const mediaEventTime = z.iso.datetime({ offset: true });
+const mediaEvent = z.object({
+  request: z.object({
+    method: z.literal('POST'),
+    url: z.string(),
+    parameters: z.object({
+      account_sid: z.string(),
+      call_sid: z.string(),
+      stream_sid: z.string(),
+      stream_name: z.string(),
+      stream_event: z.enum(['stream-started', 'stream-stopped', 'stream-error']),
+      timestamp: z.unknown(),
+    }),
+  }),
+});
+const callEventsPage = z.object({ events: z.array(z.unknown()).max(20), next_page_uri: z.null() });
+const callEventsResponseLimit = 256 * 1024;
+
+interface TrustedMediaStream {
+  readonly callSid: string;
+  readonly streamSid: string;
+  readonly streamName: string;
+  readonly statusCallbackUrl: string;
+  readonly admittedAt: Date;
+}
+
+async function readCallEventsPage(response: Response): Promise<unknown> {
+  if (!response.ok || response.body === null) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown;
+      bytes += value.byteLength;
+      if (bytes > callEventsResponseLimit) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally { reader.releaseLock(); }
+}
 
 export function xmlAttribute(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;')
@@ -59,6 +107,41 @@ export class TwilioVoiceApi implements CallLifecyclePort {
         || parent_call_sid !== parentSid || direction !== 'outbound-dial' || typeof date_created !== 'string') return null;
       const createdAt = new Date(date_created);
       return Number.isFinite(createdAt.getTime()) ? { sid, createdAt } : null;
+    } catch { return null; }
+  }
+
+  /** Re-reads the exact bound stream's status notifications after failed delivery.
+   * A stop is evidence of termination, not a measurement of AI usage. */
+  async findMediaStreamEnd(binding: TrustedMediaStream): Promise<{ endedAt: Date } | null> {
+    const admittedAt = binding.admittedAt.getTime();
+    if (!twilioCallSid.test(binding.callSid) || !/^MZ[0-9a-f]{32}$/i.test(binding.streamSid)
+      || !/^gloso-[a-f0-9]{32}$/.test(binding.streamName) || !Number.isFinite(admittedAt)) return null;
+    try {
+      const response = await this.request(`${this.callsUrl}/${binding.callSid}/Events.json?PageSize=20`, {
+        headers: { authorization: this.authorization }, redirect: 'error', signal: AbortSignal.timeout(2_500),
+      });
+      const page = callEventsPage.safeParse(await readCallEventsPage(response));
+      if (!page.success) return null;
+
+      const times = new Map<'stream-started' | 'stream-stopped', number>();
+      const now = Date.now();
+      for (const row of page.data.events) {
+        const event = mediaEvent.safeParse(row);
+        if (!event.success) continue;
+        const { url, parameters } = event.data.request;
+        const { stream_event: kind, stream_sid: sid, stream_name: name, account_sid: account, call_sid: call } = parameters;
+        if (url !== binding.statusCallbackUrl || account !== this.accountSid || call !== binding.callSid
+          || sid !== binding.streamSid || name !== binding.streamName) continue;
+        const parsed = mediaEventTime.safeParse(parameters.timestamp);
+        if (kind === 'stream-error' || !parsed.success) return null;
+        const time = Date.parse(parsed.data);
+        const previous = times.get(kind);
+        if (!Number.isFinite(time) || time < admittedAt || time > now || (previous !== undefined && previous !== time)) return null;
+        times.set(kind, time);
+      }
+      const started = times.get('stream-started');
+      const stopped = times.get('stream-stopped');
+      return started !== undefined && stopped !== undefined && started <= stopped ? { endedAt: new Date(stopped) } : null;
     } catch { return null; }
   }
 

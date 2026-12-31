@@ -1,0 +1,2 @@
+ALTER TABLE "call_sessions" ADD COLUMN "voice_runtime" text;--> statement-breakpoint
+ALTER TABLE "call_sessions" ADD CONSTRAINT "call_voice_runtime" CHECK ("call_sessions"."voice_runtime" IN ('sip', 'media-streams'));

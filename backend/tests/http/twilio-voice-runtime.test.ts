@@ -128,7 +128,8 @@ it('admits only signed, provider-verified calls on the configured Media Streams 
       expect(tenantForNumber).toHaveBeenLastCalledWith(to);
       expect(execute).toHaveBeenLastCalledWith({
         tenantId: 'test-workshop', providerProfileRef: 'twilio-ie1', providerIncomingIdentity: response.callSid,
-      }, { binding: { profileRef: 'twilio-ie1', callRef: response.callSid, aiRef: null }, occurredAt, expectedVoiceNumber: to });
+      }, { binding: { profileRef: 'twilio-ie1', callRef: response.callSid, aiRef: null }, occurredAt,
+        expectedVoiceNumber: to, voiceRuntime: 'media-streams' });
     }
     expect(execute).toHaveBeenCalledTimes(2);
 

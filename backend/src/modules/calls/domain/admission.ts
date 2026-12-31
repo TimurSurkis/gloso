@@ -36,6 +36,7 @@ export interface TrustedAdmission {
 export interface VerifiedAdmissionSource {
   readonly binding: Omit<CallLifecycleBinding, 'aiRef'> & { readonly aiRef: string | null };
   readonly occurredAt: Date;
+  readonly voiceRuntime?: 'sip' | 'media-streams';
   /** Configured destination used to resolve the tenant; rechecked under its lock. */
   readonly expectedVoiceNumber?: string;
 }

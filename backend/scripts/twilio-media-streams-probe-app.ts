@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import express from 'express';
-import { attachLocalTwilioMediaStreams } from '../src/http/twilio-media-streams.js';
+import { TransportError } from '../src/http/admin-transport.js';
+import { attachLocalTwilioMediaStreams, twilioMediaStatusPath } from '../src/http/twilio-media-streams.js';
+import { signedTwilioForm } from '../src/http/twilio-voice-routes.js';
 import type { TwilioSignatureConfig } from '../src/http/twilio-voice-routes.js';
 import type { ContactDialogueDependencies } from '../src/infrastructure/twilio-contact-dialogue.js';
 import type { TwilioVoiceApi } from '../src/infrastructure/twilio-voice-api.js';
@@ -18,6 +20,7 @@ export function createMediaStreamsProbe(input: {
   api: Pick<TwilioVoiceApi, 'freshInbound'>;
   speech: Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'>;
   goodbye: Buffer;
+  rejectStatusCallbacks?: boolean;
 }) {
   const app = express();
   app.disable('x-powered-by');
@@ -54,6 +57,18 @@ export function createMediaStreamsProbe(input: {
     async onContactReady() { return { goodbye: Buffer.from(input.goodbye) }; },
   });
   app.get('/health/ready', (_req, res) => res.status(204).end());
+  if (input.rejectStatusCallbacks) {
+    app.post(twilioMediaStatusPath, async (req, res) => {
+      try {
+        const fields = await signedTwilioForm(req, res, input.config, twilioMediaStatusPath);
+        if (fields && !res.destroyed) {
+          res.status(admittedSid !== null && fields.get('CallSid') === admittedSid ? 503 : 403).end();
+        }
+      } catch (error) {
+        if (!res.headersSent && !res.destroyed) res.status(error instanceof TransportError ? error.status : 503).end();
+      }
+    });
+  }
   app.use(media.router);
 
   return {

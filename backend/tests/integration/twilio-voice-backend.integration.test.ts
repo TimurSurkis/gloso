@@ -296,6 +296,9 @@ it('isolates a paused Media Streams workshop and keeps its unconfirmed call bloc
       const streamName = /<Stream [^>]*\bname="([^"]+)"/.exec(xml)?.[1];
       expect(grant).toBeDefined();
       expect(streamName).toBeDefined();
+      const [admittedMedia] = await sessions(mediaTenant);
+      expect(admittedMedia).toMatchObject({ ai_state: 'ADMITTED', voice_runtime: 'media-streams' });
+      expect(await repository.issueCorrelation(admittedMedia.call_id, admittedMedia.start_owner_token)).toBeNull();
       socket = new WebSocket(`ws://127.0.0.1:${mediaPort}${twilioMediaPath}`, { headers: {
         'x-twilio-signature': createHmac('sha1', mediaVoice.TWILIO_AUTH_TOKEN)
           .update(`wss://media.example${twilioMediaPath}`).digest('base64'),
@@ -337,7 +340,7 @@ it('isolates a paused Media Streams workshop and keeps its unconfirmed call bloc
         .toBe('<Response><Hangup/></Response>');
       expect((await inbound(sipPort, voice, mediaCall, mediaVoice.TWILIO_VOICE_NUMBER)).status).toBe(403);
 
-      expect(await sessions(sipTenant)).toMatchObject([{ ai_state: 'ADMITTED', provider_call_ref: parent }]);
+      expect(await sessions(sipTenant)).toMatchObject([{ ai_state: 'ADMITTED', provider_call_ref: parent, voice_runtime: 'sip' }]);
       expect(await sessions(mediaTenant)).toMatchObject([
         { ai_state: 'ACTIVE', provider_call_ref: mediaCall, charged_minutes: null },
         { ai_state: 'REJECTED', provider_call_ref: null, charged_minutes: null },
@@ -349,6 +352,11 @@ it('isolates a paused Media Streams workshop and keeps its unconfirmed call bloc
       await vi.waitFor(async () => expect((await sessions(mediaTenant))[0]).toMatchObject({
         ai_state: 'END_UNCONFIRMED', ai_presence: 'CONNECTED', usage_state: 'PENDING', charged_minutes: null,
       }));
+      const findDialedChild = vi.fn(async () => null);
+      await new RecoverUnboundVoice(repository, { findDialedChild }, apply, reserve).runOnce();
+      expect(findDialedChild.mock.calls).toEqual([[parent]]);
+      expect(await repository.bindProgress(mediaCall, child, new Date())).toBeNull();
+      expect((await sessions(mediaTenant))[0].provider_ai_ref).toBeNull();
       media.close();
       await new Promise<void>((done) => mediaServer.close(() => done()));
 

@@ -131,7 +131,7 @@ export function twilioVoiceRoutes(deps: TwilioVoiceDependencies, isReady: () => 
       if (!tenantId) { res.type('text/xml').send(twilioUnavailableTwiml); return; }
       const binding = { profileRef: twilioVoiceProfile, callRef: sid, aiRef: null };
       const result = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile, providerIncomingIdentity: sid },
-        { binding, occurredAt, expectedVoiceNumber: to });
+        { binding, occurredAt, expectedVoiceNumber: to, voiceRuntime: 'sip' });
       if (!available(res)) return;
       if (result.status === 'DEPENDENCY_UNAVAILABLE') { unavailable(res); return; }
       if (result.status !== 'ADMITTED') {

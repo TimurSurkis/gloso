@@ -24,7 +24,8 @@ export class PgTwilioVoiceRepository {
 
   async bindProgress(parentSid: string, childSid: string, eventAt: Date): Promise<BoundCall | null> {
     const { rows } = await this.pool.query<TrustedCallIdentity>(`SELECT tenant_id AS "tenantId",call_id AS "callId"
-      FROM public.call_sessions WHERE provider_profile_ref=$1 AND provider_call_ref=$2 AND expires_at>clock_timestamp()`,
+      FROM public.call_sessions WHERE provider_profile_ref=$1 AND provider_call_ref=$2
+        AND voice_runtime IS DISTINCT FROM 'media-streams' AND expires_at>clock_timestamp()`,
     [twilioVoiceProfile, parentSid]);
     const identity = rows[0];
     if (!identity) return null;
@@ -33,6 +34,7 @@ export class PgTwilioVoiceRepository {
       const { rows: matched } = await tx.execute<{ child: string | null }>(sql`SELECT provider_ai_ref AS child
         FROM public.call_sessions WHERE tenant_id=${identity.tenantId} AND call_id=${identity.callId}
           AND provider_profile_ref=${twilioVoiceProfile} AND provider_call_ref=${parentSid}
+          AND voice_runtime IS DISTINCT FROM 'media-streams'
           AND expires_at>clock_timestamp() AND ${eventAt.toISOString()}::timestamptz<=clock_timestamp()
           AND ${eventAt.toISOString()}::timestamptz>=first_seen_at-interval '1 second'`);
       if (!matched[0] || (matched[0].child !== null && matched[0].child !== childSid)) return null;
@@ -48,7 +50,8 @@ export class PgTwilioVoiceRepository {
   async issueCorrelation(callId: string, ownerToken: string): Promise<string | null> {
     const { rows } = await this.pool.query<{ keyId: string; owner: string }>(`SELECT idempotency_key_id AS "keyId",
       start_owner_token AS owner FROM public.call_sessions WHERE call_id=$1 AND provider_profile_ref=$2
-        AND provider_call_ref IS NOT NULL AND ai_state='ADMITTED' AND start_owner_token=$3
+        AND provider_call_ref IS NOT NULL AND voice_runtime IS DISTINCT FROM 'media-streams'
+        AND ai_state='ADMITTED' AND start_owner_token=$3
         AND ai_deadline_at>clock_timestamp() AND expires_at>clock_timestamp()`, [callId, twilioVoiceProfile, ownerToken]);
     const row = rows[0];
     return row && this.keys.has('idempotency', row.keyId) ? `${callId}.${this.mac(callId, row.owner, row.keyId).toString('hex')}` : null;
@@ -61,6 +64,7 @@ export class PgTwilioVoiceRepository {
     const { rows } = await this.pool.query<{ keyId: string; owner: string }>(`SELECT idempotency_key_id AS "keyId",
       start_owner_token AS owner FROM public.call_sessions WHERE call_id=$1 AND provider_profile_ref=$2
         AND provider_call_ref IS NOT NULL AND provider_ai_ref IS NOT NULL AND ai_presence='CONNECTED'
+        AND voice_runtime IS DISTINCT FROM 'media-streams'
         AND start_owner_token IS NOT NULL AND expires_at>clock_timestamp()`, [callId, twilioVoiceProfile]);
     const row = rows[0];
     return row && this.matchesCorrelation(callId!, suppliedMac!, row) ? callId! : null;
@@ -83,7 +87,8 @@ export class PgTwilioVoiceRepository {
              AND s.ai_deadline_at>clock_timestamp() AND g.state='BUSY' AND g.call_id=s.call_id) AS active
           FROM public.call_sessions s JOIN public.call_gates g USING (tenant_id) WHERE s.call_id=${callId}
             AND s.tenant_id=${tenantId} AND s.provider_profile_ref=${twilioVoiceProfile} AND s.expires_at>clock_timestamp()
-            AND s.start_owner_token IS NOT NULL AND s.provider_call_ref IS NOT NULL`);
+            AND s.start_owner_token IS NOT NULL AND s.provider_call_ref IS NOT NULL
+            AND s.voice_runtime IS DISTINCT FROM 'media-streams'`);
       const row = sessions[0];
       if (!row || !this.matchesCorrelation(callId!, suppliedMac!, row)) {
         return { outcome: 'FORBIDDEN' };
@@ -102,11 +107,13 @@ export class PgTwilioVoiceRepository {
   }
 
   async unbound(after: string | null) {
+    // Pre-migration SIP sessions have no runtime marker and still need recovery.
     return (await this.pool.query<TrustedCallIdentity & { parentSid: string; endUnconfirmed: boolean }>(
       `SELECT call_id AS "callId",tenant_id AS "tenantId",provider_call_ref AS "parentSid",
         (ai_state='ADMITTED' AND ai_deadline_at<=clock_timestamp()) AS "endUnconfirmed"
       FROM public.call_sessions WHERE provider_profile_ref=$1 AND provider_call_ref IS NOT NULL
-        AND provider_ai_ref IS NULL AND ai_state IN ('ADMITTED','END_UNCONFIRMED')
+         AND provider_ai_ref IS NULL AND ai_state IN ('ADMITTED','END_UNCONFIRMED')
+         AND voice_runtime IS DISTINCT FROM 'media-streams'
         AND expires_at>clock_timestamp() AND ($2::uuid IS NULL OR call_id>$2::uuid) ORDER BY call_id LIMIT 10`,
     [twilioVoiceProfile, after])).rows;
   }

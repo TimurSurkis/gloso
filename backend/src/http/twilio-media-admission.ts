@@ -25,7 +25,7 @@ export function createMediaStreamsAdmission(
     const result = await admit.execute({ tenantId, providerProfileRef: twilioVoiceProfile,
       providerIncomingIdentity: callSid }, {
       binding: { profileRef: twilioVoiceProfile, callRef: callSid, aiRef: null },
-      occurredAt, expectedVoiceNumber: to,
+      occurredAt, expectedVoiceNumber: to, voiceRuntime: 'media-streams',
     });
     if (result.status === 'REJECTED' || result.status === 'DEPENDENCY_UNAVAILABLE'
       || (result.status === 'ADMISSION_REPLAY' && result.aiState === 'REJECTED')) return 'TWILIO_FALLBACK';

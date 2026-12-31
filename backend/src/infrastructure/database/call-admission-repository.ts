@@ -107,7 +107,7 @@ export class PgCallAdmissionRepository implements CallAdmissionRepository {
         const callId = randomUUID();
         const startOwnerToken = randomUUID();
         const aiDeadlineAt = new Date(firstSeen.getTime() + snapshot.maxAiSeconds * 1_000);
-        await insertAdmitted(tx, trusted, writer, callId, startOwnerToken, firstSeen, expiresAt, aiDeadlineAt, source?.binding);
+        await insertAdmitted(tx, trusted, writer, callId, startOwnerToken, firstSeen, expiresAt, aiDeadlineAt);
         const gate = await tx.execute(sql`UPDATE public.call_gates SET state='BUSY',call_id=${callId},lease_until=NULL,
           owner_version=owner_version+1 WHERE tenant_id=${trusted.tenantId} AND state='IDLE'`);
         if (gate.rowCount !== 1) throw new AdmissionError('ADMISSION_FAILED');
@@ -176,12 +176,12 @@ async function insertRejected(tx: TenantTransaction, trusted: TrustedAdmission, 
 }
 
 async function insertAdmitted(tx: TenantTransaction, trusted: TrustedAdmission, writer: AdmissionDigest,
-  callId: string, startOwnerToken: string, firstSeen: Date, expiresAt: Date, aiDeadlineAt: Date,
-  binding: NonNullable<TrustedAdmission['source']>['binding'] | undefined): Promise<void> {
+  callId: string, startOwnerToken: string, firstSeen: Date, expiresAt: Date, aiDeadlineAt: Date): Promise<void> {
+  const { binding, voiceRuntime } = trusted.source ?? {};
   await tx.execute(sql`INSERT INTO public.call_sessions
-    (call_id,tenant_id,provider_profile_ref,admission_key,idempotency_key_id,provider_call_ref,provider_ai_ref,ai_state,ai_presence,usage_state,
+    (call_id,tenant_id,provider_profile_ref,admission_key,idempotency_key_id,provider_call_ref,provider_ai_ref,voice_runtime,ai_state,ai_presence,usage_state,
      charged_minutes,handling_state,first_seen_at,expires_at,ai_deadline_at,start_owner_token,version)
     VALUES (${callId},${trusted.tenantId},${trusted.providerProfileRef},${writer.digest},${writer.keyId},
-      ${binding?.callRef ?? null},${binding?.aiRef ?? null},
+      ${binding?.callRef ?? null},${binding?.aiRef ?? null},${voiceRuntime ?? null},
       'ADMITTED','UNKNOWN','PENDING',NULL,'OPEN',${firstSeen},${expiresAt},${aiDeadlineAt},${startOwnerToken},0)`);
 }

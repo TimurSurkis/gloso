@@ -150,6 +150,7 @@ export const callSessions = pgTable('call_sessions', {
   idempotencyKeyId: text('idempotency_key_id').notNull(),
   providerCallRef: text('provider_call_ref'),
   providerAiRef: text('provider_ai_ref'),
+  voiceRuntime: text('voice_runtime'),
   aiState: text('ai_state').notNull(),
   aiPresence: text('ai_presence').notNull().default('UNKNOWN'),
   usageState: text('usage_state').notNull(),
@@ -171,6 +172,7 @@ export const callSessions = pgTable('call_sessions', {
   usageAlertRecorded: boolean('usage_alert_recorded').notNull().default(false),
 }, (t): PgTableExtraConfigValue[] => [
   check('call_admission_key', sql`octet_length(${t.admissionKey}) = 32`),
+  check('call_voice_runtime', sql`${t.voiceRuntime} IN ('sip', 'media-streams')`),
   check('call_ai_state', sql`${t.aiState} IN ('ADMITTED', 'ACTIVE', 'END_UNCONFIRMED', 'ENDED', 'REJECTED')`),
   check('call_ai_presence', sql`${t.aiPresence} IN ('UNKNOWN', 'CONNECTED', 'NOT_CONNECTED')`),
   check('call_usage_state', sql`${t.usageState} IN ('PENDING', 'SETTLED', 'NOT_APPLICABLE')`),

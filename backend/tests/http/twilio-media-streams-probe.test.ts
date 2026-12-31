@@ -8,7 +8,7 @@ import { twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-me
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import { mediaPeer, streamSid } from '../helpers/signed-media-stream.js';
 
-it('admits only one fresh, signed call from the configured test number', async () => {
+it.each([false, true])('admits only one fresh, signed test call (reject status callbacks: %s)', async (rejectStatusCallbacks) => {
   const origin = 'https://voice.example.test';
   const accountSid = `AC${'1'.repeat(32)}`;
   const caller = '+12025550190';
@@ -22,7 +22,7 @@ it('admits only one fresh, signed call from the configured test number', async (
   const probe = createMediaStreamsProbe({
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: token },
     calledNumber: called, testCaller: caller, api: { freshInbound }, speech: { recognize, synthesize },
-    goodbye: Buffer.from([2]),
+    goodbye: Buffer.from([2]), rejectStatusCallbacks,
   });
   let socket: WebSocket | undefined;
   try {
@@ -75,16 +75,19 @@ it('admits only one fresh, signed call from the configured test number', async (
     await once(socket, 'open');
     peer.start(grant!, streamSid, accountSid, approvedSid);
     await vi.waitFor(() => expect(probe.status()).toMatchObject({ localReady: true }));
-    const callback = (event: string) => post(twilioMediaStatusPath, {
+    const callback = (event: string, signed = true) => post(twilioMediaStatusPath, {
       AccountSid: accountSid, CallSid: approvedSid, StreamSid: streamSid, StreamName: streamName!,
       StreamEvent: event, Timestamp: new Date().toISOString(),
-    });
-    expect((await callback('stream-started')).status).toBe(204);
+    }, signed);
+    expect((await callback('stream-started', false)).status).toBe(403);
+    const expectedStatus = rejectStatusCallbacks ? 503 : 204;
+    expect((await callback('stream-started')).status).toBe(expectedStatus);
     const closed = once(socket, 'close');
     peer.stop();
     await closed;
-    expect((await callback('stream-stopped')).status).toBe(204);
-    expect(probe.status()).toMatchObject({ state: 'COMPARABLE', localDetached: true, twilioStopped: true });
+    expect((await callback('stream-stopped')).status).toBe(expectedStatus);
+    expect(probe.status()).toMatchObject({ state: rejectStatusCallbacks ? 'INCOMPLETE' : 'COMPARABLE',
+      localDetached: true, twilioStarted: !rejectStatusCallbacks, twilioStopped: !rejectStatusCallbacks });
   } finally {
     socket?.terminate();
     await probe.close();

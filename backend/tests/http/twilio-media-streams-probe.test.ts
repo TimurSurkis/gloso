@@ -2,8 +2,11 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { createMediaStreamsProbe } from '../../scripts/twilio-media-streams-probe-app.js';
+import { twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
+import { mediaPeer, streamSid } from '../helpers/signed-media-stream.js';
 
 it('admits only one fresh, signed call from the configured test number', async () => {
   const origin = 'https://voice.example.test';
@@ -21,21 +24,25 @@ it('admits only one fresh, signed call from the configured test number', async (
     calledNumber: called, testCaller: caller, api: { freshInbound }, speech: { recognize, synthesize },
     goodbye: Buffer.from([2]),
   });
+  let socket: WebSocket | undefined;
   try {
     const listening = once(probe.server, 'listening');
     probe.server.listen(0, '127.0.0.1');
     await listening;
     const base = `http://127.0.0.1:${(probe.server.address() as AddressInfo).port}`;
-    async function inbound(sid: string, from = caller, to = called, signed = true) {
-      const body = new URLSearchParams({ AccountSid: accountSid, CallSid: sid, Direction: 'inbound', From: from, To: to });
+    async function post(path: string, fields: Record<string, string>, signed = true) {
+      const body = new URLSearchParams(fields);
       body.sort();
       const canonical = [...body].map(([key, value]) => key + value).join('');
-      const signature = createHmac('sha1', token).update(origin + twilioInboundPath + canonical).digest('base64');
-      const response = await fetch(base + twilioInboundPath, {
+      const signature = createHmac('sha1', token).update(origin + path + canonical).digest('base64');
+      const response = await fetch(base + path, {
         method: 'POST', body, headers: signed ? { 'x-twilio-signature': signature } : {},
       });
       return { status: response.status, xml: await response.text() };
     }
+    const inbound = (sid: string, from = caller, to = called, signed = true) => post(twilioInboundPath, {
+      AccountSid: accountSid, CallSid: sid, Direction: 'inbound', From: from, To: to,
+    }, signed);
 
     expect((await fetch(base + '/health/ready')).status).toBe(204);
     expect(probe.status()).toEqual({ state: 'WAITING_FOR_CALL' });
@@ -56,5 +63,30 @@ it('admits only one fresh, signed call from the configured test number', async (
     expect(JSON.stringify(probe.status())).not.toContain(approvedSid);
     expect(recognize).not.toHaveBeenCalled();
     expect(synthesize).not.toHaveBeenCalled();
-  } finally { await probe.close(); }
+
+    const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(accepted.xml)?.[1];
+    const streamName = /name="(gloso-[a-f0-9]{32})"/.exec(accepted.xml)?.[1];
+    expect(grant).toBeDefined();
+    expect(streamName).toBeDefined();
+    socket = new WebSocket(base.replace('http:', 'ws:') + twilioMediaPath, { headers: {
+      'x-twilio-signature': createHmac('sha1', token).update(`wss://voice.example.test${twilioMediaPath}`).digest('base64'),
+    } });
+    const peer = mediaPeer(socket);
+    await once(socket, 'open');
+    peer.start(grant!, streamSid, accountSid, approvedSid);
+    await vi.waitFor(() => expect(probe.status()).toMatchObject({ localReady: true }));
+    const callback = (event: string) => post(twilioMediaStatusPath, {
+      AccountSid: accountSid, CallSid: approvedSid, StreamSid: streamSid, StreamName: streamName!,
+      StreamEvent: event, Timestamp: new Date().toISOString(),
+    });
+    expect((await callback('stream-started')).status).toBe(204);
+    const closed = once(socket, 'close');
+    peer.stop();
+    await closed;
+    expect((await callback('stream-stopped')).status).toBe(204);
+    expect(probe.status()).toMatchObject({ state: 'COMPARABLE', localDetached: true, twilioStopped: true });
+  } finally {
+    socket?.terminate();
+    await probe.close();
+  }
 });

@@ -62,10 +62,12 @@ export function createMediaStreamsProbe(input: {
       if (admittedSid === null) return { state: pending ? 'VERIFYING' : 'WAITING_FOR_CALL' };
       const timing = media.streamTiming(admittedSid);
       if (!timing) return { state: 'OBSERVATION_UNAVAILABLE' };
-      const { state, localReadyAt, localDetachedAt, detachReason, twilioStartedAt, twilioStoppedAt, twilioReportedError } = timing;
+      const { state, localReadyAt, localDetachedAt, detachReason, socketClose,
+        twilioStartedAt, twilioStoppedAt, twilioReportedError } = timing;
       return {
         state,
         detachReason,
+        socketClose,
         localReady: localReadyAt !== null,
         localDetached: localDetachedAt !== null,
         twilioStarted: twilioStartedAt !== null,

@@ -60,10 +60,10 @@ export function mediaPeer(socket: WebSocket) {
     },
     speak,
     sayYes() {
-      speak(Buffer.alloc(480, 1));
+      speak(Buffer.alloc(1280, 1));
     },
     enterDigits(value: string) {
-      for (const digit of value) send('dtmf', { dtmf: { track: 'inbound_track', digit } });
+      for (const digit of value) send('dtmf', { dtmf: { track: 'inbound', digit } });
     },
     stop(sid = streamSid) {
       send('stop', { stop: { accountSid, callSid } }, sid);

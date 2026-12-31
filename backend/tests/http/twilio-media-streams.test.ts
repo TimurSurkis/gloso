@@ -78,12 +78,13 @@ it('fails closed on a repeated start or any authenticated stream identity mismat
 });
 
 it('fails closed on duplicate or out-of-order WebSocket sequence numbers', async () => {
-  await withCall({}, async ({ socket }) => {
+  await withCall({}, async ({ socket, timing }) => {
     const closed = once(socket, 'close');
     // The start frame was sequence 1; replaying that sequence is a protocol violation.
     socket.send(JSON.stringify({ event: 'mark', streamSid,
       sequenceNumber: '1', mark: { name: 'stale' } }));
     expect((await closed)[0]).toBe(1008);
+    expect(timing()?.socketClose).toEqual({ localCode: 1008, peerCode: null, rejectedCheck: 'SEQUENCE' });
   });
 });
 
@@ -271,7 +272,7 @@ async function checkCallerBooking(status: string, notice: string, options: { spe
     actionUseCases: { availability, book, relay },
   }, async ({ socket, peer, callback, admit, grant }) => {
     async function say(text: string) {
-      const clip = fixtureSpeech ? await fixtureSpeech(text) : Buffer.alloc(480, 1);
+      const clip = fixtureSpeech ? await fixtureSpeech(text) : Buffer.alloc(1280, 1);
       try { peer.speak(clip); }
       finally { clip.fill(0); }
     }
@@ -607,7 +608,7 @@ it.each([true, false])('requires a separate answer after the unknown-service Rel
     actionUseCases: { book, relay, availability: async () => ({ status: 200,
       body: { status: 'RELAY_REQUIRED', reason: 'UNKNOWN_SERVICE', relay_token: 'proof' } }) },
   }, async ({ socket, peer }) => {
-    const say = () => peer.speak(Buffer.alloc(480, 2));
+    const say = (samples = 480) => peer.speak(Buffer.alloc(samples, 2));
     await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
     peer.acknowledge(peer.marks[0]!);
     say(); // Confirm the contact.
@@ -629,7 +630,7 @@ it.each([true, false])('requires a separate answer after the unknown-service Rel
     expect(relay).not.toHaveBeenCalled();
 
     const previousClears = peer.clears;
-    say(); // Interrupt the confirmation with a premature "yes".
+    say(1280); // Interrupt the confirmation with a premature "yes".
     peer.acknowledge(peer.marks[2]!);
     await vi.waitFor(() => expect(peer.marks).toHaveLength(4));
     expect(peer.clears).toBe(previousClears + 1);
@@ -961,8 +962,9 @@ it('binds signed callbacks to WebSocket readiness before greeting and separates 
   let release!: (clip: Buffer) => void;
   const greeting = new Promise<Buffer>((resolve) => { release = resolve; });
   const synthesize = vi.fn(() => greeting);
+  const onStreamStopped = vi.fn<NonNullable<MediaStreamsDependencies['onStreamStopped']>>();
   try {
-    await withCall({ synthesize }, async ({ socket, peer, xml, grant, timing, callback }) => {
+    await withCall({ synthesize, onStreamStopped }, async ({ socket, peer, xml, grant, timing, callback }) => {
       expect(xml).toContain(`statusCallback="${origin}${twilioMediaStatusPath}" statusCallbackMethod="POST"`);
       const start = new Date(Date.now() - 1500);
       expect(await callback('stream-started', start.toISOString(), {}, false)).toBe(403);
@@ -984,6 +986,7 @@ it('binds signed callbacks to WebSocket readiness before greeting and separates 
       const stop = new Date(Date.now() + 200);
       expect(await callback('stream-stopped', stop.toISOString())).toBe(204);
       expect((await stopped)[0]).toBe(1000);
+      expect(onStreamStopped).toHaveBeenCalledOnce();
       expect(timing()).toBeNull();
       expect(await callback('stream-stopped', stop.toISOString())).toBe(403);
     }, false);

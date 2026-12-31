@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { encodeMuLaw } from '../../src/infrastructure/mu-law.js';
 import { startContactDialogue } from '../../src/infrastructure/twilio-contact-dialogue.js';
 
 it.each(['confirmation', 'abort error'] as const)('clears audio at disconnect and ignores a late %s', async (outcome) => {
@@ -34,7 +35,7 @@ it.each(['confirmation', 'abort error'] as const)('clears audio at disconnect an
   expect(fail).not.toHaveBeenCalled();
 });
 
-it('ignores a mark returned by clear while a newer prompt is playing', async () => {
+it('ignores background sounds and late marks but still lets speech interrupt playback', async () => {
   const play = vi.fn((_audio: Buffer, _mark: string) => {});
   const clear = vi.fn();
   const onContactReady = vi.fn();
@@ -47,18 +48,45 @@ it('ignores a mark returned by clear while a newer prompt is playing', async () 
   });
   try {
     await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
-    dialogue.media(Buffer.alloc(480, 1));
+    for (let frame = 0; frame < 50; frame++) dialogue.media(Buffer.alloc(160, encodeMuLaw(400)));
+    dialogue.media(Buffer.alloc(800, 2)); // A loud 100 ms knock should not interrupt.
+    dialogue.media(Buffer.alloc(160, 0xff));
+    expect(clear).not.toHaveBeenCalled();
+    expect(recognize).not.toHaveBeenCalled();
+
+    dialogue.media(Buffer.alloc(1120, 1));
     dialogue.media(Buffer.alloc(1600, 0xff));
     dialogue.media(Buffer.alloc(1600, 0xff));
     await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
     expect(clear).toHaveBeenCalledOnce();
 
     dialogue.mark(play.mock.calls[0]![1]);
-    dialogue.media(Buffer.alloc(480, 2));
+    dialogue.media(Buffer.alloc(1120, 2));
     expect(clear).toHaveBeenCalledTimes(2);
     dialogue.media(Buffer.alloc(1600, 0xff));
     dialogue.media(Buffer.alloc(1600, 0xff));
     await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+  } finally { dialogue.close(); }
+});
+
+it('still recognizes a quiet answer after playback', async () => {
+  const play = vi.fn((_audio: Buffer, _mark: string) => {});
+  const recognize = vi.fn(async () => 'Tak.');
+  const onContactReady = vi.fn();
+  const dialogue = startContactDialogue({
+    call: { tenantId: 'tenant', callId: 'call', binding: 'binding' },
+    streamSid: 'stream', from: '+12025550190', allowedCountries: null,
+    deps: { recognize, synthesize: async () => Buffer.from([1]), onContactReady },
+    play, clear: vi.fn(), end: vi.fn(), fail: () => { throw new Error('DIALOGUE_FAILED'); },
+  });
+  try {
+    await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+    dialogue.mark(play.mock.calls[0]![1]);
+    dialogue.media(Buffer.alloc(1280, encodeMuLaw(400)));
+    dialogue.media(Buffer.alloc(1600, 0xff));
+    dialogue.media(Buffer.alloc(1600, 0xff));
+    await vi.waitFor(() => expect(onContactReady).toHaveBeenCalledOnce());
+    expect(recognize).toHaveBeenCalledOnce();
   } finally { dialogue.close(); }
 });
 

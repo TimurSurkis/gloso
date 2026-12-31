@@ -530,9 +530,8 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
           async say(byte: number, rest = byte) {
             const fixture = corpus.get(byte);
             if (!fixture) {
-              sendAudio(Buffer.alloc(160, byte));
-              sendAudio(Buffer.alloc(160, rest));
-              sendAudio(Buffer.alloc(160, rest));
+               sendAudio(Buffer.alloc(160, byte));
+               for (let i = 0; i < 6; i++) sendAudio(Buffer.alloc(160, rest));
               for (let i = 0; i < 20; i++) sendAudio(Buffer.alloc(160, 0xff));
               return performance.now();
             }
@@ -549,7 +548,7 @@ describe('HTTP Tools (Option A): trusted context + INCOMPLETE_REQUEST, isolated 
             return startedAt + speechEnd / 8;
           },
           press(keys: string, sid = streamSid) {
-            for (const digit of keys) emit('dtmf', { streamSid: sid, dtmf: { track: 'inbound_track', digit } });
+            for (const digit of keys) emit('dtmf', { streamSid: sid, dtmf: { track: 'inbound', digit } });
           },
         };
       }

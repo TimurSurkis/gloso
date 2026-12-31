@@ -1,5 +1,15 @@
 type StreamEvent = 'stream-started' | 'stream-stopped' | 'stream-error';
-export type StreamDetachReason = 'CALLER_STOP' | 'LOCAL_HANGUP' | 'DEADLINE' | 'SOCKET_LOST' | 'ERROR';
+export type StreamDetachReason = 'CALLER_STOP' | 'LOCAL_HANGUP' | 'DEADLINE' | 'SOCKET_LOST' | 'ERROR' | 'PROTOCOL_REJECTED';
+export type StreamFrameCheck =
+  | 'BINARY' | 'JSON' | 'CONNECTED' | 'START' | 'START_BINDING' | 'DUPLICATE_START'
+  | 'STREAM_ID' | 'ENVELOPE' | 'SEQUENCE' | 'MEDIA' | 'MEDIA_SIZE' | 'DTMF'
+  | 'MARK' | 'STOP' | 'EVENT' | 'DIALOGUE' | 'HANDSHAKE_TIMEOUT';
+
+type SocketClose = Readonly<{
+  localCode: number | null;
+  peerCode: number | null;
+  rejectedCheck: StreamFrameCheck | null;
+}>;
 
 type ProviderTiming = {
   startedAt: number | null;
@@ -15,6 +25,7 @@ export function trackTwilioStreamTiming() {
   let readyAt: number | null = null;
   let detachedAt: number | null = null;
   let detachReason: StreamDetachReason | null = null;
+  let socketClose: SocketClose | null = null;
 
   return {
     bind(sid: string) {
@@ -24,10 +35,11 @@ export function trackTwilioStreamTiming() {
       callbacks.clear();
       if (observed) callbacks.set(sid, observed);
     },
-    detach(reason: StreamDetachReason) {
-      if (readyAt === null || detachedAt !== null) return;
+    detach(reason: StreamDetachReason, details: SocketClose) {
+      if (detachedAt !== null) return;
       detachedAt = Date.now();
       detachReason = reason;
+      socketClose = details;
     },
     observe(sid: string, event: StreamEvent, occurredAt: number): boolean {
       if (boundSid !== null && boundSid !== sid) return false;
@@ -65,6 +77,7 @@ export function trackTwilioStreamTiming() {
         localReadyAt: readyAt,
         localDetachedAt: detachedAt,
         detachReason,
+        socketClose,
         twilioStartedAt,
         twilioStoppedAt,
         twilioReportedError: observed?.reportedError ?? false,
@@ -76,6 +89,7 @@ export function trackTwilioStreamTiming() {
       readyAt = null;
       detachedAt = null;
       detachReason = null;
+      socketClose = null;
     },
   };
 }

@@ -11,7 +11,7 @@ function keypad(contact: TwilioContactInput) {
     let result;
     for (const digit of keys) {
       result = contact.receive({ event: 'dtmf', streamSid, sequenceNumber: String(++sequence),
-        dtmf: { track: 'inbound_track', digit } });
+        dtmf: { track: 'inbound', digit } });
     }
     return result;
   };

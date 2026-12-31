@@ -3,11 +3,16 @@ import { contactCountryAllowed, normalizeContactPhone } from '../modules/calls/a
 import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { ToolRequestInvalid } from '../modules/calls/domain/tool-request.js';
 
+export const twilioInboundDtmf = z.object({
+  track: z.enum(['inbound', 'inbound_track']),
+  digit: z.string().regex(/^[0-9*#]$/),
+});
+
 const dtmfMessage = z.object({
   event: z.literal('dtmf'),
   streamSid: z.string(),
   sequenceNumber: z.string().regex(/^[1-9]\d{0,14}$/).transform(Number),
-  dtmf: z.object({ track: z.literal('inbound_track'), digit: z.string().regex(/^[0-9*#]$/) }),
+  dtmf: twilioInboundDtmf,
 });
 
 type ContactState = 'CONFIRM_CALLER_ID' | 'ENTER_CONTACT' | 'CONTACT_READY' | 'CLOSED';

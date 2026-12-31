@@ -5,8 +5,9 @@ import { Router } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { startContactDialogue, type ContactDialogueDependencies } from '../infrastructure/twilio-contact-dialogue.js';
+import { twilioInboundDtmf } from '../infrastructure/twilio-contact-input.js';
 import type { CallLocalVoiceContext } from '../infrastructure/call-local-voice-action-port.js';
-import { trackTwilioStreamTiming, type StreamDetachReason } from '../infrastructure/twilio-stream-timing.js';
+import { trackTwilioStreamTiming, type StreamDetachReason, type StreamFrameCheck } from '../infrastructure/twilio-stream-timing.js';
 import { twilioCallSid, xmlAttribute } from '../infrastructure/twilio-voice-api.js';
 import type { CallContext } from '../modules/calls/domain/call-context.js';
 import { TransportError } from './admin-transport.js';
@@ -46,7 +47,7 @@ const inboundMedia = z.object({ media: z.object({
   payload: z.string().min(4).max(2136).regex(/^[A-Za-z0-9+/]+={0,2}$/),
 }) });
 const markMessage = z.object({ mark: z.object({ name: z.string() }) });
-const dtmfFrame = z.object({ dtmf: z.object({ track: z.literal('inbound_track'), digit: z.string().regex(/^[0-9*#]$/) }) });
+const dtmfFrame = z.object({ dtmf: twilioInboundDtmf });
 const stopMessage = z.object({ stop: z.object({ accountSid: z.string(), callSid: z.string() }) });
 const hangupTwiml = '<Response><Hangup/></Response>';
 const callbackTimestamp = z.iso.datetime({ offset: true });
@@ -120,13 +121,15 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
 
   async function settleIfProven(grant: StreamGrant) {
     if (grant.settlement !== null) return grant.settlement;
+    const recordStop = deps.onStreamStopped;
+    if (!recordStop) return; // A transport-only probe retains its timing observations until expiry.
     const evidence = grant.providerEvidence;
     const context = grant.context;
     if (!grant.readyApplied || grant.terminalApplied || evidence.conflicted || context === null || evidence.streamSid !== context.streamSid
       || evidence.startedAt === null || evidence.stoppedAt === null || evidence.stoppedAt < evidence.startedAt) return;
     const stoppedAt = new Date(evidence.stoppedAt);
     grant.settlement = (async () => {
-      await deps.onStreamStopped?.(context, stoppedAt);
+      await recordStop(context, stoppedAt);
       grant.terminalApplied = true;
       if (grant.close !== null) grant.close();
       // An orderly end still needs a hangup-only reply when Twilio resumes TwiML.
@@ -280,17 +283,18 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
     let timing: StreamGrant['timing'] | undefined;
     let lastSequence = 0;
     let finished = false;
-    let deadline = setTimeout(() => finish(1008), twilioMediaStreamLimits.handshakeTimeoutMs);
+    let deadline = setTimeout(() => rejectFrame('HANDSHAKE_TIMEOUT'), twilioMediaStreamLimits.handshakeTimeoutMs);
     deadline.unref();
 
-    function finish(code?: number, reason: StreamDetachReason = 'SOCKET_LOST') {
+    function finish(code?: number, reason: StreamDetachReason = 'SOCKET_LOST', rejectedCheck?: StreamFrameCheck,
+      peerCode?: number) {
       if (finished) return;
       finished = true;
       clearTimeout(deadline);
       if (streamSid !== null) activeStreams.delete(streamSid);
       const context = trusted;
       try {
-        timing?.detach(reason);
+        timing?.detach(reason, { localCode: code ?? null, peerCode: peerCode ?? null, rejectedCheck: rejectedCheck ?? null });
         dialogue?.close();
         if (context !== null) {
           try {
@@ -321,24 +325,28 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         if (code !== undefined) socket.close(code);
       }
     }
-    socket.once('close', () => finish());
+    function rejectFrame(check: StreamFrameCheck) {
+      finish(1008, 'PROTOCOL_REJECTED', check);
+    }
+
+    socket.once('close', (code) => finish(undefined, 'SOCKET_LOST', undefined, code));
     socket.on('error', () => finish(1011, 'ERROR'));
     socket.on('message', (raw, binary) => {
       if (finished) return;
-      if (binary) { finish(1008); return; }
+      if (binary) { rejectFrame('BINARY'); return; }
       let message: unknown;
       try { message = JSON.parse(raw.toString()); }
-      catch { finish(1008); return; }
+      catch { rejectFrame('JSON'); return; }
 
       if (!connected) {
         connected = z.object({ event: z.literal('connected'), protocol: z.literal('Call'),
           version: z.literal('1.0.0') }).safeParse(message).success;
-        if (!connected) finish(1008);
+        if (!connected) rejectFrame('CONNECTED');
         return;
       }
       if (!dialogue) {
         const parsed = startMessage.safeParse(message);
-        if (!parsed.success) { finish(1008); return; }
+        if (!parsed.success) { rejectFrame('START'); return; }
         const { start } = parsed.data;
         const grant = grants.get(start.callSid);
         if (!grant?.pending || grant.admission.expiresAt <= Date.now() ||
@@ -347,7 +355,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           || (grant.providerEvidence.streamSid !== null && grant.providerEvidence.streamSid !== start.streamSid) ||
           activeStreams.has(start.streamSid) || !timingSafeEqual(
             Buffer.from(grant.pending.token), Buffer.from(start.customParameters.streamGrant))) {
-          finish(1008); return;
+          rejectFrame('START_BINDING'); return;
         }
         const { from } = grant.pending;
         lastSequence = parsed.data.sequenceNumber;
@@ -401,7 +409,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           // Closing <Connect><Stream> resumes TwiML at the signed end route.
           end: () => finish(1000, 'LOCAL_HANGUP'),
           fail: () => finish(1011, 'ERROR'),
-          reject: () => finish(1008),
+           reject: () => rejectFrame('DIALOGUE'),
           });
         } catch { finish(1011, 'ERROR'); return; }
         return;
@@ -411,35 +419,35 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
       // framing would otherwise be ignored as an ordinary sequence event.
       if (typeof message === 'object' && message !== null && 'event' in message
         && (message as { event?: unknown }).event === 'start') {
-        finish(1008);
+        rejectFrame('DUPLICATE_START');
         return;
       }
 
       if (typeof message === 'object' && message !== null && 'streamSid' in message
         && (message as { streamSid?: unknown }).streamSid !== streamSid) {
-        finish(1008);
+        rejectFrame('STREAM_ID');
         return;
       }
 
       const parsed = streamMessage.safeParse(message);
-      if (!parsed.success) { finish(1008); return; }
-      if (parsed.data.streamSid !== streamSid) { finish(1008); return; }
-      if (parsed.data.sequenceNumber <= lastSequence) { finish(1008); return; }
+      if (!parsed.success) { rejectFrame('ENVELOPE'); return; }
+      if (parsed.data.streamSid !== streamSid) { rejectFrame('STREAM_ID'); return; }
+      if (parsed.data.sequenceNumber <= lastSequence) { rejectFrame('SEQUENCE'); return; }
       lastSequence = parsed.data.sequenceNumber;
       switch (parsed.data.event) {
         case 'media': {
           const media = inboundMedia.safeParse(message);
-          if (!media.success) { finish(1008); return; }
+          if (!media.success) { rejectFrame('MEDIA'); return; }
           const frame = Buffer.from(media.data.media.payload, 'base64');
           try {
-            if (frame.length === 0 || frame.length > 1600) finish(1008);
+            if (frame.length === 0 || frame.length > 1600) rejectFrame('MEDIA_SIZE');
             else dialogue.media(frame);
           } catch { finish(1011, 'ERROR'); }
           finally { frame.fill(0); }
           return;
         }
         case 'dtmf':
-          if (!dtmfFrame.safeParse(message).success) finish(1008);
+          if (!dtmfFrame.safeParse(message).success) rejectFrame('DTMF');
           else {
             try { dialogue.dtmf(message); }
             catch { finish(1011, 'ERROR'); }
@@ -447,7 +455,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
           return;
         case 'mark': {
           const mark = markMessage.safeParse(message);
-          if (!mark.success) finish(1008);
+          if (!mark.success) rejectFrame('MARK');
           else {
             try { dialogue.mark(mark.data.mark.name); }
             catch { finish(1011, 'ERROR'); }
@@ -457,11 +465,11 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         case 'stop': {
           const stop = stopMessage.safeParse(message);
           if (!stop.success || stop.data.stop.callSid !== callSid
-            || stop.data.stop.accountSid !== config.TWILIO_ACCOUNT_SID) finish(1008);
+            || stop.data.stop.accountSid !== config.TWILIO_ACCOUNT_SID) rejectFrame('STOP');
           else finish(1000, 'CALLER_STOP');
           return;
         }
-        default: finish(1008);
+        default: rejectFrame('EVENT');
       }
     });
   }

@@ -1,14 +1,16 @@
+import { fork } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import { expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { readConfig } from '../../src/config.js';
 import { createApp } from '../../src/http/app.js';
 import { createMediaStreamsAdmission } from '../../src/http/twilio-media-admission.js';
-import { attachLocalTwilioMediaStreams, twilioMediaPath } from '../../src/http/twilio-media-streams.js';
+import { attachLocalTwilioMediaStreams, twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-media-streams.js';
 import type { TwilioVoiceDependencies } from '../../src/http/twilio-voice-routes.js';
 import { toolsFinishPath, twilioInboundPath, twilioProgressPath, twilioToolTransportVerifier } from '../../src/http/twilio-voice-routes.js';
 import { AesGcmAuditCodec } from '../../src/infrastructure/audit-codec.js';
@@ -108,7 +110,112 @@ const child = `CA${'6'.repeat(32)}`;
 const competingParent = `CA${'7'.repeat(32)}`;
 const inactivePilotParent = `CA${'9'.repeat(32)}`;
 
-it('pauses one Media Streams workshop while its active call and a separate SIP workshop keep working', async () => {
+function signedPost(port: number, route: typeof voice, path: string, fields: Record<string, string>) {
+  const body = new URLSearchParams(fields);
+  body.sort();
+  const hmac = createHmac('sha1', route.TWILIO_AUTH_TOKEN).update(route.TWILIO_PUBLIC_ORIGIN + path);
+  for (const [key, value] of body) hmac.update(key).update(value);
+  return fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body,
+    headers: { 'x-twilio-signature': hmac.digest('base64') } });
+}
+
+it('keeps Media Streams usage unresolved after SIGKILL and blocks a new call after the deadline', async () => {
+  await withAdmissionFixture(async ({ makeTenant, client, fixture, sessions, gate, alerts, config: keyring, keys }) => {
+    const tenantId = await makeTenant({ usedMinutes: 5 });
+    await client.query('UPDATE tenant_config SET voice_profile_ref=$1 WHERE tenant_id=$2', [twilioVoiceProfile, tenantId]);
+    await registerAuditKey(client, keys.writerId('audit'));
+    const provider = createServer((req, res) => {
+      const sid = req.url?.match(/\/(CA[a-f0-9]{32})\.json$/)?.[1];
+      if (sid !== parent && sid !== competingParent) { res.writeHead(404).end(); return; }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ sid, account_sid: voice.TWILIO_ACCOUNT_SID, parent_call_sid: null,
+        direction: 'inbound', status: 'in-progress', date_created: new Date().toISOString(),
+        from: voice.TWILIO_TEST_CALLER_NUMBER, to: voice.TWILIO_VOICE_NUMBER }));
+    });
+    await new Promise<void>((done) => provider.listen(0, '127.0.0.1', done));
+    const workers: { child: ReturnType<typeof fork>; exited: Promise<unknown[]> }[] = [];
+    async function startWorker() {
+      const child = fork(fileURLToPath(new URL('../helpers/media-streams-worker.ts', import.meta.url)), [], {
+        execArgv: ['--import', 'tsx'],
+        env: {
+          PATH: process.env.PATH, NODE_ENV: 'test', PROVIDER_MODE: 'twilio', VOICE_RUNTIME: 'media-streams',
+          ADMIN_API_TOKEN: '1'.repeat(64), TWILIO_ACCOUNT_SID: voice.TWILIO_ACCOUNT_SID,
+          TWILIO_AUTH_TOKEN: voice.TWILIO_AUTH_TOKEN, TWILIO_PUBLIC_ORIGIN: voice.TWILIO_PUBLIC_ORIGIN,
+          TWILIO_VOICE_NUMBER: voice.TWILIO_VOICE_NUMBER, TWILIO_TEST_CALLER_NUMBER: voice.TWILIO_TEST_CALLER_NUMBER,
+          TEST_DATABASE_NAME: fixture.databaseName, TEST_DATABASE_SOCKET: fixture.socketDirectory,
+          TEST_KEYRING: JSON.stringify(keyring),
+          TEST_TWILIO_ORIGIN: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`,
+        },
+      });
+      const exited = once(child, 'exit');
+      workers.push({ child, exited });
+      const port = await Promise.race([
+        once(child, 'message', { signal: AbortSignal.timeout(10_000) }).then(([value]) => value as number),
+        exited.then(() => { throw new Error('MEDIA_TEST_WORKER_EXITED'); }),
+      ]);
+      return { child, exited, port };
+    }
+    const inbound = (port: number, sid: string) => signedPost(port, voice, twilioInboundPath, {
+      AccountSid: voice.TWILIO_ACCOUNT_SID, CallSid: sid, Direction: 'inbound',
+      From: voice.TWILIO_TEST_CALLER_NUMBER, To: voice.TWILIO_VOICE_NUMBER,
+    });
+    let socket: WebSocket | undefined;
+    try {
+      const first = await startWorker();
+      const response = await inbound(first.port, parent);
+      expect(response.status).toBe(200);
+      const xml = await response.text();
+      const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)?.[1];
+      const name = /<Stream [^>]*\bname="([^"]+)"/.exec(xml)?.[1];
+      expect(grant).toBeDefined();
+      expect(name).toBeDefined();
+      const callback = (port: number, event: string) => signedPost(port, voice, twilioMediaStatusPath, {
+        AccountSid: voice.TWILIO_ACCOUNT_SID, CallSid: parent, StreamSid: streamSid, StreamName: name!,
+        StreamEvent: event, Timestamp: new Date().toISOString(),
+      });
+      socket = new WebSocket(`ws://127.0.0.1:${first.port}${twilioMediaPath}`, { headers: {
+        'x-twilio-signature': createHmac('sha1', voice.TWILIO_AUTH_TOKEN)
+          .update(`${voice.TWILIO_PUBLIC_ORIGIN.replace(/^https:/, 'wss:')}${twilioMediaPath}`).digest('base64'),
+      } });
+      const peer = mediaPeer(socket);
+      await once(socket, 'open');
+      peer.start(grant!, streamSid, voice.TWILIO_ACCOUNT_SID, parent);
+      await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
+      expect((await callback(first.port, 'stream-started')).status).toBe(204);
+      expect(await sessions(tenantId)).toMatchObject([{ ai_state: 'ACTIVE', ai_presence: 'CONNECTED' }]);
+
+      const closed = once(socket, 'close');
+      first.child.kill('SIGKILL');
+      expect(await first.exited).toEqual([null, 'SIGKILL']);
+      expect((await closed)[0]).toBe(1006);
+      expect(await sessions(tenantId)).toMatchObject([{ ai_state: 'ACTIVE', usage_state: 'PENDING' }]);
+
+      const restarted = await startWorker();
+      expect((await callback(restarted.port, 'stream-stopped')).status).toBe(403);
+      // Move only the stored deadline in the isolated database instead of waiting three minutes.
+      await client.query("UPDATE call_sessions SET ai_deadline_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1", [tenantId]);
+      const next = await inbound(restarted.port, competingParent);
+      expect(next.status).toBe(503);
+      expect(await next.text()).toBe('');
+      const rows = await sessions(tenantId);
+      expect(rows).toMatchObject([
+        { ai_state: 'END_UNCONFIRMED', ai_presence: 'CONNECTED', usage_state: 'PENDING', charged_minutes: null },
+        { ai_state: 'REJECTED', charged_minutes: null },
+      ]);
+      expect(await gate(tenantId)).toMatchObject({ state: 'BUSY', call_id: rows[0].call_id });
+      expect(await alerts(tenantId)).toMatchObject([{ category: 'AI_RECOVERY_REQUIRED', code: 'AI_END_UNCONFIRMED' }]);
+      expect((await client.query('SELECT used_minutes::text FROM pilot_usage WHERE tenant_id=$1', [tenantId])).rows[0])
+        .toEqual({ used_minutes: '5' });
+    } finally {
+      socket?.terminate();
+      for (const { child } of workers) if (child.connected) child.disconnect();
+      await Promise.all(workers.map(({ exited }) => exited));
+      await new Promise<void>((done) => provider.close(() => done()));
+    }
+  });
+});
+
+it('isolates a paused Media Streams workshop and keeps its unconfirmed call blocked after transport restart', async () => {
   await withAdmissionFixture(async ({ makeTenant, admit, client, pool, fixture, sessions, gate, keys }) => {
     const sipTenant = await makeTenant();
     const mediaTenant = await makeTenant({ usedMinutes: 5 });
@@ -124,10 +231,12 @@ it('pauses one Media Streams workshop while its active call and a separate SIP w
     const mediaVoice = mediaConfig.twilioVoice!;
     const mediaCall = `CA${'a'.repeat(32)}`;
     const pausedCall = `CA${'b'.repeat(32)}`;
+    const nextCall = `CA${'c'.repeat(32)}`;
     const destinations = new Map([
       [parent, voice.TWILIO_VOICE_NUMBER],
       [mediaCall, mediaVoice.TWILIO_VOICE_NUMBER],
       [pausedCall, mediaVoice.TWILIO_VOICE_NUMBER],
+      [nextCall, mediaVoice.TWILIO_VOICE_NUMBER],
     ]);
     const api = new TwilioVoiceApi(voice.TWILIO_ACCOUNT_SID, voice.TWILIO_AUTH_TOKEN, async (url) => {
       const sid = String(url).match(/\/(CA[a-f0-9]{32})\.json$/)?.[1];
@@ -142,21 +251,32 @@ it('pauses one Media Streams workshop while its active call and a separate SIP w
     const dependencies = { api, repository, admit, apply, reserve };
     const admission = vi.spyOn(admit, 'execute');
     const isReady = () => true;
-    const mediaRouter = Router();
-    const mediaServer = createServer(createApp({ config: mediaConfig, isReady, reportInternalError: vi.fn(),
-      twilioVoice: { ...dependencies, config: mediaVoice }, twilioMediaStreams: mediaRouter }));
     const onContactReady = vi.fn(async () => {});
-    const media = attachLocalTwilioMediaStreams(mediaServer, {
-      config: mediaVoice, admit: createMediaStreamsAdmission({ ...dependencies, config: mediaVoice }, isReady),
-      recognize: async () => 'Tak.', synthesize: async () => Buffer.from([1]), onContactReady,
-      async onReady({ tenantId, callId }, startedAt) {
-        await apply.execute({ tenantId, callId }, { type: 'CONNECTED', startedAt }, await reserve());
-      },
-    });
-    mediaRouter.use(media.router);
+    function createMediaServer(lifecycle: ApplyAiFacts) {
+      const router = Router();
+      const server = createServer(createApp({ config: mediaConfig, isReady, reportInternalError: vi.fn(),
+        twilioVoice: { ...dependencies, apply: lifecycle, config: mediaVoice }, twilioMediaStreams: router }));
+      const transport = attachLocalTwilioMediaStreams(server, {
+        config: mediaVoice, admit: createMediaStreamsAdmission({ ...dependencies, config: mediaVoice }, isReady),
+        recognize: async () => 'Tak.', synthesize: async () => Buffer.from([1]), onContactReady,
+        async onReady({ tenantId, callId }, startedAt) {
+          await lifecycle.execute({ tenantId, callId }, { type: 'CONNECTED', startedAt }, await reserve());
+        },
+        async onUnconfirmedEnd({ tenantId, callId }) {
+          await lifecycle.execute({ tenantId, callId }, { type: 'END_UNCONFIRMED' }, await reserve());
+        },
+        async onStreamStopped({ tenantId, callId }, endedAt) {
+          await lifecycle.execute({ tenantId, callId }, { type: 'ENDED', presence: 'UNKNOWN', endedAt }, await reserve());
+        },
+      });
+      router.use(transport.router);
+      return { server, transport };
+    }
+    const { server: mediaServer, transport: media } = createMediaServer(apply);
     const sipServer = createServer(createApp({ config, isReady, reportInternalError: vi.fn(),
       twilioVoice: { ...dependencies, config: voice } }));
     let socket: WebSocket | undefined;
+    let restarted: ReturnType<typeof createMediaServer> | undefined;
     try {
       for (const server of [mediaServer, sipServer]) {
         const listening = once(server, 'listening');
@@ -166,18 +286,16 @@ it('pauses one Media Streams workshop while its active call and a separate SIP w
       const mediaPort = (mediaServer.address() as AddressInfo).port;
       const sipPort = (sipServer.address() as AddressInfo).port;
       function inbound(port: number, route: typeof voice, call: string, to = route.TWILIO_VOICE_NUMBER) {
-        const body = new URLSearchParams({ AccountSid: route.TWILIO_ACCOUNT_SID, CallSid: call, Direction: 'inbound',
+        return signedPost(port, route, twilioInboundPath, { AccountSid: route.TWILIO_ACCOUNT_SID, CallSid: call, Direction: 'inbound',
           From: route.TWILIO_TEST_CALLER_NUMBER, To: to });
-        body.sort();
-        const hmac = createHmac('sha1', route.TWILIO_AUTH_TOKEN).update(route.TWILIO_PUBLIC_ORIGIN + twilioInboundPath);
-        for (const [key, value] of body) hmac.update(key).update(value);
-        return fetch(`http://127.0.0.1:${port}${twilioInboundPath}`, { method: 'POST', body,
-          headers: { 'x-twilio-signature': hmac.digest('base64') } });
       }
       const active = await inbound(mediaPort, mediaVoice, mediaCall);
       expect(active.status).toBe(200);
-      const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(await active.text())?.[1];
+      const xml = await active.text();
+      const grant = /name="streamGrant" value="([a-f0-9]{64})"/.exec(xml)?.[1];
+      const streamName = /<Stream [^>]*\bname="([^"]+)"/.exec(xml)?.[1];
       expect(grant).toBeDefined();
+      expect(streamName).toBeDefined();
       socket = new WebSocket(`ws://127.0.0.1:${mediaPort}${twilioMediaPath}`, { headers: {
         'x-twilio-signature': createHmac('sha1', mediaVoice.TWILIO_AUTH_TOKEN)
           .update(`wss://media.example${twilioMediaPath}`).digest('base64'),
@@ -187,6 +305,12 @@ it('pauses one Media Streams workshop while its active call and a separate SIP w
       peer.start(grant!, streamSid, mediaVoice.TWILIO_ACCOUNT_SID, mediaCall);
       await vi.waitFor(() => expect(peer.marks).toHaveLength(1));
       await vi.waitFor(async () => expect(await sessions(mediaTenant)).toMatchObject([{ ai_state: 'ACTIVE' }]));
+      function streamStatus(port: number, event: 'stream-started' | 'stream-stopped') {
+        return signedPost(port, mediaVoice, twilioMediaStatusPath, { AccountSid: mediaVoice.TWILIO_ACCOUNT_SID,
+          CallSid: mediaCall, StreamSid: streamSid, StreamName: streamName!, StreamEvent: event,
+          Timestamp: new Date().toISOString() });
+      }
+      expect((await streamStatus(mediaPort, 'stream-started')).status).toBe(204);
 
       const pilot = new ManagePilot(new PgPilotAdministrationRepository(pool, new WarsawPilotCalendar()));
       const version = (await client.query<{ version: string }>(
@@ -218,13 +342,45 @@ it('pauses one Media Streams workshop while its active call and a separate SIP w
         { ai_state: 'ACTIVE', provider_call_ref: mediaCall, charged_minutes: null },
         { ai_state: 'REJECTED', provider_call_ref: null, charged_minutes: null },
       ]);
+
+      const detached = once(socket, 'close');
+      socket.terminate();
+      await detached;
+      await vi.waitFor(async () => expect((await sessions(mediaTenant))[0]).toMatchObject({
+        ai_state: 'END_UNCONFIRMED', ai_presence: 'CONNECTED', usage_state: 'PENDING', charged_minutes: null,
+      }));
+      media.close();
+      await new Promise<void>((done) => mediaServer.close(() => done()));
+
+      const restartedLifecycle = new PgCallLifecycleRepository(fixture.createPool(), new AesGcmAuditCodec(keys), twilioVoiceProfile);
+      restarted = createMediaServer(new ApplyAiFacts(restartedLifecycle));
+      const listening = once(restarted.server, 'listening');
+      restarted.server.listen(0, '127.0.0.1');
+      await listening;
+      const restartedPort = (restarted.server.address() as AddressInfo).port;
+      expect((await streamStatus(restartedPort, 'stream-stopped')).status).toBe(403);
+
+      const pausedVersion = (await client.query<{ version: string }>(
+        'SELECT config_version::text AS version FROM tenant_config WHERE tenant_id=$1', [mediaTenant])).rows[0]!.version;
+      expect(await pilot.setPaused(mediaTenant, { expected_config_version: pausedVersion, paused: false }))
+        .toMatchObject({ paused: false });
+      const retry = await inbound(restartedPort, mediaVoice, nextCall);
+      expect(retry.status).toBe(503);
+      expect(await retry.text()).toBe('');
+      expect(await admission.mock.results.at(-1)?.value).toMatchObject({ status: 'REJECTED', reason: 'AI_BUSY' });
+      expect((await sessions(mediaTenant))[0]).toMatchObject({
+        ai_state: 'END_UNCONFIRMED', usage_state: 'PENDING', charged_minutes: null,
+      });
       expect(await gate(mediaTenant)).toMatchObject({ state: 'BUSY' });
       expect((await client.query('SELECT used_minutes::text FROM pilot_usage WHERE tenant_id=$1', [mediaTenant])).rows[0])
         .toEqual({ used_minutes: '5' });
     } finally {
       media.close();
       socket?.terminate();
-      await Promise.all([mediaServer, sipServer].map((server) => new Promise<void>((done) => server.close(() => done()))));
+      restarted?.transport.close();
+      const servers = [mediaServer, sipServer, restarted?.server];
+      await Promise.all(servers.map((server) => server?.listening
+        ? new Promise<void>((done) => server.close(() => done())) : undefined));
     }
   });
 });

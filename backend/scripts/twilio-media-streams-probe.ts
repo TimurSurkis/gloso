@@ -18,9 +18,12 @@ try {
   const publicUrl = URL.canParse(TWILIO_PUBLIC_ORIGIN) ? new URL(TWILIO_PUBLIC_ORIGIN) : null;
   const phone = /^\+[1-9]\d{1,14}$/;
   const port = Number(HTTP_PORT);
-  const statusCallbacks = process.argv[2] === '--reject-status-callbacks' ? 'reject'
-    : process.argv[2] === '--unreachable-status-callbacks' ? 'unreachable' : undefined;
-  if ((NODE_ENV !== 'development' && NODE_ENV !== 'test') || process.argv.length !== (statusCallbacks ? 3 : 2)
+  const [mode, ...extraArgs] = process.argv.slice(2);
+  const statusCallbacks = mode === '--reject-status-callbacks' ? 'reject'
+    : mode === '--unreachable-status-callbacks' ? 'unreachable' : undefined;
+  const delayReadiness = mode === '--delay-readiness';
+  if ((NODE_ENV !== 'development' && NODE_ENV !== 'test') || extraArgs.length > 0
+    || (mode !== undefined && !statusCallbacks && !delayReadiness)
     || publicUrl?.protocol !== 'https:' || publicUrl.origin !== TWILIO_PUBLIC_ORIGIN || publicUrl.port
     || !/^AC[a-f0-9]{32}$/i.test(TWILIO_ACCOUNT_SID) || !/^[a-f0-9]{32}$/i.test(TWILIO_AUTH_TOKEN)
     || !phone.test(TWILIO_VOICE_NUMBER) || !phone.test(TWILIO_TEST_CALLER_NUMBER)
@@ -45,6 +48,7 @@ try {
         api: new TwilioVoiceApi(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN),
         speech,
         goodbye,
+        ...(delayReadiness ? { readinessDelayMs: 5000 } : {}),
         ...(statusCallbacks === undefined ? {} : { statusCallbacks }),
       });
       const commands = process.stdin.isTTY ? createInterface({ input: process.stdin, terminal: false }) : undefined;

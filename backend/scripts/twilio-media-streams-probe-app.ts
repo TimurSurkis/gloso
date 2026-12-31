@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { TransportError } from '../src/http/admin-transport.js';
 import { attachLocalTwilioMediaStreams, twilioMediaStatusPath } from '../src/http/twilio-media-streams.js';
@@ -20,6 +21,7 @@ export function createMediaStreamsProbe(input: {
   api: Pick<TwilioVoiceApi, 'freshInbound'>;
   speech: Pick<ContactDialogueDependencies, 'recognize' | 'synthesize'>;
   goodbye: Buffer;
+  readinessDelayMs?: number;
   statusCallbacks?: 'reject' | 'unreachable';
 }) {
   const app = express();
@@ -50,10 +52,14 @@ export function createMediaStreamsProbe(input: {
     finally { pending = null; }
   };
 
+  const { readinessDelayMs } = input;
   const media = attachLocalTwilioMediaStreams(server, {
     config: input.config,
     admit,
     ...input.speech,
+    ...(readinessDelayMs === undefined ? {} : {
+      onReady: ({ signal }) => delay(readinessDelayMs, undefined, { signal }),
+    } satisfies Pick<Parameters<typeof attachLocalTwilioMediaStreams>[1], 'onReady'>),
     async onContactReady() { return { goodbye: Buffer.from(input.goodbye) }; },
   }, input.statusCallbacks === 'unreachable' ? { statusCallbackOrigin: 'https://gloso-media-status.invalid' } : undefined);
   app.get('/health/ready', (_req, res) => res.status(204).end());
@@ -78,7 +84,7 @@ export function createMediaStreamsProbe(input: {
       const timing = media.streamTiming(admittedSid);
       if (!timing) return { state: 'OBSERVATION_UNAVAILABLE' };
       const { state, localReadyAt, localDetachedAt, detachReason, socketClose,
-        twilioStartedAt, twilioStoppedAt, twilioReportedError } = timing;
+        twilioStartedAt, twilioStartReceivedBeforeReady, twilioStoppedAt, twilioReportedError } = timing;
       return {
         state,
         detachReason,
@@ -86,6 +92,7 @@ export function createMediaStreamsProbe(input: {
         localReady: localReadyAt !== null,
         localDetached: localDetachedAt !== null,
         twilioStarted: twilioStartedAt !== null,
+        twilioStartReceivedBeforeReady,
         twilioStopped: twilioStoppedAt !== null,
         twilioReportedError,
         providerStartToLocalReadyMs: state !== 'CONFLICT' && twilioStartedAt !== null && localReadyAt !== null

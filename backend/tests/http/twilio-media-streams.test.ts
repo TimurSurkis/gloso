@@ -903,13 +903,16 @@ it.each([
   const synthesize = vi.fn(async () => Buffer.from([1]));
   const recognize = vi.fn(async () => 'Tak.');
   const onContactReady = vi.fn(async () => {});
-  await withCall({ onReady, synthesize, recognize, onContactReady }, async ({ socket, peer, grant, timing, afterStream }) => {
+  await withCall({ onReady, synthesize, recognize, onContactReady }, async ({ socket, peer, grant, timing, afterStream, callback }) => {
     peer.start(grant);
     await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
+    expect(await callback('stream-started', new Date().toISOString())).toBe(204);
     peer.sayYes();
     peer.enterDigits('500123456#');
     await peer.roundTrip();
-    expect(timing()?.state).toBe('UNBOUND');
+    expect(timing()).toMatchObject({
+      state: 'INCOMPLETE', localReadyAt: null, twilioStartReceivedBeforeReady: true,
+    });
     expect(peer.marks).toHaveLength(0);
     expect(synthesize).not.toHaveBeenCalled();
     expect(recognize).not.toHaveBeenCalled();
@@ -935,6 +938,7 @@ it.each([
       peer.stop();
       expect((await closed)[0]).toBe(1000);
       expect(context.signal.aborted).toBe(true);
+      expect(timing()).toMatchObject({ localReadyAt: null, detachReason: 'CALLER_STOP' });
       recordConnection();
     }
     expect(await (await afterStream()).text()).toContain('<Say ');

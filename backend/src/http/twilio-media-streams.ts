@@ -374,6 +374,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
         callSid = start.callSid;
         grant.close = () => finish(1000, 'CALLER_STOP');
         timing = grant.timing;
+        timing.bind(start.streamSid);
         activeStreams.add(streamSid);
         clearTimeout(deadline);
         deadline = setTimeout(() => finish(1000, 'DEADLINE'),
@@ -400,7 +401,7 @@ export function attachLocalTwilioMediaStreams(server: Server, deps: MediaStreams
              await deps.onReady?.(context, new Date(), { name: grant.name, statusCallbackUrl });
              grant.readyApplied = true;
              await settleIfProven(grant);
-             if (!context.signal.aborted) grant.timing.bind(start.streamSid);
+             if (!context.signal.aborted) grant.timing.markReady();
           },
           play(audio, name) {
             if (finished || socket.readyState !== WebSocket.OPEN) return;

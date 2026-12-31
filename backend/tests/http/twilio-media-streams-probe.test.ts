@@ -8,7 +8,7 @@ import { twilioMediaPath, twilioMediaStatusPath } from '../../src/http/twilio-me
 import { twilioInboundPath } from '../../src/http/twilio-voice-routes.js';
 import { mediaPeer, streamSid } from '../helpers/signed-media-stream.js';
 
-it.each(['accept', 'reject', 'unreachable'] as const)('admits only one fresh, signed test call (status callbacks: %s)', async (mode) => {
+it.each(['accept', 'reject', 'unreachable', 'delayed'] as const)('admits only one fresh, signed test call (mode: %s)', async (mode) => {
   const origin = 'https://voice.example.test';
   const accountSid = `AC${'1'.repeat(32)}`;
   const caller = '+12025550190';
@@ -22,7 +22,9 @@ it.each(['accept', 'reject', 'unreachable'] as const)('admits only one fresh, si
   const probe = createMediaStreamsProbe({
     config: { TWILIO_PUBLIC_ORIGIN: origin, TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: token },
     calledNumber: called, testCaller: caller, api: { freshInbound }, speech: { recognize, synthesize },
-    goodbye: Buffer.from([2]), ...(mode === 'accept' ? {} : { statusCallbacks: mode }),
+    goodbye: Buffer.from([2]),
+    ...(mode === 'reject' || mode === 'unreachable' ? { statusCallbacks: mode } : {}),
+    ...(mode === 'delayed' ? { readinessDelayMs: 200 } : {}),
   });
   let socket: WebSocket | undefined;
   try {
@@ -76,20 +78,24 @@ it.each(['accept', 'reject', 'unreachable'] as const)('admits only one fresh, si
     } });
     const peer = mediaPeer(socket);
     await once(socket, 'open');
-    peer.start(grant!, streamSid, accountSid, approvedSid);
-    await vi.waitFor(() => expect(probe.status()).toMatchObject({ localReady: true }));
     const callback = (event: string, signed = true) => post(twilioMediaStatusPath, {
       AccountSid: accountSid, CallSid: approvedSid, StreamSid: streamSid, StreamName: streamName!,
       StreamEvent: event, Timestamp: new Date().toISOString(),
     }, signed);
+    if (mode === 'delayed') expect((await callback('stream-started')).status).toBe(204);
+    peer.start(grant!, streamSid, accountSid, approvedSid);
+    await vi.waitFor(() => expect(probe.status()).toMatchObject({ localReady: true }));
     expect((await callback('stream-started', false)).status).toBe(403);
-    if (mode !== 'unreachable') expect((await callback('stream-started')).status).toBe(mode === 'reject' ? 503 : 204);
+    if (mode === 'accept' || mode === 'reject') expect((await callback('stream-started')).status).toBe(mode === 'reject' ? 503 : 204);
     const closed = once(socket, 'close');
     peer.stop();
     await closed;
     if (mode !== 'unreachable') expect((await callback('stream-stopped')).status).toBe(mode === 'reject' ? 503 : 204);
-    expect(probe.status()).toMatchObject({ state: mode === 'accept' ? 'COMPARABLE' : 'INCOMPLETE',
-      localDetached: true, twilioStarted: mode === 'accept', twilioStopped: mode === 'accept' });
+    const callbacksAccepted = mode === 'accept' || mode === 'delayed';
+    expect(probe.status()).toMatchObject({ state: callbacksAccepted ? 'COMPARABLE' : 'INCOMPLETE',
+      localDetached: true, twilioStarted: callbacksAccepted, twilioStopped: callbacksAccepted,
+      twilioStartReceivedBeforeReady: mode === 'delayed' });
+    if (mode === 'delayed') expect(probe.status().providerStartToLocalReadyMs).toBeGreaterThanOrEqual(200);
   } finally {
     socket?.terminate();
     await probe.close();
